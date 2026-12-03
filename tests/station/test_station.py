@@ -87,14 +87,14 @@ def test_duplicate_device_names_rejected():
     cfg = DeviceConfig(name="g5500", driver="sim_radio")
     settings = make_settings(radio_cfg=cfg)
     with pytest.raises(ConfigError) as info:
-        validate_drivers(settings, {**RADIOS, **ROTATORS})
+        validate_drivers(settings, RADIOS, ROTATORS)
     assert info.value.field == "devices[1].name"
 
 
 def test_unknown_driver_rejected_at_load():
     settings = make_settings(radio_cfg=DeviceConfig(name="x", driver="nope"))
     with pytest.raises(ConfigError) as direct:
-        validate_drivers(settings, {**RADIOS, **ROTATORS})
+        validate_drivers(settings, RADIOS, ROTATORS)
     assert direct.value.field == "devices[0].driver"
     with pytest.raises(ConfigError) as via_station:
         Station(lambda: settings, RADIOS, ROTATORS)
@@ -166,3 +166,30 @@ async def test_station_unknown_device_name_is_clear_key_error():
     station = Station(make_settings, RADIOS, ROTATORS)
     with pytest.raises(KeyError, match=r"unknown device 'nope'.*ic9100"):
         await station.manual_park("nope")
+
+
+def test_sim_rotator_resolves_by_rotator_role():
+    settings = Settings(
+        location=Location(name="Home", latitude=40.0, longitude=-105.0, elevation_m=1600),
+        devices=[
+            DeviceConfig(name="r", driver="sim", roles=[Role.UPLINK]),
+            DeviceConfig(name="g", driver="sim", roles=[Role.ROTATOR]),
+        ],
+    )
+    station = Station(lambda: settings, {"sim": SimRadio}, {"sim": SimRotator})
+    assert isinstance(driver(station, "r"), SimRadio)
+    assert isinstance(driver(station, "g"), SimRotator)
+
+
+def test_device_with_rotator_and_radio_roles_rejected():
+    cfg = DeviceConfig(name="x", driver="sim_radio", roles=[Role.ROTATOR, Role.DOWNLINK])
+    with pytest.raises(ConfigError) as info:
+        validate_drivers(make_settings(radio_cfg=cfg), RADIOS, ROTATORS)
+    assert info.value.field == "devices[0].roles"
+
+
+def test_unknown_rotator_driver_rejected():
+    cfg = DeviceConfig(name="x", driver="sim_radio", roles=[Role.ROTATOR])
+    with pytest.raises(ConfigError) as info:
+        validate_drivers(make_settings(radio_cfg=cfg), RADIOS, ROTATORS)
+    assert info.value.field == "devices[0].driver"

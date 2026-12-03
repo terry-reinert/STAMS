@@ -200,24 +200,58 @@ def save_settings(settings: Settings, path: Path) -> None:
     os.replace(temp, path)
 
 
-def validate_drivers(settings: Settings, registry: Mapping[str, type]) -> None:
-    """Check that device names are unique and each names a known driver.
+def driver_registry_for(
+    device: DeviceConfig, radios: Mapping[str, type], rotators: Mapping[str, type]
+) -> Mapping[str, type]:
+    """Return the registry a device's driver is looked up in, chosen by its roles.
+
+    A device with the rotator role is a rotator; any other device, including one with
+    no roles yet, is a radio.
+
+    Raises:
+        ConfigError: The device has the rotator role together with an uplink or downlink role.
+    """
+    if Role.ROTATOR not in device.roles:
+        return radios
+    if Role.UPLINK in device.roles or Role.DOWNLINK in device.roles:
+        raise ConfigError(
+            "roles",
+            f"device {device.name!r} cannot be both a rotator and a radio; "
+            f"got roles {[str(r) for r in device.roles]}",
+        )
+    return rotators
+
+
+def validate_drivers(
+    settings: Settings, radios: Mapping[str, type], rotators: Mapping[str, type]
+) -> None:
+    """Check device names are unique, roles are consistent, and each driver is known.
+
+    A device with the rotator role is looked up in ``rotators``; every other device in
+    ``radios``.
 
     Args:
         settings: Settings whose devices are checked.
-        registry: Known driver classes by name.
+        radios: Known radio driver classes by name.
+        rotators: Known rotator driver classes by name.
 
     Raises:
-        ConfigError: A device name repeats or a driver is missing from ``registry``.
+        ConfigError: A device name repeats, a device is both rotator and radio, or a
+            driver is missing from the registry that applies to the device.
     """
     seen: set[str] = set()
     for index, device in enumerate(settings.devices):
         if device.name in seen:
             raise ConfigError(f"devices[{index}].name", f"duplicate device name {device.name!r}")
         seen.add(device.name)
+        try:
+            registry = driver_registry_for(device, radios, rotators)
+        except ConfigError as err:
+            raise ConfigError(f"devices[{index}].roles", err.message) from err
         if device.driver not in registry:
+            kind = "rotator" if registry is rotators else "radio"
             raise ConfigError(
                 f"devices[{index}].driver",
-                f"unknown driver {device.driver!r} for device {device.name!r}; "
+                f"unknown {kind} driver {device.driver!r} for device {device.name!r}; "
                 f"known: {sorted(registry)}",
             )

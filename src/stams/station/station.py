@@ -5,7 +5,7 @@ import logging
 from collections.abc import Callable, Mapping
 
 from stams.catalog.models import Satellite, Transponder
-from stams.config import PttPolicy, Settings, validate_drivers
+from stams.config import PttPolicy, Settings, driver_registry_for, validate_drivers
 from stams.drivers.radio import Mode, RadioCapabilities, Vfo
 from stams.drivers.rotator import AzEl
 from stams.station.roles import DeviceSummary, Selection, select_devices
@@ -49,10 +49,12 @@ class Station:
             ConfigError: A device names an unknown driver or has invalid settings.
         """
         self._settings = settings_provider
-        registry = {**rotators, **radios}
         settings = settings_provider()
-        validate_drivers(settings, registry)
-        self.devices = [DeviceSupervisor(cfg, registry[cfg.driver]) for cfg in settings.devices]
+        validate_drivers(settings, radios, rotators)
+        self.devices = [
+            DeviceSupervisor(cfg, driver_registry_for(cfg, radios, rotators)[cfg.driver])
+            for cfg in settings.devices
+        ]
 
     async def start(self) -> None:
         """Connect every device concurrently."""

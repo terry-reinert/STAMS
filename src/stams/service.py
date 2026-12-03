@@ -267,7 +267,7 @@ class Service:
             field = ".".join(str(part) for part in first["loc"])
             raise ConfigError(field, first["msg"]) from err
         radios, rotators = load_plugins(RADIOS), load_plugins(ROTATORS)
-        validate_drivers(new, {**rotators, **radios})
+        validate_drivers(new, radios, rotators)
         Station(lambda: new, radios, rotators)
         return new
 
