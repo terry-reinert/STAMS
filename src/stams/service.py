@@ -1,0 +1,297 @@
+"""Composition root: loads settings and wires the catalog, sources, station, and events."""
+
+import asyncio
+import contextlib
+import logging
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+import httpx
+from pydantic import BaseModel, ValidationError
+
+from stams import __version__
+from stams.api.events import EventHub
+from stams.catalog.catalog import Catalog
+from stams.catalog.store import CatalogStore
+from stams.config import (
+    DEFAULT_SOURCES,
+    ConfigError,
+    Settings,
+    SourceConfig,
+    default_settings,
+    load_settings,
+    save_settings,
+    validate_drivers,
+)
+from stams.db import open_db
+from stams.predict.observer import Observer
+from stams.predict.passes import Pass, find_passes
+from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
+from stams.sources.refresh import RefreshLoop
+from stams.sources.registry import (
+    ELEMENT_SOURCES,
+    RADIOS,
+    ROTATORS,
+    TRANSPONDER_SOURCES,
+    load_plugins,
+)
+from stams.station.station import Station
+
+_LOG = logging.getLogger("stams.service")
+
+USER_AGENT = f"stams/{__version__} (+https://github.com/terry-reinert/stams)"
+HTTP_TIMEOUT_S = 30.0
+DEVICE_KEYS = ("devices", "roles")
+
+
+def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Merge ``patch`` into ``base``: dicts merge recursively, every other value replaces."""
+    merged = dict(base)
+    for key, value in patch.items():
+        current = merged.get(key)
+        if isinstance(current, dict) and isinstance(value, dict):
+            merged[key] = deep_merge(current, value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def changed_keys(old: Settings, new: Settings) -> list[str]:
+    """Return the top-level settings keys whose values differ."""
+    return [key for key in Settings.model_fields if getattr(old, key) != getattr(new, key)]
+
+
+def validate_source_settings(index: int, model: type[BaseModel], raw: dict[str, Any]) -> BaseModel:
+    """Validate a source's settings table, naming the offending field on failure."""
+    try:
+        return model.model_validate(raw)
+    except ValidationError as err:
+        first = err.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        field = f"sources[{index}].settings" + (f".{where}" if where else "")
+        raise ConfigError(field, first["msg"]) from err
+
+
+def build_sources(
+    settings: Settings, now: Callable[[], datetime]
+) -> list[ElementSource | TransponderSource]:
+    """Construct every enabled source, defaulting to the standard set when none is configured.
+
+    Raises:
+        ConfigError: A source name is unknown or its settings fail validation.
+    """
+    known = {**load_plugins(ELEMENT_SOURCES), **load_plugins(TRANSPONDER_SOURCES)}
+    configs = settings.sources or [SourceConfig(name=name) for name in DEFAULT_SOURCES]
+    sources: list[ElementSource | TransponderSource] = []
+    for index, config in enumerate(configs):
+        if not config.enabled:
+            continue
+        cls: Any = known.get(config.name)
+        if cls is None:
+            raise ConfigError(
+                f"sources[{index}].name",
+                f"unknown source {config.name!r}; known: {sorted(known)}",
+            )
+        parsed = validate_source_settings(index, cls.settings_model, config.settings)
+        sources.append(cls(parsed, now=now))
+    return sources
+
+
+class Service:
+    """Owns the database, catalog, sources, station, and event hub for one data directory.
+
+    Attributes:
+        settings: Current validated settings; replaced on every update.
+        store: Catalog persistence.
+        catalog: Merged satellite view.
+        station: Devices and role selection.
+        refresh: Source refresh loop.
+        observer: Ground observer for the configured location.
+        events: Hub that delivers service events to subscribers.
+        http_client: Shared HTTP client used by every source.
+    """
+
+    settings: Settings
+    store: CatalogStore
+    catalog: Catalog
+    refresh: RefreshLoop
+    observer: Observer
+    http_client: httpx.AsyncClient
+
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        settings_path: Path | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        """Create a stopped service.
+
+        Args:
+            data_dir: Directory holding the database, cache, and default settings file.
+            settings_path: Settings file; defaults to ``stams.toml`` inside ``data_dir``.
+            http_client: Client shared by sources. When omitted the service builds one
+                and closes it on ``stop``; an injected client is never closed.
+            now: Clock returning the current UTC time.
+        """
+        self._data_dir = data_dir
+        self._settings_path = settings_path or data_dir / "stams.toml"
+        self._injected_client = http_client
+        self._now = now
+        self.events = EventHub()
+        self._db: aiosqlite.Connection | None = None
+        self._station: Station | None = None
+        self._refresh_task: asyncio.Task[None] | None = None
+        self._owns_client = False
+        self._update_lock = asyncio.Lock()
+
+    async def start(self) -> None:
+        """Load settings, open the database, and start the station and refresh loop.
+
+        Raises:
+            ConfigError: The settings file is invalid or names an unknown source or driver.
+        """
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = self._data_dir / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            self._load_settings()
+            sources = build_sources(self.settings, self._now)
+            self.observer = Observer.from_location(self.settings.location)
+            self._open_client()
+            self._db = await open_db(self._data_dir / "stams.db")
+            self.store = CatalogStore(self._db)
+            self.catalog = Catalog(self.store, lambda: self.settings)
+            fetcher = PoliteFetcher(cache_dir, self.http_client, USER_AGENT, now=self._now)
+            self.refresh = RefreshLoop(sources, self.store, fetcher, now=self._now)
+            self._station = self._build_station()
+            await self._station.start()
+            self._refresh_task = asyncio.create_task(self.refresh.run_forever())
+        except BaseException:
+            await self.stop()
+            raise
+
+    def _load_settings(self) -> None:
+        if self._settings_path.exists():
+            self.settings = load_settings(self._settings_path)
+            return
+        self.settings = default_settings()
+        save_settings(self.settings, self._settings_path)
+        _LOG.warning(
+            "no settings file at %s; wrote defaults with the station location unset",
+            self._settings_path,
+        )
+
+    def _open_client(self) -> None:
+        if self._injected_client is not None:
+            self.http_client = self._injected_client
+            return
+        self.http_client = httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=HTTP_TIMEOUT_S,
+            headers={"User-Agent": USER_AGENT},
+        )
+        self._owns_client = True
+
+    @property
+    def station(self) -> Station:
+        """The running station.
+
+        Raises:
+            RuntimeError: The service has not been started.
+        """
+        if self._station is None:
+            raise RuntimeError("service is not started; call start() first")
+        return self._station
+
+    def _build_station(self) -> Station:
+        return Station(lambda: self.settings, load_plugins(RADIOS), load_plugins(ROTATORS))
+
+    async def stop(self) -> None:
+        """Stop the refresh loop and station, then close the database and an owned client."""
+        task, self._refresh_task = self._refresh_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        station, self._station = self._station, None
+        if station is not None:
+            await station.stop()
+        db, self._db = self._db, None
+        if db is not None:
+            await db.close()
+        if self._owns_client:
+            self._owns_client = False
+            await self.http_client.aclose()
+
+    async def update_settings(self, patch: dict[str, Any]) -> Settings:
+        """Merge ``patch`` into the settings, validate, persist, and apply the change.
+
+        Dicts merge recursively and every other value, lists included, replaces the old one.
+
+        Args:
+            patch: Partial settings document.
+
+        Returns:
+            The new settings.
+
+        Raises:
+            ConfigError: The merged settings are invalid. Nothing is changed.
+        """
+        async with self._update_lock:
+            old = self.settings
+            new = self._validated_merge(old, patch)
+            changed = [
+                key for key in Settings.model_fields if getattr(old, key) != getattr(new, key)
+            ]
+            save_settings(new, self._settings_path)
+            self.settings = new
+            if "location" in changed:
+                self.observer = Observer.from_location(new.location)
+            if any(key in changed for key in DEVICE_KEYS):
+                await self._replace_station()
+            if changed:
+                self.events.publish({"type": "settings.changed", "data": {"changed": changed}})
+            return new
+
+    def _validated_merge(self, old: Settings, patch: dict[str, Any]) -> Settings:
+        merged = deep_merge(old.model_dump(mode="json"), patch)
+        try:
+            new = Settings.model_validate(merged)
+        except ValidationError as err:
+            first = err.errors()[0]
+            field = ".".join(str(part) for part in first["loc"])
+            raise ConfigError(field, first["msg"]) from err
+        radios, rotators = load_plugins(RADIOS), load_plugins(ROTATORS)
+        validate_drivers(new, {**rotators, **radios})
+        Station(lambda: new, radios, rotators)
+        return new
+
+    async def _replace_station(self) -> None:
+        await self.station.stop()
+        self._station = self._build_station()
+        await self._station.start()
+
+    async def passes(self, horizon: timedelta | None = None) -> list[Pass]:
+        """Predict passes of every enabled satellite that has elements.
+
+        Args:
+            horizon: Window length from now; defaults to the scheduler horizon setting.
+
+        Returns:
+            Passes sorted by acquisition of signal.
+        """
+        window = horizon or timedelta(hours=self.settings.scheduler.horizon_hours)
+        start = self._now()
+        found: list[Pass] = []
+        for satellite in await self.catalog.enabled():
+            if satellite.elements is None:
+                continue
+            found += await asyncio.to_thread(
+                find_passes, self.observer, satellite, start, window, 0.0
+            )
+        return sorted(found, key=lambda p: p.aos)

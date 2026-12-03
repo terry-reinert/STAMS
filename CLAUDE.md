@@ -44,6 +44,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/predict/observer.py` ground observer built from a configured location
 - `src/stams/predict/propagate.py` skyfield propagation, look angles with range rate, and the Doppler sign convention
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
+- `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings`, `passes`
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings
