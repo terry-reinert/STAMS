@@ -82,9 +82,9 @@ class PoliteFetcher:
         Raises:
             SourceHalted: On a non-200 status or a transport error.
         """
-        age = self.cache_age(key)
-        if age is not None and age < min_age:
-            return self._path(key).read_text()
+        cached = self._read_fresh(key, min_age)
+        if cached is not None:
+            return cached
         try:
             response = await self._client.get(
                 url, headers={"User-Agent": self._user_agent, "Accept-Encoding": "gzip"}
@@ -96,6 +96,15 @@ class PoliteFetcher:
             raise SourceHalted(code, f"{url} returned HTTP {code}")
         self._write_cache(key, response.text)
         return response.text
+
+    def _read_fresh(self, key: str, min_age: timedelta) -> str | None:
+        age = self.cache_age(key)
+        if age is None or age >= min_age:
+            return None
+        try:
+            return self._path(key).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
 
     def _write_cache(self, key: str, body: str) -> None:
         self._cache_dir.mkdir(parents=True, exist_ok=True)
