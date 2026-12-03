@@ -41,7 +41,14 @@ class RotatorCapabilities(BaseModel):
 
 @runtime_checkable
 class Rotator(Protocol):
-    """Azimuth/elevation rotator driver."""
+    """Azimuth/elevation rotator driver.
+
+    Errors: a method raises ``stams.drivers.errors.CommandRejected`` when the device
+    refuses the input (out of coverage, out of range, unsupported mode) and
+    ``NotImplementedError`` for a command the device lacks; both leave the device
+    connected. Link faults (I/O errors, timeouts) raise ``OSError`` or
+    ``TimeoutError``, and the supervisor then reconnects.
+    """
 
     settings_model: type[BaseModel]
     capabilities: RotatorCapabilities

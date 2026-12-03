@@ -2,6 +2,7 @@
 
 from pydantic import BaseModel
 
+from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.radio import (
     FrequencyRange,
@@ -96,12 +97,12 @@ class SimRadio:
         """Tune a VFO.
 
         Raises:
-            ValueError: If ``hz`` is outside the configured coverage.
+            CommandRejected: If ``hz`` is outside the configured coverage.
         """
         self._require_connected()
         if not any(r.low_hz <= hz <= r.high_hz for r in self._ranges):
             coverage = [(r.low_hz, r.high_hz) for r in self._ranges]
-            raise ValueError(f"{vfo.name} frequency {hz} Hz is outside coverage {coverage}")
+            raise CommandRejected(f"{vfo.name} frequency {hz} Hz is outside coverage {coverage}")
         self._frequency[self._resolve(vfo)] = hz
         self.commands.append(f"set_frequency {vfo.name} {hz}")
 

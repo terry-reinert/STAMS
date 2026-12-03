@@ -5,6 +5,7 @@ from typing import Any
 import httpx
 import pytest
 
+from stams.api.app import create_app
 from stams.drivers.health import DeviceState
 from stams.drivers.radio import Role
 from stams.service import Service
@@ -98,6 +99,33 @@ async def test_manual_control_on_wrong_device_kind_is_422(api: httpx.AsyncClient
     assert rotor.status_code == 422
     freq = await api.post("/devices/rot/frequency", json={"vfo": "main", "hz": 1})
     assert freq.status_code == 422
+
+
+async def test_out_of_coverage_tuning_is_422_and_device_stays_connected(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    response = await api.post("/devices/radio/frequency", json={"vfo": "main", "hz": 10})
+    assert response.status_code == 422
+    assert "outside coverage" in response.json()["detail"]
+    assert service.station.supervisor("radio").health.state is DeviceState.CONNECTED
+
+
+async def test_unsupported_command_is_422_and_device_stays_connected(service: Service) -> None:
+    app = create_app(service)
+
+    async def unsupported(device: Any) -> None:
+        raise NotImplementedError("radio: subtone not supported")
+
+    @app.post("/probe/subtone")
+    async def probe() -> None:
+        await service.station.supervisor("radio").call(unsupported)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/probe/subtone")
+    assert response.status_code == 422
+    assert response.json() == {"detail": "radio: subtone not supported"}
+    assert service.station.supervisor("radio").health.state is DeviceState.CONNECTED
 
 
 async def test_manual_control_unknown_device_404(api: httpx.AsyncClient) -> None:

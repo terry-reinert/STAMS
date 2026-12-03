@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 import stams
 from stams.api import routes_catalog, routes_events, routes_settings, routes_sources, routes_station
 from stams.config import ConfigError
+from stams.drivers.errors import CommandRejected
 from stams.service import Service
 from stams.station.station import PttForbidden
 from stams.station.supervisor import DeviceUnavailable
@@ -29,6 +30,10 @@ def _error(status: int, detail: object) -> JSONResponse:
 async def _config_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ConfigError)
     return _error(422, {"field": exc.field, "message": exc.message})
+
+
+async def _refused(request: Request, exc: Exception) -> JSONResponse:
+    return _error(422, str(exc))
 
 
 async def _ptt_forbidden(request: Request, exc: Exception) -> JSONResponse:
@@ -75,6 +80,8 @@ def create_app(service: Service) -> FastAPI:
     app.add_exception_handler(ConfigError, _config_error)
     app.add_exception_handler(PttForbidden, _ptt_forbidden)
     app.add_exception_handler(DeviceUnavailable, _unavailable)
+    app.add_exception_handler(CommandRejected, _refused)
+    app.add_exception_handler(NotImplementedError, _refused)
     for module in (routes_catalog, routes_station, routes_sources, routes_settings, routes_events):
         app.include_router(module.router, prefix=API_PREFIX)
     _mount_root(app)

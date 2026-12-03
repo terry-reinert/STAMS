@@ -95,7 +95,14 @@ class RoleAssignment(BaseModel):
 
 @runtime_checkable
 class Radio(Protocol):
-    """Transceiver or receiver driver."""
+    """Transceiver or receiver driver.
+
+    Errors: a method raises ``stams.drivers.errors.CommandRejected`` when the device
+    refuses the input (out of coverage, out of range, unsupported mode) and
+    ``NotImplementedError`` for a command the device lacks; both leave the device
+    connected. Link faults (I/O errors, timeouts) raise ``OSError`` or
+    ``TimeoutError``, and the supervisor then reconnects.
+    """
 
     settings_model: type[BaseModel]
     capabilities: RadioCapabilities

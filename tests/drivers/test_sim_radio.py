@@ -2,6 +2,7 @@
 
 import pytest
 
+from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceState
 from stams.drivers.radio import Mode, Radio, Role, RoleAssignment, Vfo
 from stams.drivers.sim_radio import SimRadio, SimRadioSettings
@@ -35,7 +36,7 @@ async def test_sim_radio_turn_dial_changes_readback(radio):
 
 
 async def test_sim_radio_rejects_out_of_coverage(radio):
-    with pytest.raises(ValueError, match=r"SUB.*100000000"):
+    with pytest.raises(CommandRejected, match=r"SUB.*100000000"):
         await radio.set_frequency(Vfo.SUB, 100_000_000)
     assert await radio.get_frequency(Vfo.SUB) == 435_000_000
 

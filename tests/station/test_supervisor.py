@@ -7,6 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from stams.config import ConfigError, DeviceConfig
+from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.sim_radio import SimRadio
 from stams.station.supervisor import DeviceSupervisor, DeviceUnavailable
@@ -130,6 +131,25 @@ async def test_supervisor_call_failure_faults_and_reraises():
     assert sup.health.state is DeviceState.FAULTED
     await asyncio.wait_for(connected.wait(), timeout=1)
     assert driver_of(sup).closed == 1
+    await sup.stop()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [CommandRejected("frequency out of coverage"), NotImplementedError("subtone not supported")],
+)
+async def test_supervisor_refused_command_keeps_device_connected(error: Exception):
+    async def refuse(_device) -> None:
+        raise error
+
+    sup = make()
+    await sup.start()
+    with pytest.raises(type(error), match=str(error)):
+        await sup.call(refuse)
+    assert sup.health.state is DeviceState.CONNECTED
+    assert driver_of(sup).closed == 0
+    assert sup._reconnect_task is None
+    assert await sup.call(lambda d: d.work("after")) == "after"
     await sup.stop()
 
 
