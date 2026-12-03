@@ -24,6 +24,12 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/var/lib/stams/.local/bin/stams serve --data-dir /var/lib/stams
 Restart=on-failure
 RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/stams
+PrivateTmp=true
+# Serial radios and rotators, supported in a later phase, need the stams user in
+# the dialout group: sudo usermod -aG dialout stams
 
 [Install]
 WantedBy=multi-user.target
