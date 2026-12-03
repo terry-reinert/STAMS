@@ -31,7 +31,7 @@ from stams.drivers.health import DeviceHealth
 from stams.errors import ConfigError
 from stams.predict.observer import Observer
 from stams.predict.passes import Pass, find_passes
-from stams.settings_watch import FileStamp, same_content, stamp_file
+from stams.settings_watch import UNREADABLE, FileStamp, same_content, stamp_file
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
 from stams.sources.refresh import RefreshLoop
 from stams.sources.registry import (
@@ -135,6 +135,13 @@ class PreparedSettings:
 
 def prepare_settings(settings: Settings, now: Callable[[], datetime]) -> PreparedSettings:
     """Build what ``settings`` describe without connecting a device or fetching anything.
+
+    Args:
+        settings: Settings that passed schema validation.
+        now: Clock handed to every source.
+
+    Returns:
+        The settings with a station and sources built from them, none started.
 
     Raises:
         ConfigError: A device or source is unknown, its settings fail validation, or a
@@ -248,14 +255,22 @@ class Service:
 
     def _load_settings(self) -> None:
         if self._settings_path.exists():
-            stamp = stamp_file(self._settings_path)
+            stamp = self._stamp()
             self.settings = load_settings(self._settings_path)
         else:
             self.settings = default_settings()
             save_settings(self.settings, self._settings_path)
-            stamp = stamp_file(self._settings_path)
+            stamp = self._stamp()
             _LOG.info("no settings file at %s; wrote defaults", self._settings_path)
         self._file_stamp = self._seen_stamp = stamp
+
+    def _stamp(self, previous: FileStamp | None = None) -> FileStamp | None:
+        """Stamp the settings file; a file that cannot be read is a ``ConfigError``."""
+        try:
+            return stamp_file(self._settings_path, previous)
+        except OSError as err:
+            path = str(self._settings_path)
+            raise ConfigError.of(path, f"cannot read settings: {err}") from err
 
     def _start_refresh(self, sources: list[ElementSource | TransponderSource]) -> None:
         self.refresh = RefreshLoop(
@@ -292,8 +307,7 @@ class Service:
 
     def _build_station(self) -> Station:
         station = Station(lambda: self.settings, load_plugins(RADIOS), load_plugins(ROTATORS))
-        for supervisor in station.devices:
-            supervisor.on_health(self._publish_health)
+        station.on_health(self._publish_health)
         return station
 
     def _publish_health(self, name: str, health: DeviceHealth) -> None:
@@ -352,11 +366,7 @@ class Service:
     async def update_settings(self, patch: dict[str, Any]) -> Settings:
         """Merge ``patch`` into the settings, validate, persist, and apply the change.
 
-        Dicts merge recursively and every other value, lists included, replaces the old one.
-        If ``stams.toml`` changed on disk since the service last read or wrote it, the
-        file is reloaded first and the patch is merged into the reloaded document, so
-        hand edits survive. Changes from both are applied to the running service, which
-        restarts only the sections that changed.
+        Equivalent to ``modify_settings`` with a builder that ignores the current settings.
 
         Args:
             patch: Partial settings document.
@@ -369,19 +379,42 @@ class Service:
                 hand-edited file are invalid. Nothing is changed.
             RuntimeError: The service is not started.
         """
+        return await self.modify_settings(lambda current: patch)
+
+    async def modify_settings(self, build: Callable[[Settings], dict[str, Any]]) -> Settings:
+        """Build a patch from the current settings, then validate, persist, and apply it.
+
+        ``build`` runs under the update lock with the settings the file holds now: if
+        ``stams.toml`` changed on disk since the service last read or wrote it, the file
+        is reloaded first, so a patch that rebuilds a list keeps hand edits not yet
+        applied. Dicts in the patch merge recursively and every other value, lists
+        included, replaces the old one. Changes from both are applied to the running
+        service, which restarts only the sections that changed. An exception raised by
+        ``build`` propagates and nothing is changed.
+
+        Args:
+            build: Returns a partial settings document given the current settings.
+
+        Returns:
+            The new settings.
+
+        Raises:
+            ConfigError: The merged settings, a source or driver they name, or a
+                hand-edited file are invalid. Nothing is changed.
+            RuntimeError: The service is not started.
+        """
         async with self._update_lock:
             self._require_started()
-            prepared = prepare_settings(
-                self._validated_merge(self._settings_on_disk(), patch), self._now
-            )
+            current = self._settings_on_disk()
+            prepared = prepare_settings(self._validated_merge(current, build(current)), self._now)
             save_settings(prepared.settings, self._settings_path)
-            self._file_stamp = self._seen_stamp = stamp_file(self._settings_path)
+            self._file_stamp = self._seen_stamp = self._stamp()
             await self._apply_settings(prepared)
             return prepared.settings
 
     def _settings_on_disk(self) -> Settings:
         """Return the file's settings if it was edited by hand, else the loaded ones."""
-        current = stamp_file(self._settings_path, self._file_stamp)
+        current = self._stamp(self._file_stamp)
         if current is None or same_content(current, self._file_stamp):
             return self.settings
         reloaded = load_settings(self._settings_path)
@@ -409,32 +442,43 @@ class Service:
         """Reload and apply ``stams.toml`` if it was edited outside the service.
 
         Each version of the file is examined once. A valid edit is applied like an API
-        change and announced with ``settings.changed``. An invalid edit, or a missing
-        file, is logged as an ERROR naming every refused field, and the running settings
-        are kept. Does nothing while the service is stopped.
+        change and announced with ``settings.changed``. An invalid edit, a missing file,
+        or a file that cannot be read is logged once as an ERROR naming every refused
+        field, and the running settings are kept. Does nothing while the service is
+        stopped.
         """
         async with self._update_lock:
             if not self._started:
                 return
-            current = stamp_file(self._settings_path, self._seen_stamp)
-            if same_content(current, self._seen_stamp):
-                self._seen_stamp = current
-                return
-            self._seen_stamp = current
-            if same_content(current, self._file_stamp):
+            unseen, current = self._next_edit()
+            if not unseen:
                 return
             try:
                 prepared = prepare_settings(load_settings(self._settings_path), self._now)
             except ConfigError as err:
-                _LOG.error(
-                    "ignoring edited %s and keeping the running settings: %s",
-                    self._settings_path,
-                    err,
-                )
+                self._log_rejected(err)
                 return
             self._file_stamp = current
             _LOG.info("applying external edits to %s", self._settings_path)
             await self._apply_settings(prepared)
+
+    def _next_edit(self) -> tuple[bool, FileStamp | None]:
+        """Return whether the file holds an edit not examined yet, and the file's stamp."""
+        try:
+            current = self._stamp(self._seen_stamp)
+        except ConfigError as err:
+            if self._seen_stamp is not UNREADABLE:
+                self._log_rejected(err)
+            self._seen_stamp = UNREADABLE
+            return False, None
+        unseen = not same_content(current, self._seen_stamp)
+        self._seen_stamp = current
+        return unseen and not same_content(current, self._file_stamp), current
+
+    def _log_rejected(self, err: ConfigError) -> None:
+        _LOG.error(
+            "ignoring edited %s and keeping the running settings: %s", self._settings_path, err
+        )
 
     async def _apply_settings(self, prepared: PreparedSettings) -> None:
         """Switch to ``prepared`` settings, restarting only the parts whose section changed.
@@ -452,8 +496,6 @@ class Service:
             await self._stop_refresh()
             self._start_refresh(prepared.sources)
         if "devices" in changed:
-            for supervisor in prepared.station.devices:
-                supervisor.on_health(self._publish_health)
             await self.station.replace_devices(prepared.station)
         if changed:
             self.events.publish({"type": "settings.changed", "data": {"changed": changed}})

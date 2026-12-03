@@ -14,7 +14,7 @@ import pytest
 from stams import __version__
 from stams import service as service_module
 from stams.catalog.omm import parse_omm_csv
-from stams.config import PttPolicy, default_settings, load_settings
+from stams.config import PttPolicy, Settings, default_settings, load_settings
 from stams.errors import ConfigError
 from stams.service import LocationUnset, Service
 from stams.sources import registry
@@ -578,3 +578,64 @@ async def test_watcher_task_polls_the_file_while_running(
 
 def test_settings_poll_interval_is_two_seconds() -> None:
     assert service_module.SETTINGS_POLL_S == 2.0
+
+
+def refuse_reading(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    real = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self == path:
+            raise PermissionError(f"permission denied: {self}")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+async def test_unreadable_file_logs_once_and_keeps_running_settings(
+    two_devices: Service, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    original = service.settings
+    service.settings_path.write_text('ptt_policy = "manual"\n' + TWO_DEVICES)
+    refuse_reading(monkeypatch, service.settings_path)
+    with caplog.at_level(logging.ERROR, logger="stams.service"):
+        await service.check_settings_file()
+        await service.check_settings_file()
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert "permission denied" in errors[0].getMessage()
+    assert errors[0].exc_info is None
+    assert service.settings is original
+    monkeypatch.undo()
+    await service.check_settings_file()
+    assert service.settings.ptt_policy is PttPolicy.MANUAL
+
+
+async def test_unreadable_file_refuses_an_api_change_naming_the_path(
+    two_devices: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    service.settings_path.write_text('ptt_policy = "manual"\n' + TWO_DEVICES)
+    refuse_reading(monkeypatch, service.settings_path)
+    with pytest.raises(ConfigError) as excinfo:
+        await service.update_settings({"tick_rate_hz": 2.0})
+    assert excinfo.value.field == str(service.settings_path)
+    assert "permission denied" in excinfo.value.message
+
+
+async def test_modify_settings_builds_on_hand_edits_not_seen_yet(two_devices: Service) -> None:
+    service = two_devices
+    service.settings_path.write_text(
+        TWO_DEVICES.replace(
+            "[[sources]]", '[[devices]]\nname = "hand"\ndriver = "sim"\n\n[[sources]]'
+        )
+    )
+
+    def add_device(current: Settings) -> dict[str, Any]:
+        devices = [d.model_dump(mode="json") for d in current.devices]
+        return {"devices": [*devices, {"name": "api", "driver": "sim"}]}
+
+    await service.modify_settings(add_device)
+    saved = load_settings(service.settings_path)
+    assert [d.name for d in saved.devices] == ["a", "b", "hand", "api"]
+    assert saved == service.settings

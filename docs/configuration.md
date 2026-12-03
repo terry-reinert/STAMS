@@ -37,9 +37,14 @@ the server last read or wrote it, the server reloads it and applies the change t
 same way as an API change, including the `settings.changed` event. If the edited file
 is invalid, or has been removed, the server logs an error naming every refused
 setting, keeps running with the settings it has, and checks again when the file next
-changes. An API change made while an invalid edit is on disk is refused with the same
-error and the file is left as it is. An API change made within 2 seconds of a valid
-hand edit reloads the file first and merges into it, so the hand edits are kept.
+changes. An API change made while an invalid or unreadable file is on disk is refused
+with the same error and the file is left as it is.
+
+A hand edit is picked up within 2 seconds. An API change made before then starts from
+the file's contents, not from the settings in memory, so the hand edit is kept and
+applied along with the change. This holds for routes that rewrite a whole list, such
+as adding a device or changing one satellite. A `PATCH /api/v1/settings` that sends a
+list still replaces that list.
 
 Applying a change restarts only what the change touches:
 

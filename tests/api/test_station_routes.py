@@ -334,3 +334,17 @@ async def test_rename_device_onto_existing_name_is_422(
     assert response.status_code == 422
     assert [d.name for d in service.settings.devices] == ["radio", "rot"]
     assert service.settings.roles.preference == {Role.UPLINK: ["radio"]}
+
+
+async def test_device_route_keeps_a_hand_edit_the_watcher_has_not_seen(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    text = service.settings_path.read_text()
+    service.settings_path.write_text(
+        text + '\n[[devices]]\nname = "hand"\ndriver = "sim"\nroles = ["downlink"]\n'
+    )
+    response = await api.post("/devices", json={"name": "api", "driver": "sim"})
+    assert response.status_code == 201, response.json()
+    saved = load_settings(service.settings_path)
+    assert [d.name for d in saved.devices] == ["radio", "rot", "hand", "api"]
+    assert [d.name for d in service.station.devices] == ["radio", "rot", "hand", "api"]

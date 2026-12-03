@@ -7,7 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from stams.api.deps import ServiceDep
 from stams.api.schemas import SatelliteOut, error_responses
-from stams.config import SatelliteConfig
+from stams.config import SatelliteConfig, Settings
 from stams.errors import ConfigError
 from stams.predict.passes import Pass
 from stams.service import Service, deep_merge
@@ -51,13 +51,17 @@ async def patch_satellite(
     """
     if patch.get("norad_id", norad_id) != norad_id:
         raise ConfigError.of("norad_id", f"cannot change norad_id of satellite {norad_id}")
-    configs = [c.model_dump(mode="json") for c in service.settings.satellites]
-    current = next((c for c in configs if c["norad_id"] == norad_id), None)
-    if current is None:
-        current = SatelliteConfig(norad_id=norad_id).model_dump(mode="json")
-        configs.append(current)
-    configs[configs.index(current)] = deep_merge(current, patch)
-    await service.update_settings({"satellites": configs})
+
+    def build(settings: Settings) -> dict[str, Any]:
+        configs = [c.model_dump(mode="json") for c in settings.satellites]
+        current = next((c for c in configs if c["norad_id"] == norad_id), None)
+        if current is None:
+            current = SatelliteConfig(norad_id=norad_id).model_dump(mode="json")
+            configs.append(current)
+        configs[configs.index(current)] = deep_merge(current, patch)
+        return {"satellites": configs}
+
+    await service.modify_settings(build)
     return await _satellite_or_404(service, norad_id)
 
 

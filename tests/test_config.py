@@ -192,6 +192,21 @@ def test_save_settings_fsyncs_before_replacing(
     assert load_settings(target) == default_settings()
 
 
+def test_save_settings_keeps_the_original_error_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_replace(*args: Any) -> None:
+        raise OSError("disk full")
+
+    def broken_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("read-only directory")
+
+    monkeypatch.setattr(os, "replace", broken_replace)
+    monkeypatch.setattr(Path, "unlink", broken_unlink)
+    with pytest.raises(OSError, match="disk full"):
+        save_settings(default_settings(), tmp_path / "stams.toml")
+
+
 @pytest.mark.parametrize("failing", ["fsync", "replace"])
 def test_save_settings_removes_temp_file_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str

@@ -14,7 +14,7 @@ from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth
 from stams.drivers.radio import Mode, RadioCapabilities, Role, Vfo
 from stams.drivers.rotator import AzEl, RotatorCapabilities
-from stams.service import Service, deep_merge
+from stams.service import deep_merge
 from stams.station.roles import Selection
 from stams.station.supervisor import DeviceSupervisor
 
@@ -49,8 +49,15 @@ def _device_out(supervisor: DeviceSupervisor) -> DeviceOut:
     )
 
 
-def _device_dicts(service: Service) -> list[dict[str, Any]]:
-    return [d.model_dump(mode="json") for d in service.settings.devices]
+def _device_dicts(settings: Settings) -> list[dict[str, Any]]:
+    return [d.model_dump(mode="json") for d in settings.devices]
+
+
+def _device_index(devices: list[dict[str, Any]], name: str) -> int:
+    for index, device in enumerate(devices):
+        if device["name"] == name:
+            return index
+    raise HTTPException(status_code=404, detail=f"unknown device {name!r}")
 
 
 def _renamed_references(settings: Settings, old: str, new: str) -> dict[str, Any]:
@@ -102,11 +109,14 @@ async def list_devices(service: ServiceDep) -> list[DeviceOut]:
 @router.post("/devices", status_code=201, responses=error_responses(409, 422))
 async def add_device(service: ServiceDep, device: DeviceConfig) -> DeviceOut:
     """Add a device and connect it."""
-    devices = _device_dicts(service)
-    if any(d["name"] == device.name for d in devices):
-        raise HTTPException(status_code=409, detail=f"device {device.name!r} already exists")
-    devices.append(device.model_dump(mode="json"))
-    await service.update_settings({"devices": devices})
+
+    def build(current: Settings) -> dict[str, Any]:
+        devices = _device_dicts(current)
+        if any(d["name"] == device.name for d in devices):
+            raise HTTPException(status_code=409, detail=f"device {device.name!r} already exists")
+        return {"devices": [*devices, device.model_dump(mode="json")]}
+
+    await service.modify_settings(build)
     return _device_out(service.station.supervisor(device.name))
 
 
@@ -122,14 +132,18 @@ async def patch_device(
     satellite's ``device_overrides``, in the same settings write.
     """
     supervisor_or_404(service, name)
-    devices = _device_dicts(service)
-    index = next(i for i, d in enumerate(devices) if d["name"] == name)
-    devices[index] = deep_merge(devices[index], patch)
-    new_name = devices[index]["name"]
-    update: dict[str, Any] = {"devices": devices}
-    if isinstance(new_name, str) and new_name != name:
-        update |= _renamed_references(service.settings, name, new_name)
-    await service.update_settings(update)
+    new_name = patch.get("name", name)
+
+    def build(current: Settings) -> dict[str, Any]:
+        devices = _device_dicts(current)
+        index = _device_index(devices, name)
+        devices[index] = deep_merge(devices[index], patch)
+        update: dict[str, Any] = {"devices": devices}
+        if isinstance(new_name, str) and new_name != name:
+            update |= _renamed_references(current, name, new_name)
+        return update
+
+    await service.modify_settings(build)
     return _device_out(service.station.supervisor(new_name))
 
 
@@ -137,8 +151,13 @@ async def patch_device(
 async def delete_device(service: ServiceDep, name: str) -> Response:
     """Remove a device."""
     supervisor_or_404(service, name)
-    remaining = [d for d in _device_dicts(service) if d["name"] != name]
-    await service.update_settings({"devices": remaining})
+
+    def build(current: Settings) -> dict[str, Any]:
+        devices = _device_dicts(current)
+        del devices[_device_index(devices, name)]
+        return {"devices": devices}
+
+    await service.modify_settings(build)
     return Response(status_code=204)
 
 
@@ -227,9 +246,12 @@ async def get_roles(service: ServiceDep) -> RolesConfig:
 @router.put("/roles", responses=error_responses(422))
 async def put_roles(service: ServiceDep, roles: RolesConfig) -> RolesConfig:
     """Replace the device preference order for each role."""
-    kept = {role: [] for role in service.settings.roles.preference}
-    preference: dict[Role, list[str]] = {**kept, **roles.preference}
-    await service.update_settings({"roles": {"preference": preference}})
+
+    def build(current: Settings) -> dict[str, Any]:
+        cleared: dict[Role, list[str]] = {role: [] for role in current.roles.preference}
+        return {"roles": {"preference": {**cleared, **roles.preference}}}
+
+    await service.modify_settings(build)
     return service.settings.roles
 
 

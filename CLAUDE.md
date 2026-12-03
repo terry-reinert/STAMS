@@ -61,7 +61,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/api/routes_settings.py` settings get and patch routes
 - `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
 - `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits
-- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings`, the settings-file watcher, selective apply of changed sections, `passes` and `LocationUnset`
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections, `passes` and `LocationUnset`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
 - `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding

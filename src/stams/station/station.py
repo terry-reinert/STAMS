@@ -10,7 +10,7 @@ from stams.drivers.errors import CommandRejected
 from stams.drivers.radio import Mode, RadioCapabilities, Vfo
 from stams.drivers.rotator import AzEl, RotatorCapabilities
 from stams.station.roles import DeviceSummary, Selection, select_devices
-from stams.station.supervisor import DeviceSupervisor
+from stams.station.supervisor import DeviceSupervisor, HealthCallback
 
 _log = logging.getLogger("stams.station")
 
@@ -71,6 +71,13 @@ class Station:
             )
             for index, cfg in enumerate(settings.devices)
         ]
+        self._health_callbacks: list[HealthCallback] = []
+
+    def on_health(self, callback: HealthCallback) -> None:
+        """Register ``callback`` on every device, including devices added later."""
+        self._health_callbacks.append(callback)
+        for supervisor in self.devices:
+            supervisor.on_health(callback)
 
     async def start(self) -> None:
         """Connect every device concurrently."""
@@ -85,7 +92,8 @@ class Station:
 
         A running supervisor whose ``DeviceConfig`` equals the candidate's by value is
         kept connected. Every other running supervisor is stopped before the candidate's
-        new supervisors are started, so a changed device releases its port first.
+        new supervisors are started, so a changed device releases its port first. New
+        supervisors get every callback registered with ``on_health``.
 
         Args:
             candidate: A station built from the new settings and not started.
@@ -100,6 +108,9 @@ class Station:
             else:
                 devices.append(supervisor)
                 fresh.append(supervisor)
+        for supervisor in fresh:
+            for callback in self._health_callbacks:
+                supervisor.on_health(callback)
         await asyncio.gather(*(s.stop() for s in running.values()))
         self.devices = devices
         await asyncio.gather(*(s.start() for s in fresh))

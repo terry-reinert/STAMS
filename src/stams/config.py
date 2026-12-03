@@ -1,5 +1,6 @@
 """Settings schema and the ``stams.toml`` round trip."""
 
+import contextlib
 import os
 import sys
 import tomllib
@@ -196,7 +197,8 @@ def save_settings(settings: Settings, path: Path) -> None:
             os.fsync(handle.fileno())
         os.replace(temp, path)
     except BaseException:
-        temp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
         raise
 
 

@@ -13,6 +13,10 @@ class FileStamp(NamedTuple):
     sha256: str
 
 
+UNREADABLE = FileStamp(-1, -1, "")
+"""Stamp recorded for a settings file that exists but could not be read."""
+
+
 def stamp_file(path: Path, previous: FileStamp | None = None) -> FileStamp | None:
     """Return the modification time, size, and SHA-256 of ``path``, or None if absent.
 
@@ -22,6 +26,10 @@ def stamp_file(path: Path, previous: FileStamp | None = None) -> FileStamp | Non
     Args:
         path: File to examine.
         previous: An earlier stamp of the same file.
+
+    Raises:
+        OSError: The file exists but cannot be examined, for example for lack of
+            permission.
     """
     try:
         stat = path.stat()
