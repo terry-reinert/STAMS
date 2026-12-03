@@ -33,6 +33,11 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
 - `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source adding callsigns and modes, weekly downloads
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
+- `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
+- `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
+- `src/stams/drivers/health.py` device connection state and health snapshot
+- `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
+- `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
 - `src/stams/predict/observer.py` ground observer built from a configured location
 - `src/stams/predict/propagate.py` skyfield propagation, look angles with range rate, and the Doppler sign convention
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass

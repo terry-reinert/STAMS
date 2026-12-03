@@ -51,6 +51,12 @@ possibly-missing-import = "error"
 division-by-zero = "error"
 redundant-cast = "error"
 
+[project.entry-points."stams.radios"]
+sim = "stams.drivers.sim_radio:SimRadio"
+
+[project.entry-points."stams.rotators"]
+sim = "stams.drivers.sim_rotator:SimRotator"
+
 [project.entry-points."stams.element_sources"]
 amsat = "stams.sources.amsat:AmsatSource"
 celestrak = "stams.sources.celestrak:CelestrakSource"
