@@ -49,3 +49,7 @@ redundant-cast = "error"
 
 [project.entry-points."stams.element_sources"]
 celestrak = "stams.sources.celestrak:CelestrakSource"
+satnogs_tle = "stams.sources.satnogs:SatnogsTleSource"
+
+[project.entry-points."stams.transponder_sources"]
+satnogs_transmitters = "stams.sources.satnogs:SatnogsTransmitterSource"
