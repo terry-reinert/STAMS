@@ -1,0 +1,85 @@
+# STAMS
+
+Satellite Tracking and Monitoring Station: predicts passes, points an az/el
+rotator, keeps radios and SDR applications Doppler-tuned, runs passes
+unattended, and ingests telemetry from external decoders.
+
+## Toolchain
+
+Python 3.14, managed with `uv`. Every dependency is pinned with `==`.
+
+```sh
+uv sync                    # install
+uv run pytest -q           # tests (asyncio_mode=auto, warnings are errors)
+uv run ruff check          # lint
+uv run ruff format --check # format check
+uv run ty check            # type check
+uv run mutmut run          # mutation testing of catalog/omm.py and station/roles.py
+uv build                   # wheel and sdist into dist/
+```
+
+Zero warnings from every tool is the bar before committing. Git hooks run
+through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
+
+## Layout
+
+- `src/stams/` package (src layout, `uv_build` backend)
+- `src/stams/catalog/` element-set models and OMM/TLE parsers (Alpha-5 catalog numbers)
+- `src/stams/config.py` settings models, `stams.toml` load and atomic save, `ConfigError`, driver and device-reference validation
+- `src/stams/db.py` SQLite connection setup and schema
+- `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
+- `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL callsign fill-in, operator overrides, search
+- `src/stams/sources/base.py` source protocols, `SourceHalted`, `SourceUnavailable`, and the cached polite HTTP fetcher
+- `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
+- `src/stams/sources/celestrak.py` Celestrak OMM CSV element source, one download per group per two hours
+- `src/stams/sources/satnogs.py` SatNOGS DB transmitter source and TLE element source, daily downloads
+- `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
+- `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source with content-derived ids, weekly downloads
+- `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
+- `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator
+- `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
+- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, and the manual rotator limit check
+- `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
+- `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
+- `src/stams/drivers/health.py` device connection state and health snapshot
+- `src/stams/drivers/errors.py` `CommandRejected`, raised for refused input; the supervisor does not fault the device
+- `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
+- `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
+- `src/stams/predict/observer.py` ground observer built from a configured location
+- `src/stams/predict/propagate.py` skyfield propagation, look angles with range rate, and the Doppler sign convention
+- `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
+- `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues
+- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, static web mount
+- `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
+- `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
+- `src/stams/api/routes_catalog.py` satellite and pass routes
+- `src/stams/api/routes_station.py` device CRUD, manual control, rotator position, PTT, and role routes
+- `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
+- `src/stams/api/routes_settings.py` settings get and patch routes
+- `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings`, `passes`
+- `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
+- `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
+- `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
+- `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
+- `tests/` tests, mirroring the package structure
+- `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
+  lines, absolute imports only, Google-style docstrings
+- `.github/workflows/ci.yml` CI: lint, types, tests, `uv build`, and `prek run --all-files`; actions are pinned to full commit SHAs
+- `deploy/stams.service` systemd unit running `stams serve --data-dir /var/lib/stams` as the `stams` user
+- `docs/configuration.md` every `stams.toml` setting and its default
+- `docs/data-sources.md` source URLs, intervals, cache files, attribution, and halt handling
+
+## Plugins
+
+Drivers and sources load through entry points declared in `pyproject.toml`. The
+groups are `stams.radios`, `stams.rotators`, `stams.element_sources`,
+`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators
+and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
+`satnogs_transmitters` for transponders.
+
+## Documentation rule
+
+Docs, docstrings, and comments describe STAMS on its own terms. Never name
+other satellite tracking, rotator, or radio control software, and never refer
+to prior versions or earlier projects.

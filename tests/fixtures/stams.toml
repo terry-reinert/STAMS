@@ -1,0 +1,114 @@
+ptt_policy = "never"
+tick_rate_hz = 1.0
+
+[location]
+name = "Home"
+latitude = 35.2271
+longitude = -80.8431
+elevation_m = 220.0
+
+[[devices]]
+name = "ic9100"
+driver = "icom_civ"
+roles = ["uplink", "downlink"]
+
+[devices.settings]
+port = "/dev/ttyUSB0"
+baud = 19200
+address = 124
+
+[[devices.coverage.uplink]]
+low_hz = 144000000
+high_hz = 146000000
+
+[[devices.coverage.uplink]]
+low_hz = 430000000
+high_hz = 440000000
+
+[[devices.coverage.downlink]]
+low_hz = 144000000
+high_hz = 146000000
+
+[[devices.coverage.downlink]]
+low_hz = 430000000
+high_hz = 440000000
+
+[[devices]]
+name = "sdrpp"
+driver = "hamlib_net"
+roles = ["downlink"]
+
+[devices.settings]
+host = "127.0.0.1"
+port = 4532
+
+[[devices]]
+name = "g5500"
+driver = "gs232"
+roles = ["rotator"]
+
+[devices.settings]
+port = "/dev/ttyUSB1"
+baud = 9600
+
+[roles.preference]
+uplink = ["ic9100"]
+downlink = ["sdrpp", "ic9100"]
+rotator = ["g5500"]
+
+[[satellites]]
+norad_id = 25544
+enabled = true
+priority = 5
+min_elevation_deg = 15.0
+default_transponder = "iss-fm"
+cal_down_hz = -300
+cal_up_hz = 150
+
+[satellites.device_overrides]
+downlink = "ic9100"
+
+[[satellites.transponders]]
+uuid = "iss-fm"
+downlink_low_hz = 145800000
+downlink_high_hz = 145800000
+downlink_mode = "FM"
+status = "active"
+
+[[satellites]]
+norad_id = 43770
+enabled = false
+
+[[sources]]
+name = "celestrak"
+enabled = true
+
+[sources.settings]
+url = "https://celestrak.org/NORAD/elements/gp.php"
+
+[[sources]]
+name = "satnogs"
+enabled = true
+
+[sources.settings]
+
+[[sources]]
+name = "amsat"
+enabled = true
+
+[sources.settings]
+
+[[sources]]
+name = "je9pel"
+enabled = false
+
+[sources.settings]
+
+[scheduler]
+auto = true
+horizon_hours = 24
+lead_seconds = 90
+park_at_los = true
+
+[server]
+bind = "127.0.0.1:8730"

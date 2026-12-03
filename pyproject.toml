@@ -1,0 +1,79 @@
+[project]
+name = "stams"
+version = "0.1.0"
+description = "Satellite Tracking and Monitoring Station"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+dependencies = [
+    "aiosqlite==0.22.1",
+    "anyio==4.16.0",
+    "fastapi==0.165.0",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+    "rich==15.0.0",
+    "sgp4==2.27",
+    "skyfield==1.55",
+    "tomli-w==1.2.0",
+    "typer==0.29.3",
+    "uvicorn==0.54.0",
+    "websockets==17.4",
+]
+
+[build-system]
+requires = ["uv_build==0.13.12"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2==2.16.2",
+    "hypothesis==6.170.17",
+    "mutmut==3.8.1",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "respx==0.23.1",
+    "ruff==0.17.6",
+    "ty==0.0.112",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+filterwarnings = [
+  "error",
+  # skyfield's find_events sets ndarray.dtype, deprecated in NumPy 2.5; remove once skyfield fixes it.
+  "ignore:Setting the dtype on a NumPy array has been deprecated:DeprecationWarning",
+]
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+unused-ignore-comment = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+division-by-zero = "error"
+redundant-cast = "error"
+
+[project.scripts]
+stams = "stams.cli.main:app"
+
+[project.entry-points."stams.radios"]
+sim = "stams.drivers.sim_radio:SimRadio"
+
+[project.entry-points."stams.rotators"]
+sim = "stams.drivers.sim_rotator:SimRotator"
+
+[project.entry-points."stams.element_sources"]
+amsat = "stams.sources.amsat:AmsatSource"
+celestrak = "stams.sources.celestrak:CelestrakSource"
+satnogs_tle = "stams.sources.satnogs:SatnogsTleSource"
+
+[project.entry-points."stams.transponder_sources"]
+je9pel = "stams.sources.je9pel:Je9pelSource"
+satnogs_transmitters = "stams.sources.satnogs:SatnogsTransmitterSource"
+
+[tool.mutmut]
+source_paths = ["src/stams/catalog/omm.py", "src/stams/station/roles.py"]
+pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["src/stams/"]

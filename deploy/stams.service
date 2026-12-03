@@ -1,0 +1,35 @@
+# Install on a systemd host:
+#
+#   sudo useradd --system --create-home --home-dir /var/lib/stams --shell /usr/sbin/nologin stams
+#   sudo -H -u stams uv tool install git+https://github.com/terry-reinert/stams
+#   sudo cp deploy/stams.service /etc/systemd/system/stams.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now stams
+#
+# The service listens on server.bind from /var/lib/stams/stams.toml, which is
+# 127.0.0.1:8730 by default. The control API has no authentication; see
+# docs/configuration.md before changing the bind address.
+# Edit stams.toml in /var/lib/stams and run `sudo systemctl restart stams`.
+
+[Unit]
+Description=STAMS satellite tracking and monitoring station
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stams
+WorkingDirectory=/var/lib/stams
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/var/lib/stams/.local/bin/stams serve --data-dir /var/lib/stams
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/stams
+PrivateTmp=true
+# Serial radios and rotators, supported in a later phase, need the stams user in
+# the dialout group: sudo usermod -aG dialout stams
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+.superpowers/
+docs/superpowers/
+.venv/
+__pycache__/
+*.sqlite3
+dist/
+mutants/
+.mutmut-cache
