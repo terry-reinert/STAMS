@@ -172,3 +172,63 @@ async def test_supervisor_builds_real_driver():
     await sup.start()
     assert sup.health.state is DeviceState.CONNECTED
     await sup.stop()
+
+
+async def test_stop_during_call_does_not_reconnect():
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def blocked(_device) -> None:
+        started.set()
+        await release.wait()
+        raise OSError("link lost")
+
+    sup = make()
+    await sup.start()
+    call = asyncio.create_task(sup.call(blocked))
+    await started.wait()
+    stopping = asyncio.create_task(sup.stop())
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(OSError, match="link lost"):
+        await call
+    await stopping
+    assert sup.health.state is DeviceState.DISCONNECTED
+    assert sup._reconnect_task is None
+    await asyncio.sleep(0)
+    assert sup.health.state is DeviceState.DISCONNECTED
+
+
+async def test_raising_health_callback_does_not_break_supervisor():
+    connected = asyncio.Event()
+
+    async def fake_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    def bad(_name: str, _health: DeviceHealth) -> None:
+        raise RuntimeError("subscriber bug")
+
+    sup = make(failures=1, sleep=fake_sleep)
+    sup.on_health(bad)
+    sup.on_health(lambda _n, h: connected.set() if h.state is DeviceState.CONNECTED else None)
+    await sup.start()
+    await asyncio.wait_for(connected.wait(), timeout=1)
+    await sup.stop()
+
+
+async def test_stop_after_reconnect_task_failure_still_cleans_up(caplog):
+    async def broken_sleep(_delay: float) -> None:
+        raise RuntimeError("sleep broke")
+
+    async def boom(_device) -> None:
+        raise OSError("link lost")
+
+    sup = make(sleep=broken_sleep)
+    await sup.start()
+    with pytest.raises(OSError, match="link lost"):
+        await sup.call(boom)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    await sup.stop()
+    assert sup.health.state is DeviceState.DISCONNECTED
+    assert "reconnect task failed" in caplog.text

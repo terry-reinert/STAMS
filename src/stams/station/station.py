@@ -104,14 +104,14 @@ class Station:
         )
 
     async def set_ptt(self, device: str, on: bool) -> None:
-        """Key or unkey a transmitter if the PTT policy allows.
+        """Key or unkey a transmitter; unkeying is always allowed.
 
         Raises:
-            PttForbidden: The policy is ``never``; the driver is not called.
+            PttForbidden: Keying while the policy is ``never``; the driver is not called.
         """
         policy = self._settings().ptt_policy
         _log.info("ptt %s requested on %s (policy %s)", on, device, policy.value)
-        if policy is PttPolicy.NEVER:
+        if on and policy is PttPolicy.NEVER:
             raise PttForbidden(device, policy)
         await self.supervisor(device).call(lambda d: d.set_ptt(on))
 

@@ -71,8 +71,24 @@ async def test_station_ptt_policy_is_read_live():
     settings = make_settings()
     station = await started(settings)
     settings.ptt_policy = PttPolicy.MANUAL
-    await station.set_ptt("ic9100", False)
+    await station.set_ptt("ic9100", True)
+    assert driver(station, "ic9100").commands[-1] == "ptt on"
     await station.stop()
+
+
+async def test_station_unkey_allowed_under_never():
+    station = await started(make_settings())
+    await station.set_ptt("ic9100", False)
+    assert driver(station, "ic9100").commands[-1] == "ptt off"
+    await station.stop()
+
+
+def test_duplicate_device_names_rejected():
+    cfg = DeviceConfig(name="g5500", driver="sim_radio")
+    settings = make_settings(radio_cfg=cfg)
+    with pytest.raises(ConfigError) as info:
+        validate_drivers(settings, {**RADIOS, **ROTATORS})
+    assert info.value.field == "devices[1].name"
 
 
 def test_unknown_driver_rejected_at_load():

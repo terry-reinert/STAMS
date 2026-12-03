@@ -192,16 +192,20 @@ def save_settings(settings: Settings, path: Path) -> None:
 
 
 def validate_drivers(settings: Settings, registry: Mapping[str, type]) -> None:
-    """Check that every configured device names a known driver.
+    """Check that device names are unique and each names a known driver.
 
     Args:
         settings: Settings whose devices are checked.
         registry: Known driver classes by name.
 
     Raises:
-        ConfigError: A device names a driver missing from ``registry``.
+        ConfigError: A device name repeats or a driver is missing from ``registry``.
     """
+    seen: set[str] = set()
     for index, device in enumerate(settings.devices):
+        if device.name in seen:
+            raise ConfigError(f"devices[{index}].name", f"duplicate device name {device.name!r}")
+        seen.add(device.name)
         if device.driver not in registry:
             raise ConfigError(
                 f"devices[{index}].driver",

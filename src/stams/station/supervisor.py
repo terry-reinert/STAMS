@@ -1,7 +1,6 @@
 """Connection lifecycle, serialized access, and reconnect for one device."""
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -51,6 +50,7 @@ class DeviceSupervisor:
         self._lock = asyncio.Lock()
         self._callbacks: list[HealthCallback] = []
         self._reconnect_task: asyncio.Task[None] | None = None
+        self._stopped = False
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
     @property
@@ -70,10 +70,14 @@ class DeviceSupervisor:
     def _set_state(self, state: DeviceState, message: str = "") -> None:
         self._health = DeviceHealth(state=state, message=message)
         for callback in self._callbacks:
-            callback(self.name, self._health)
+            try:
+                callback(self.name, self._health)
+            except Exception:
+                _log.exception("%s: health callback failed", self.name)
 
     async def start(self) -> None:
         """Connect the device; on failure mark it faulted and keep retrying."""
+        self._stopped = False
         self._set_state(DeviceState.CONNECTING)
         try:
             await self.device.connect()
@@ -84,15 +88,22 @@ class DeviceSupervisor:
         self._set_state(DeviceState.CONNECTED)
 
     async def stop(self) -> None:
-        """Cancel reconnecting and close the device if it is connected."""
+        """Cancel reconnecting, wait for any in-flight call, and close the device."""
+        self._stopped = True
         task, self._reconnect_task = self._reconnect_task, None
-        if task is not None and task is not asyncio.current_task():
+        if task is not None:
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        if self._health.state is DeviceState.CONNECTED:
-            await self.device.close()
-        self._set_state(DeviceState.DISCONNECTED)
+            (outcome,) = await asyncio.gather(task, return_exceptions=True)
+            if isinstance(outcome, Exception):
+                _log.error("%s: reconnect task failed: %r", self.name, outcome)
+        async with self._lock:
+            try:
+                if self._health.state is DeviceState.CONNECTED:
+                    await self.device.close()
+            except Exception:
+                _log.exception("%s: close failed during stop", self.name)
+            finally:
+                self._set_state(DeviceState.DISCONNECTED)
 
     async def call[T](self, fn: Callable[[Any], Awaitable[T]]) -> T:
         """Run ``fn(device)`` exclusively, faulting the device if it raises.
@@ -125,6 +136,8 @@ class DeviceSupervisor:
             _log.exception("%s: close after fault failed", self.name)
 
     def _schedule_reconnect(self) -> None:
+        if self._stopped:
+            return
         if self._reconnect_task is None or self._reconnect_task.done():
             self._reconnect_task = asyncio.create_task(self._reconnect())
 
@@ -134,6 +147,8 @@ class DeviceSupervisor:
             delay = self._backoff_s[min(attempt, len(self._backoff_s) - 1)]
             attempt += 1
             await self._sleep(delay)
+            if self._stopped:
+                return
             self._set_state(DeviceState.CONNECTING)
             try:
                 await self.device.connect()
