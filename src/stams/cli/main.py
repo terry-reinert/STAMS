@@ -274,14 +274,14 @@ def devices_test(ctx: typer.Context, name: DeviceName) -> None:
 @rotor.command("pos")
 @_handled
 def rotor_pos(ctx: typer.Context, name: DeviceName) -> None:
-    """Show the rotator's last reported position."""
+    """Read the rotator's current position."""
     with _api(ctx) as api:
-        found = api.get("/devices")
-    match = next((d for d in found if d["config"]["name"] == name), None)
-    if match is None:
-        raise ApiError(404, f"unknown device {name!r}")
-    health = match["health"]
-    _emit(ctx, health, lambda h: typer.echo(f"{name}: {h['last_value'] or 'no position reported'}"))
+        data = api.get(f"/devices/{name}/position")
+    _emit(
+        ctx,
+        data,
+        lambda p: typer.echo(f"{name}: az {p['azimuth_deg']:.1f} el {p['elevation_deg']:.1f}"),
+    )
 
 
 @rotor.command("goto")

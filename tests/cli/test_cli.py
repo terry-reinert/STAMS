@@ -175,19 +175,21 @@ def test_devices_list_and_test() -> None:
     assert tested.exit_code == 0 and "connected" in tested.stdout
 
 
-def test_rotor_pos_prints_last_value() -> None:
+def test_rotor_pos_prints_position() -> None:
     with respx.mock:
-        respx.get(f"{BASE}/devices").respond(
-            json=[device("radio", ["uplink"]), device("rot", ["rotator"], "az 120.0 el 45.0")]
+        respx.get(f"{BASE}/devices/rot/position").respond(
+            json={"azimuth_deg": 120.0, "elevation_deg": 45.25}
         )
         result = runner.invoke(app, ["rotor", "pos", "rot"])
     assert result.exit_code == 0, result.output
-    assert "az 120.0 el 45.0" in result.stdout
+    assert "rot: az 120.0 el 45.2" in result.stdout
 
 
 def test_rotor_pos_unknown_device_exits_1() -> None:
     with respx.mock:
-        respx.get(f"{BASE}/devices").respond(json=[])
+        respx.get(f"{BASE}/devices/nope/position").respond(
+            404, json={"detail": "unknown device 'nope'; configured: []"}
+        )
         result = runner.invoke(app, ["rotor", "pos", "nope"])
     assert result.exit_code == 1
     assert "unknown device 'nope'" in result.stderr

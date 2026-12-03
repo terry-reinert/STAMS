@@ -94,6 +94,36 @@ async def test_rotor_park_frequency_and_mode_reach_the_drivers(
     assert any(c.startswith("set_mode") for c in radio.commands)
 
 
+async def test_rotor_target_outside_limits_is_422(api: httpx.AsyncClient, service: Service) -> None:
+    response = await api.post("/devices/rot/rotor", json={"azimuth_deg": 9999, "elevation_deg": 10})
+    assert response.status_code == 422
+    assert "azimuth 9999.0 is outside" in response.json()["detail"]
+    assert service.station.supervisor("rot").health.state is DeviceState.CONNECTED
+
+
+async def test_rotor_position_follows_goto(
+    api: httpx.AsyncClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    rotator: Any = service.station.supervisor("rot").device
+    monkeypatch.setattr(rotator, "_clock", lambda: clock[0])
+    monkeypatch.setattr(rotator, "_last_time", clock[0])
+    start = await api.get("/devices/rot/position")
+    assert start.status_code == 200
+    assert start.json() == {"azimuth_deg": 0.0, "elevation_deg": 0.0}
+    await api.post("/devices/rot/rotor", json={"azimuth_deg": 90, "elevation_deg": 30})
+    clock[0] += 5
+    moved = await api.get("/devices/rot/position")
+    assert moved.json() == {"azimuth_deg": 30.0, "elevation_deg": 30.0}
+
+
+async def test_rotor_position_errors(api: httpx.AsyncClient, service: Service) -> None:
+    assert (await api.get("/devices/nope/position")).status_code == 404
+    assert (await api.get("/devices/radio/position")).status_code == 422
+    await service.station.supervisor("rot").stop()
+    assert (await api.get("/devices/rot/position")).status_code == 409
+
+
 async def test_manual_control_on_wrong_device_kind_is_422(api: httpx.AsyncClient) -> None:
     rotor = await api.post("/devices/radio/rotor", json={"azimuth_deg": 1, "elevation_deg": 1})
     assert rotor.status_code == 422

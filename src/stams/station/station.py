@@ -6,8 +6,9 @@ from collections.abc import Callable, Mapping
 
 from stams.catalog.models import Satellite, Transponder
 from stams.config import PttPolicy, Settings, driver_registry_for, validate_drivers
+from stams.drivers.errors import CommandRejected
 from stams.drivers.radio import Mode, RadioCapabilities, Vfo
-from stams.drivers.rotator import AzEl
+from stams.drivers.rotator import AzEl, RotatorCapabilities
 from stams.station.roles import DeviceSummary, Selection, select_devices
 from stams.station.supervisor import DeviceSupervisor
 
@@ -27,6 +28,19 @@ class PttForbidden(PermissionError):  # noqa: N818 - name fixed by the station i
         super().__init__(f"ptt on {device} forbidden by policy {policy.value}")
         self.device = device
         self.policy = policy
+
+
+def _check_rotor_target(name: str, caps: object, target: AzEl) -> None:
+    if not isinstance(caps, RotatorCapabilities):
+        raise CommandRejected(f"{name}: not a rotator")
+    axes = (
+        ("azimuth", target.azimuth_deg, caps.az_min_deg, caps.az_max_deg),
+        ("elevation", target.elevation_deg, caps.el_min_deg, caps.el_max_deg),
+    )
+    for axis, value, low, high in axes:
+        if not low <= value <= high:
+            msg = f"{name}: {axis} {float(value)} is outside {float(low)} to {float(high)}"
+            raise CommandRejected(msg)
 
 
 class Station:
@@ -118,8 +132,19 @@ class Station:
         await self.supervisor(device).call(lambda d: d.set_ptt(on))
 
     async def manual_rotor(self, name: str, target: AzEl) -> None:
-        """Point a rotator at ``target``."""
-        await self.supervisor(name).call(lambda d: d.set_position(target))
+        """Point a rotator at ``target`` within its azimuth and elevation limits.
+
+        Raises:
+            CommandRejected: The target is outside the rotator's capabilities, or the
+                device is not a rotator; the driver is not called.
+        """
+        supervisor = self.supervisor(name)
+        _check_rotor_target(name, supervisor.device.capabilities, target)
+        await supervisor.call(lambda d: d.set_position(target))
+
+    async def rotor_position(self, name: str) -> AzEl:
+        """Read a rotator's current pointing direction from the driver."""
+        return await self.supervisor(name).call(lambda d: d.get_position())
 
     async def manual_park(self, name: str) -> None:
         """Send a rotator to its home position."""

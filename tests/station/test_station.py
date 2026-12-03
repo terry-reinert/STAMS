@@ -15,6 +15,7 @@ from stams.config import (
     Settings,
     validate_drivers,
 )
+from stams.drivers.errors import CommandRejected
 from stams.drivers.radio import Mode, Role, Vfo
 from stams.drivers.rotator import AzEl
 from stams.drivers.sim_radio import SimRadio
@@ -159,6 +160,35 @@ async def test_station_manual_operations_reach_drivers():
     radio = driver(station, "ic9100")
     assert "set_frequency MAIN 145900000" in radio.commands
     assert any(c.startswith("set_mode MAIN") for c in radio.commands)
+    await station.stop()
+
+
+@pytest.mark.parametrize(
+    ("az", "el", "message"),
+    [
+        (9999, 10, r"azimuth 9999.0 is outside 0.0 to 450.0"),
+        (-1, 10, r"azimuth -1.0 is outside 0.0 to 450.0"),
+        (90, -50, r"elevation -50.0 is outside 0.0 to 180.0"),
+        (90, 181, r"elevation 181.0 is outside 0.0 to 180.0"),
+    ],
+)
+async def test_station_manual_rotor_rejects_targets_outside_limits(
+    az: float, el: float, message: str
+):
+    station = await started(make_settings())
+    supervisor = station.supervisor("g5500")
+    rotator = driver(station, "g5500")
+    with pytest.raises(CommandRejected, match=rf"g5500: {message}"):
+        await station.manual_rotor("g5500", AzEl(azimuth_deg=az, elevation_deg=el))
+    assert rotator._target == AzEl(azimuth_deg=0, elevation_deg=0)
+    assert supervisor.health.state.value == "connected"
+    await station.stop()
+
+
+async def test_station_manual_rotor_accepts_targets_on_the_limits():
+    station = await started(make_settings())
+    await station.manual_rotor("g5500", AzEl(azimuth_deg=450, elevation_deg=180))
+    await station.manual_rotor("g5500", AzEl(azimuth_deg=0, elevation_deg=0))
     await station.stop()
 
 
