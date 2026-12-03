@@ -17,6 +17,7 @@ from stams.catalog.models import ElementSet
 from stams.catalog.store import CatalogStore
 from stams.cli.main import app
 from stams.db import open_db
+from stams.service import Service
 
 BASE = "http://127.0.0.1:8730/api/v1"
 runner = CliRunner()
@@ -320,6 +321,43 @@ def test_demo_writes_config_and_seeds_elements(tmp_path: Path, fake_uvicorn: _Fa
     elements = asyncio.run(stored())
     assert 25544 in elements
     assert {s["norad_id"] for s in config["satellites"]} == set(elements)
+
+
+def refuse(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(404)
+
+
+async def demo_selection(data_dir: Path) -> tuple[int, dict[int, str | None]]:
+    db = await open_db(data_dir / "stams.db")
+    try:
+        stored = await CatalogStore(db).transponders_for(100465)
+    finally:
+        await db.close()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as http:
+        service = Service(data_dir, http_client=http)
+        await service.start()
+        try:
+            picks: dict[int, str | None] = {}
+            for norad_id in (100465, 7530):
+                satellite = await service.catalog.satellite(norad_id)
+                assert satellite is not None
+                for transponder in satellite.transponders:
+                    selection = service.station.selection_for(satellite, transponder)
+                    picks[transponder.downlink_center_hz or 0] = selection.downlink_primary
+        finally:
+            await service.stop()
+    return len(stored), picks
+
+
+def test_demo_seeds_transponders_and_selection_works(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn
+) -> None:
+    result = runner.invoke(app, ["demo", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    stored, picks = asyncio.run(demo_selection(tmp_path))
+    assert stored > 0
+    assert picks[145_825_000] == "vhf"
+    assert picks[29_450_000] == "hf"
 
 
 def test_demo_refuses_to_overwrite_existing_config(

@@ -43,11 +43,24 @@ class RotatorCapabilities(BaseModel):
 class Rotator(Protocol):
     """Azimuth/elevation rotator driver.
 
-    Errors: a method raises ``stams.drivers.errors.CommandRejected`` when the device
-    refuses the input (out of coverage, out of range, unsupported mode) and
-    ``NotImplementedError`` for a command the device lacks; both leave the device
-    connected. Link faults (I/O errors, timeouts) raise ``OSError`` or
-    ``TimeoutError``, and the supervisor then reconnects.
+    Contract:
+
+    - no I/O in __init__: the constructor only stores validated settings. Settings
+      validation builds a throwaway station, so constructors run outside a pass.
+      ``connect()`` opens the link.
+    - Every network or serial operation has a timeout. ``DeviceSupervisor.stop()``
+      waits for an in-flight call instead of cancelling it, so a call without a
+      timeout can hang shutdown.
+    - A method raises ``stams.drivers.errors.CommandRejected`` when the device
+      refuses the input (target out of range) and ``NotImplementedError`` for an optional
+      command the device lacks; both leave the device connected. Let link faults
+      (``OSError``, ``TimeoutError``) propagate: the supervisor then marks the device
+      faulted and reconnects.
+    - ``health()`` is synchronous and returns cached state; it never touches the link.
+    - ``capabilities`` may depend on the settings given to the constructor.
+    - ``settings_model`` is a pydantic model; the UI renders its JSON schema.
+
+    See ``docs/drivers.md``.
     """
 
     settings_model: type[BaseModel]

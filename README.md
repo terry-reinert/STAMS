@@ -59,7 +59,9 @@ then restart. Run `stams --help` for the satellite, source, device, rotator, and
 commands.
 
 `stams demo` uses a small file bundled with the package that holds Celestrak element
-sets plus one synthetic object used for tests. Its passes drift out of date;
+sets plus one synthetic object used for tests, and a few hand-written transponders so
+passes are trackable. The transponder frequencies are plausible demo values, not current
+settings for any real satellite. Its passes drift out of date;
 elements older than 30 days are marked stale.
 STAMS has no authentication, so it listens on `127.0.0.1` unless you pass `--bind`.
 
@@ -67,6 +69,7 @@ STAMS has no authentication, so it listens on `127.0.0.1` unless you pass `--bin
 
 - [docs/configuration.md](docs/configuration.md): every `stams.toml` setting and its default
 - [docs/data-sources.md](docs/data-sources.md): where element and transponder data comes from, how often, and what a halted source means
+- [docs/drivers.md](docs/drivers.md): the contract for radio and rotator drivers, and how to register one as a plugin
 - [deploy/stams.service](deploy/stams.service): systemd unit for an always-on station
 
 ## Development

@@ -240,3 +240,24 @@ def test_transponder_center_frequency(
 
 def test_transponder_downlink_center_uses_single_bound() -> None:
     assert make_transponder().downlink_center_hz == 435_800_000
+
+
+async def test_all_transponders_groups_by_satellite_in_uuid_order(store: CatalogStore) -> None:
+    await store.upsert_transponders(
+        [
+            make_transponder("t-3", norad_id=1),
+            make_transponder("t-2", norad_id=2),
+            make_transponder("t-1", norad_id=1),
+        ],
+        source="catalog-a",
+    )
+    grouped = await store.all_transponders()
+    assert {norad_id: [t.uuid for t in found] for norad_id, found in grouped.items()} == {
+        1: ["t-1", "t-3"],
+        2: ["t-2"],
+    }
+    assert grouped[1] == await store.transponders_for(1)
+
+
+async def test_all_transponders_empty(store: CatalogStore) -> None:
+    assert await store.all_transponders() == {}

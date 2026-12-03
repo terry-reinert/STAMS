@@ -1,6 +1,6 @@
 """Tests for catalog merging, overrides, and search against a real SQLite store."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pytest
@@ -206,3 +206,52 @@ async def test_search_matches_name_and_number(store: CatalogStore) -> None:
     assert [s.norad_id for s in await catalog.search("ao", enabled_only=True)] == [7530]
     assert [s.norad_id for s in await catalog.search("9999", enabled_only=True)] == [99999]
     assert await catalog.search("zarya", enabled_only=True) == []
+
+
+async def test_search_empty_query_uses_bulk_queries(
+    store: CatalogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await store.upsert_elements([make_elements(norad_id=1), make_elements(norad_id=2)])
+    calls = {"latest_elements": 0, "all_latest_elements": 0, "transponders_for": 0}
+    for name in calls:
+        original: Callable[..., object] = getattr(store, name)
+
+        def counted(
+            *args: object, _name: str = name, _original: Callable[..., object] = original
+        ) -> object:
+            calls[_name] += 1
+            return _original(*args)
+
+        monkeypatch.setattr(store, name, counted)
+    found = await make_catalog(store).search("", enabled_only=False)
+    assert [s.norad_id for s in found] == [1, 2]
+    assert calls == {"latest_elements": 0, "all_latest_elements": 1, "transponders_for": 0}
+
+
+async def test_search_result_matches_per_satellite_view(store: CatalogStore) -> None:
+    await store.upsert_elements([make_elements(norad_id=ISS), make_elements(norad_id=7, name="B")])
+    await store_transponders(
+        store,
+        [
+            transponder("t-1"),
+            transponder("sn-1", subtone_hz=None, downlink_low_hz=435_800_000),
+            transponder(
+                "je9pel:1",
+                source="je9pel",
+                callsign="AB1CD",
+                downlink_low_hz=435_803_000,
+            ),
+            transponder("t-7", norad_id=7),
+        ],
+    )
+    configs = (
+        SatelliteConfig(
+            norad_id=ISS, transponders=[TransponderOverride(uuid="t-1", status="inactive")]
+        ),
+        SatelliteConfig(norad_id=99, enabled=True),
+    )
+    catalog = make_catalog(store, *configs)
+    found = await catalog.search("", enabled_only=False)
+    assert [s.norad_id for s in found] == [7, 99, ISS]
+    for satellite in found:
+        assert satellite == await catalog.satellite(satellite.norad_id)
