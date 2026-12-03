@@ -172,5 +172,5 @@ class Je9pelSource:
             if record is not None:
                 records.append(record)
         if skipped:
-            _LOG.warning("je9pel: skipped %d row(s) with unreadable frequencies", len(skipped))
+            _LOG.warning("je9pel: skipped %d unparseable row(s)", len(skipped))
         return records, ParseReport(records=len(records), skipped=skipped)

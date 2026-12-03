@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -219,3 +220,27 @@ async def test_future_dated_cache_is_downloaded_not_reused(tmp_path: Path) -> No
             router.get(INDEX).respond(200, json=index_body(NOW - timedelta(minutes=5)))
             await make_source("amateur").fetch(fetcher)
     assert group.call_count == 1
+
+
+async def test_reused_group_is_dated_by_the_index_observation(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client:
+        later = await stale_setup(tmp_path, client)
+        index_time = (NOW + timedelta(hours=2)).timestamp()
+        (tmp_path / "celestrak-index.txt").write_text(json.dumps(index_body(NOW)))
+        os.utime(tmp_path / "celestrak-index.txt", (index_time, index_time))
+        with respx.mock(assert_all_called=False) as router:
+            router.get(BASE).respond(200, text=CSV)
+            await later_source().fetch(later)
+        assert later.cache_age("celestrak-amateur") == timedelta(hours=1)
+
+
+async def test_index_403_halts_before_any_group_request(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client:
+        later = await stale_setup(tmp_path, client)
+        with respx.mock(assert_all_called=False) as router:
+            group = router.get(BASE).respond(200, text=CSV)
+            router.get(INDEX).respond(403)
+            with pytest.raises(SourceHalted) as raised:
+                await later_source().fetch(later)
+    assert raised.value.status_code == 403
+    assert group.call_count == 0

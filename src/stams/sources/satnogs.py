@@ -181,6 +181,9 @@ class SatnogsTransmitterSource:
         records: list[Transponder] = []
         skipped: list[str] = []
         for raw in _json_list(text, url, fetcher, "satnogs-transmitters"):
+            if not isinstance(raw, dict):
+                skipped.append(f"transmitter record is not an object: {raw!r:.60}")
+                continue
             if raw.get("status") == "invalid":
                 continue
             try:
@@ -241,6 +244,9 @@ class SatnogsTleSource:
         records: list[ElementSet] = []
         skipped: list[str] = []
         for raw in _json_list(text, url, fetcher, "satnogs-tle"):
+            if not isinstance(raw, dict):
+                skipped.append(f"tle record is not an object: {raw!r:.60}")
+                continue
             label = raw.get("norad_cat_id", "?")
             missing = [line for line in _TLE_LINES if not raw.get(line)]
             if missing:

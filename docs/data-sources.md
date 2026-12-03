@@ -8,7 +8,7 @@ header, keeps a copy on disk, and stops at the first sign of trouble.
 
 | Source | Provides | URL | Interval | Cache files in `<data_dir>/cache/` |
 | --- | --- | --- | --- | --- |
-| `celestrak` | Element sets, OMM CSV | `https://celestrak.org/NORAD/elements/gp.php?GROUP=<group>&FORMAT=CSV` | 2 hours per group | `celestrak-<group>.txt` for each group |
+| `celestrak` | Element sets, OMM CSV | `https://celestrak.org/NORAD/elements/gp.php?GROUP=<group>&FORMAT=CSV` | 2 hours per group | `celestrak-<group>.txt` for each group, and `celestrak-index.txt` |
 | `satnogs_tle` | Element sets | `https://db.satnogs.org/api/tle/?format=json` | 24 hours | `satnogs-tle.txt` |
 | `satnogs_transmitters` | Transponders | `https://db.satnogs.org/api/transmitters/?format=json&service=Amateur` | 24 hours | `satnogs-transmitters.txt` |
 | `amsat` | Element sets, bare TLE bulletin | `https://www.amsat.org/tle/current/nasabare.txt` | 24 hours | `amsat-tle.txt`, and `amsat-omm.txt` when `omm_url` is set |

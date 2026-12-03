@@ -269,3 +269,20 @@ async def test_tle_name_with_line_prefix_skips_only_that_record(tmp_path: Path) 
         )
     assert [r.norad_id for r in records] == [TLES[1]["norad_cat_id"]]
     assert len(report.skipped) == 1
+
+
+async def test_non_object_records_are_skipped_not_fatal(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(f"{BASE}/tle/").respond(200, json=[7, TLES[0], None])
+        router.get(f"{BASE}/transmitters/").respond(200, json=["x", LINEAR])
+        fetcher = make_fetcher(tmp_path, client)
+        elements, tle_report = await SatnogsTleSource(SatnogsSettings(), now=lambda: NOW).fetch(
+            fetcher
+        )
+        transponders, tx_report = await SatnogsTransmitterSource(
+            SatnogsSettings(), now=lambda: NOW
+        ).fetch(fetcher)
+    assert len(elements) == 1
+    assert len(tle_report.skipped) == 2
+    assert len(transponders) == 1
+    assert len(tx_report.skipped) == 1

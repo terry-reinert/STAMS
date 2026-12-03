@@ -170,6 +170,7 @@ async def test_reuse_cache_returns_stale_body_and_renews_it(tmp_path: Path) -> N
     write_cache(tmp_path, "old", timedelta(hours=5))
     async with httpx.AsyncClient() as client:
         fetcher = make_fetcher(tmp_path, client)
-        assert fetcher.reuse_cache("k") == "old"
-        assert fetcher.cache_age("k") == timedelta(0)
-        assert fetcher.reuse_cache("missing") is None
+        checked = NOW - timedelta(minutes=30)
+        assert fetcher.reuse_cache("k", verified_at=checked) == "old"
+        assert fetcher.cache_age("k") == timedelta(minutes=30)
+        assert fetcher.reuse_cache("missing", verified_at=checked) is None

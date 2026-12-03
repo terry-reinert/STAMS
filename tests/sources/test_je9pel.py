@@ -174,4 +174,4 @@ async def test_bad_frequency_cell_skips_row_and_logs_count(
             )
     assert [r.norad_id for r in records] == [7530]
     assert len(report.skipped) == 1
-    assert "1 row" in caplog.text
+    assert "skipped 1 unparseable row" in caplog.text

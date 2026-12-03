@@ -117,17 +117,22 @@ class PoliteFetcher:
         """
         self._path(key).unlink(missing_ok=True)
 
-    def reuse_cache(self, key: str) -> str | None:
-        """Return the cached body for ``key`` regardless of age and mark it fresh.
+    def reuse_cache(self, key: str, *, verified_at: datetime) -> str | None:
+        """Return the cached body for ``key`` regardless of age and re-date it.
 
-        Used when a cheaper check shows the upstream data has not changed. Returns
-        None when there is no cache file.
+        Used when a cheaper check shows the upstream data has not changed. The file
+        is stamped ``verified_at``, the time of that check, so it never looks newer
+        than the evidence for it. Returns None when there is no cache file.
+
+        Args:
+            key: Cache file stem.
+            verified_at: When the body was last confirmed current.
         """
         try:
             body = self._path(key).read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        stamp = self._now().timestamp()
+        stamp = verified_at.timestamp()
         os.utime(self._path(key), (stamp, stamp))
         return body
 
