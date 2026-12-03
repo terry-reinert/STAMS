@@ -1,0 +1,169 @@
+import pytest
+
+from stams.catalog.models import Transponder
+from stams.drivers.radio import FrequencyRange, Role
+from stams.station.roles import DeviceSummary, select_devices
+
+VHF = [FrequencyRange(low_hz=144_000_000, high_hz=148_000_000)]
+UHF = [FrequencyRange(low_hz=430_000_000, high_hz=450_000_000)]
+HF = [FrequencyRange(low_hz=1_800_000, high_hz=54_000_000)]
+
+
+def make_transponder(
+    uplink_hz: int | None = 145_950_000, downlink_hz: int | None = 435_800_000
+) -> Transponder:
+    return Transponder(
+        uuid="t-1",
+        norad_id=25544,
+        description="Linear",
+        kind="transponder",
+        uplink_low_hz=uplink_hz,
+        uplink_high_hz=uplink_hz,
+        downlink_low_hz=downlink_hz,
+        downlink_high_hz=downlink_hz,
+        uplink_mode="LSB",
+        downlink_mode="USB",
+        inverting=True,
+        baud=None,
+        subtone_hz=None,
+        callsign=None,
+        status="active",
+        source="catalog-a",
+    )
+
+
+def radio(
+    name: str,
+    ranges: list[FrequencyRange],
+    *,
+    full_duplex: bool = False,
+    roles: tuple[Role, ...] = (Role.UPLINK, Role.DOWNLINK),
+) -> DeviceSummary:
+    return DeviceSummary(
+        name=name,
+        roles=list(roles),
+        coverage={role: ranges for role in roles if role is not Role.ROTATOR},
+        full_duplex=full_duplex,
+    )
+
+
+def rotator(name: str) -> DeviceSummary:
+    return DeviceSummary(name=name, roles=[Role.ROTATOR], coverage={}, full_duplex=False)
+
+
+def test_override_wins_over_coverage() -> None:
+    devices = [radio("ic9100", VHF + UHF, full_duplex=True), radio("ic7410", HF)]
+    selection = select_devices(
+        devices, {}, make_transponder(), {Role.DOWNLINK: "ic7410", Role.UPLINK: "ic7410"}
+    )
+    assert selection.uplink == "ic7410"
+    assert selection.downlink_primary == "ic7410"
+    assert "operator override" in selection.reasons["ic7410"]
+
+
+def test_override_naming_unknown_device_raises() -> None:
+    with pytest.raises(ValueError, match="nope"):
+        select_devices([radio("ic9100", VHF)], {}, make_transponder(), {Role.UPLINK: "nope"})
+
+
+def test_ten_metre_downlink_picks_hf_radio() -> None:
+    devices = [radio("vhf", VHF + UHF), radio("ic7410", HF)]
+    preference = {Role.DOWNLINK: ["vhf", "ic7410"]}
+    selection = select_devices(devices, preference, make_transponder(145_950_000, 29_400_000), {})
+    assert selection.downlink_primary == "ic7410"
+    assert "29.400 MHz" in selection.reasons["ic7410"]
+
+
+def test_two_metre_downlink_picks_vhf_radio() -> None:
+    devices = [radio("ic7410", HF), radio("vhf", VHF + UHF, full_duplex=True)]
+    preference = {Role.DOWNLINK: ["vhf", "ic7410"]}
+    selection = select_devices(devices, preference, make_transponder(435_800_000, 145_950_000), {})
+    assert selection.downlink_primary == "vhf"
+    assert "145.950 MHz" in selection.reasons["vhf"]
+
+
+def test_other_covering_receivers_become_followers() -> None:
+    devices = [
+        radio("a", VHF + UHF, full_duplex=True),
+        radio("b", UHF),
+        radio("c", HF),
+        radio("d", UHF),
+    ]
+    selection = select_devices(devices, {Role.DOWNLINK: ["b"]}, make_transponder(), {})
+    assert selection.downlink_primary == "b"
+    assert selection.downlink_followers == ["a", "d"]
+
+
+def test_half_duplex_device_never_holds_both_roles() -> None:
+    devices = [radio("half", VHF + UHF), radio("other", UHF)]
+    selection = select_devices(devices, {}, make_transponder(), {})
+    assert selection.uplink == "half"
+    assert selection.downlink_primary == "other"
+    assert selection.downlink_followers == []
+    assert "half duplex; holds uplink" in selection.reasons["half"]
+
+
+def test_half_duplex_with_no_alternative_gives_no_downlink() -> None:
+    selection = select_devices([radio("half", VHF + UHF)], {}, make_transponder(), {})
+    assert selection.uplink == "half"
+    assert selection.downlink_primary is None
+    assert "downlink" in selection.reasons
+
+
+def test_full_duplex_device_holds_both_roles() -> None:
+    selection = select_devices(
+        [radio("ic9100", VHF + UHF, full_duplex=True)], {}, make_transponder(), {}
+    )
+    assert selection.uplink == selection.downlink_primary == "ic9100"
+
+
+def test_no_covering_device_gives_none_with_reason() -> None:
+    selection = select_devices([radio("hf", HF)], {}, make_transponder(), {})
+    assert selection.uplink is None
+    assert selection.downlink_primary is None
+    assert "145.950 MHz" in selection.reasons["uplink"]
+    assert "435.800 MHz" in selection.reasons["downlink"]
+
+
+def test_unlisted_devices_follow_preferred_ones() -> None:
+    devices = [radio("first", UHF), radio("second", UHF), radio("third", UHF)]
+    selection = select_devices(devices, {Role.DOWNLINK: ["third"]}, make_transponder(), {})
+    assert selection.downlink_primary == "third"
+    assert selection.downlink_followers == ["first", "second"]
+
+
+def test_coverage_edges_are_inclusive() -> None:
+    edge = [FrequencyRange(low_hz=435_800_000, high_hz=436_000_000)]
+    selection = select_devices([radio("edge", edge)], {}, make_transponder(), {})
+    assert selection.downlink_primary == "edge"
+
+
+def test_device_named_without_role_is_not_a_candidate() -> None:
+    devices = [rotator("g5500"), radio("rx", UHF, roles=(Role.DOWNLINK,))]
+    selection = select_devices(devices, {Role.DOWNLINK: ["g5500"]}, make_transponder(), {})
+    assert selection.downlink_primary == "rx"
+    assert "does not hold role" in selection.reasons["g5500"]
+
+
+def test_beacon_without_uplink_has_no_uplink() -> None:
+    selection = select_devices(
+        [radio("ic9100", VHF + UHF, full_duplex=True)], {}, make_transponder(None), {}
+    )
+    assert selection.uplink is None
+    assert selection.reasons["uplink"] == "transponder has no uplink"
+    assert selection.downlink_primary == "ic9100"
+
+
+def test_transponder_without_downlink_has_no_downlink() -> None:
+    selection = select_devices([radio("ic9100", VHF)], {}, make_transponder(145_950_000, None), {})
+    assert selection.downlink_primary is None
+    assert selection.reasons["downlink"] == "transponder has no downlink"
+
+
+def test_rotator_prefers_listed_then_first_holder_then_none() -> None:
+    devices = [rotator("a"), rotator("b")]
+    assert select_devices(devices, {Role.ROTATOR: ["b"]}, make_transponder(), {}).rotator == "b"
+    assert select_devices(devices, {}, make_transponder(), {}).rotator == "a"
+    none = select_devices([radio("rx", VHF)], {}, make_transponder(), {})
+    assert none.rotator is None
+    assert none.reasons["rotator"] == "no rotator configured"
