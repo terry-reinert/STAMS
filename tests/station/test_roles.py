@@ -52,7 +52,7 @@ def rotator(name: str) -> DeviceSummary:
 
 
 def test_override_wins_over_coverage() -> None:
-    devices = [radio("ic9100", VHF + UHF, full_duplex=True), radio("ic7410", HF)]
+    devices = [radio("ic9100", VHF + UHF, full_duplex=True), radio("ic7410", HF, full_duplex=True)]
     selection = select_devices(
         devices, {}, make_transponder(), {Role.DOWNLINK: "ic7410", Role.UPLINK: "ic7410"}
     )
@@ -201,13 +201,37 @@ def test_override_for_role_the_device_lacks_raises() -> None:
         select_devices(devices, {}, make_transponder(), {Role.UPLINK: "g5500"})
 
 
-def test_downlink_override_on_half_duplex_uplink_device_keeps_only_override_reason() -> None:
+def test_downlink_override_on_half_duplex_uplink_device_is_refused() -> None:
     selection = select_devices(
         [radio("half", VHF + UHF)], {}, make_transponder(), {Role.DOWNLINK: "half"}
     )
     assert selection.uplink == "half"
-    assert selection.downlink_primary == "half"
-    assert selection.reasons["half"] == "operator override"
+    assert selection.downlink_primary is None
+    assert selection.reasons["half"] == (
+        "first device covering 145.950 MHz for uplink; half duplex; holds uplink; override refused"
+    )
+    assert "downlink" in selection.reasons
+
+
+def test_refused_downlink_override_falls_to_next_covering_device() -> None:
+    devices = [radio("half", VHF + UHF), radio("rx", UHF), radio("rx2", UHF)]
+    overrides = {Role.UPLINK: "half", Role.DOWNLINK: "half"}
+    selection = select_devices(devices, {}, make_transponder(), overrides)
+    assert selection.uplink == "half"
+    assert selection.downlink_primary == "rx"
+    assert selection.downlink_followers == ["rx2"]
+    assert selection.reasons["half"] == (
+        "operator override; half duplex; holds uplink; override refused"
+    )
+
+
+def test_refused_override_on_device_not_covering_downlink_is_still_explained() -> None:
+    devices = [radio("half", VHF), radio("rx", UHF)]
+    overrides = {Role.DOWNLINK: "half"}
+    selection = select_devices(devices, {}, make_transponder(), overrides)
+    assert selection.uplink == "half"
+    assert selection.downlink_primary == "rx"
+    assert selection.reasons["half"].endswith("half duplex; holds uplink; override refused")
 
 
 def test_reasons_use_exact_wording_for_override_and_first_choice() -> None:

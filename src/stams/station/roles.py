@@ -116,6 +116,16 @@ def _explain_primary(
         reasons["downlink"] = f"no available device covers {_mhz(hz)} for downlink"
 
 
+def _refuse_override(
+    override: str | None, blocked: DeviceSummary | None, reasons: dict[str, str]
+) -> bool:
+    """Record and report whether a downlink override names the half-duplex uplink holder."""
+    if override is None or blocked is None or override != blocked.name:
+        return False
+    _note(reasons, override, "half duplex; holds uplink; override refused")
+    return True
+
+
 def _select_downlink(
     candidates: list[DeviceSummary],
     hz: int | None,
@@ -127,18 +137,21 @@ def _select_downlink(
         reasons["downlink"] = "transponder has no downlink"
         return None, []
     blocked = uplink if uplink is not None and not uplink.full_duplex else None
+    refused = _refuse_override(override, blocked, reasons)
+    if refused:
+        override = None
+    covering = [d for d in candidates if _covers(d, Role.DOWNLINK, hz)]
+    if blocked is not None and not refused and any(d is blocked for d in covering):
+        _note(reasons, blocked.name, "half duplex; holds uplink")
     primary = override
     followers: list[str] = []
-    for device in candidates:
-        if not _covers(device, Role.DOWNLINK, hz):
+    for device in covering:
+        if device is blocked or device.name == primary:
             continue
-        if device is blocked:
-            if device.name != override:
-                _note(reasons, device.name, "half duplex; holds uplink")
-        elif primary is None:
+        if primary is None:
             primary = device.name
             _note(reasons, device.name, f"first device covering {_mhz(hz)} for downlink")
-        elif device.name != primary:
+        else:
             followers.append(device.name)
             _note(reasons, device.name, f"also covers {_mhz(hz)}; follows primary")
     _explain_primary(primary, override, hz, reasons)
@@ -168,13 +181,17 @@ def select_devices(
 
     Candidates for a role are the devices named in its preference list, then every
     other device holding the role in configuration order. The uplink is decided
-    first. A half-duplex device never takes the downlink once it holds the uplink.
+    first. A half-duplex device never takes the downlink once it holds the uplink,
+    even when a downlink override names it: that override is refused, the downlink
+    falls to the next covering candidate, and the device's reason ends with
+    ``half duplex; holds uplink; override refused``.
 
     Args:
         devices: Configured devices in configuration order.
         preference: Preferred device names per role, best first.
         transponder: Transponder whose uplink and downlink centers drive coverage.
-        overrides: Operator-chosen device per role; wins regardless of coverage.
+        overrides: Operator-chosen device per role; wins regardless of coverage,
+            except a downlink override on the half-duplex uplink device.
 
     Returns:
         The chosen devices and a short reason for each.
