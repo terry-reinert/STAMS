@@ -105,14 +105,23 @@ def _complete_passes(
     start: datetime,
     end: datetime,
 ) -> list[tuple[datetime, Look, datetime]]:
-    """Group rise, culminate, set triples that begin after ``start`` and end by ``end``."""
+    """Group each rise to the next set into one pass that begins after ``start``, ends by ``end``.
+
+    The pass peak is the highest culmination between the rise and the set, because a pass
+    can report more than one culmination.
+    """
     found = []
-    for i in range(len(events) - 2):
-        if [event for _, event in events[i : i + 3]] != [RISE, CULMINATE, SET]:
-            continue
-        aos, peak, los = (when for when, _ in events[i : i + 3])
-        if start < aos and los <= end:
-            found.append((aos, look_at(observer, sat, peak), los))
+    rise: datetime | None = None
+    peaks: list[datetime] = []
+    for when, event in events:
+        if event == RISE:
+            rise, peaks = when, []
+        elif event == CULMINATE and rise is not None:
+            peaks.append(when)
+        elif event == SET and rise is not None:
+            if peaks and start < rise and when <= end:
+                found.append((rise, _highest_look(observer, sat, peaks), when))
+            rise, peaks = None, []
     return found
 
 
