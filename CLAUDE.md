@@ -23,6 +23,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 
 - `src/stams/` package (src layout, `uv_build` backend)
 - `src/stams/catalog/` element-set models and OMM/TLE parsers (Alpha-5 catalog numbers)
+- `src/stams/db.py` SQLite connection setup and schema
+- `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings

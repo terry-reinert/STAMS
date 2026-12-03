@@ -1,5 +1,7 @@
 """Catalog data models."""
 
+from typing import Literal
+
 from pydantic import AwareDatetime, BaseModel
 
 OMM_EPOCH_FORMAT = "%Y-%m-%dT%H:%M:%S.%f"
@@ -88,3 +90,79 @@ class ParseReport(BaseModel):
 
     records: int
     skipped: list[str]
+
+
+class Transponder(BaseModel):
+    """One transmitter, transceiver, or transponder record for a satellite.
+
+    Attributes:
+        uuid: Stable identifier from the originating catalog.
+        norad_id: Catalog number of the satellite carrying it.
+        description: Human-readable label.
+        kind: Whether the record is a transmitter, transceiver, or transponder.
+        uplink_low_hz: Lower uplink edge in hertz.
+        uplink_high_hz: Upper uplink edge in hertz.
+        downlink_low_hz: Lower downlink edge in hertz.
+        downlink_high_hz: Upper downlink edge in hertz.
+        uplink_mode: Uplink modulation mode.
+        downlink_mode: Downlink modulation mode.
+        inverting: True when the passband is spectrum-inverted.
+        baud: Symbol rate for digital modes.
+        subtone_hz: Access tone frequency.
+        callsign: Callsign the transmitter identifies with.
+        status: Operational status in the originating catalog.
+        source: Name of the feed the record came from.
+    """
+
+    uuid: str
+    norad_id: int
+    description: str
+    kind: Literal["transmitter", "transceiver", "transponder"]
+    uplink_low_hz: int | None
+    uplink_high_hz: int | None
+    downlink_low_hz: int | None
+    downlink_high_hz: int | None
+    uplink_mode: str | None
+    downlink_mode: str | None
+    inverting: bool
+    baud: float | None
+    subtone_hz: float | None
+    callsign: str | None
+    status: Literal["active", "inactive", "invalid"]
+    source: str
+
+    @property
+    def uplink_center_hz(self) -> int | None:
+        """Midpoint of the uplink range, the single bound if only one is set, else None."""
+        return _center(self.uplink_low_hz, self.uplink_high_hz)
+
+    @property
+    def downlink_center_hz(self) -> int | None:
+        """Midpoint of the downlink range, the single bound if only one is set, else None."""
+        return _center(self.downlink_low_hz, self.downlink_high_hz)
+
+
+def _center(low: int | None, high: int | None) -> int | None:
+    if low is not None and high is not None:
+        return (low + high) // 2
+    return low if low is not None else high
+
+
+class SourceStatus(BaseModel):
+    """Health of one element or transponder feed.
+
+    Attributes:
+        name: Feed name.
+        last_ok: UTC time of the last successful fetch.
+        last_attempt: UTC time of the last fetch attempt.
+        last_error: Error text from the last failed attempt.
+        halted: True when the feed has been stopped after repeated failures.
+        message: Human-readable status line.
+    """
+
+    name: str
+    last_ok: AwareDatetime | None
+    last_attempt: AwareDatetime | None
+    last_error: str | None
+    halted: bool
+    message: str
