@@ -14,6 +14,8 @@ uv run pytest -q           # tests (asyncio_mode=auto, warnings are errors)
 uv run ruff check          # lint
 uv run ruff format --check # format check
 uv run ty check            # type check
+uv run mutmut run          # mutation testing of catalog/omm.py and station/roles.py
+uv build                   # wheel and sdist into dist/
 ```
 
 Zero warnings from every tool is the bar before committing. Git hooks run
@@ -61,7 +63,18 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings
-- `.github/workflows/ci.yml` CI; actions are pinned to full commit SHAs
+- `.github/workflows/ci.yml` CI: lint, types, tests, `uv build`, and `prek run --all-files`; actions are pinned to full commit SHAs
+- `deploy/stams.service` systemd unit running `stams serve --data-dir /var/lib/stams` as the `stams` user
+- `docs/configuration.md` every `stams.toml` setting and its default
+- `docs/data-sources.md` source URLs, intervals, cache files, attribution, and halt handling
+
+## Plugins
+
+Drivers and sources load through entry points declared in `pyproject.toml`. The
+groups are `stams.radios`, `stams.rotators`, `stams.element_sources`,
+`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators
+and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
+`satnogs_transmitters` for transponders.
 
 ## Documentation rule
 

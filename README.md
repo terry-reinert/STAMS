@@ -25,22 +25,43 @@ unattended, and ingests telemetry from external decoders.
 Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
+uv tool install stams
+stams demo     # simulated radios and rotator, bundled elements, no network
+```
+
+`stams demo` listens on `http://127.0.0.1:8730`. Open `/api/docs` there for the
+interactive API reference, or run `stams passes` in another terminal to list upcoming
+passes.
+
+To run against your own station:
+
+```sh
+stams serve    # uses the default data directory and its stams.toml
+```
+
+The first run writes a default `stams.toml` with the station location unset. Set your
+location and devices as described in [docs/configuration.md](docs/configuration.md),
+then restart. Run `stams --help` for the satellite, source, device, rotator, and radio
+commands.
+
+`stams demo` uses a small set of Celestrak element sets bundled with the package,
+so its passes drift out of date; elements older than 30 days are marked stale.
+STAMS has no authentication, so it listens on `127.0.0.1` unless you pass `--bind`.
+
+## Documentation
+
+- [docs/configuration.md](docs/configuration.md): every `stams.toml` setting and its default
+- [docs/data-sources.md](docs/data-sources.md): where element and transponder data comes from, how often, and what a halted source means
+- [deploy/stams.service](deploy/stams.service): systemd unit for an always-on station
+
+## Development
+
+```sh
 uv sync
 uv run pytest -q
 ```
 
-## Running
-
-```sh
-uv run stams demo      # simulated radios and rotator, bundled elements, no network
-uv run stams serve     # run against your own data directory and stams.toml
-uv run stams passes    # upcoming passes from a running server
-```
-
-`stams demo` uses a small set of Celestrak element sets bundled with the package,
-so its passes drift out of date; elements older than 30 days are marked stale.
-Run `stams --help` for the satellite, source, device, rotator, and radio commands.
-STAMS has no authentication, so it listens on `127.0.0.1` unless you pass `--bind`.
+See `CLAUDE.md` for the full toolchain and module map.
 
 ## Data sources
 

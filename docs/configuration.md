@@ -1,0 +1,199 @@
+# Configuration
+
+STAMS keeps everything in one data directory:
+
+| Path | Contents |
+| --- | --- |
+| `stams.toml` | Settings, described below |
+| `stams.db` | SQLite database of element sets, transponders, and source status |
+| `cache/` | Downloaded source files, one `<key>.txt` per feed |
+
+`stams serve` uses the default data directory unless you pass `--data-dir`:
+
+| Platform | Default data directory |
+| --- | --- |
+| macOS | `~/Library/Application Support/stams` |
+| Linux | `$XDG_DATA_HOME/stams`, or `~/.local/share/stams` when unset |
+
+If `stams.toml` does not exist, the server writes one with defaults and logs a
+warning. The station location is then `Unset` at 0, 0, so set it before relying on
+pass predictions. `stams demo` writes its own `stams.toml` into a fresh temporary
+directory and refuses to run if one already exists in the directory you give it.
+
+Settings can be edited in the file and picked up on restart, or changed while the
+server runs through `GET` and `PATCH /api/v1/settings`. A patch is merged into the
+current settings, validated, and saved to `stams.toml`.
+
+Every table rejects keys it does not define, so a misspelled setting is an error
+rather than being ignored. The error names the offending setting by its dotted path.
+
+## Top-level settings
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ptt_policy` | `"never"` | `"never"` refuses every request to key a transmitter. `"manual"` and `"auto"` allow keying. Unkeying is always allowed. |
+| `tick_rate_hz` | `1.0` | Must be greater than 0. Accepted and saved; nothing uses it yet. |
+
+## `[location]` (required)
+
+The station position used for pass prediction.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Label for the station |
+| `latitude` | required | Degrees north, -90 to 90 |
+| `longitude` | required | Degrees east, -180 to 180 |
+| `elevation_m` | required | Height above sea level in metres |
+
+## `[server]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `bind` | `"127.0.0.1:8730"` | `HOST:PORT` to listen on. An IPv6 host needs brackets, as in `[::1]:8730`. |
+
+The `--bind` option of `stams serve` overrides this value. The control API has no
+authentication. Binding a non-loopback address, such as `0.0.0.0:8730`, lets anyone
+who can reach that port move the rotator, retune radios, and change settings.
+STAMS prints a warning at startup when you do this. Keep it on loopback and put an
+authenticating proxy or an SSH tunnel in front of it if you need remote access.
+
+## `[[devices]]`
+
+One table per radio or rotator.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Unique name used by the API and CLI |
+| `driver` | required | Driver plugin name |
+| `settings` | `{}` | Driver-specific settings table |
+| `roles` | `[]` | Any of `"uplink"`, `"downlink"`, `"rotator"` |
+| `coverage` | unset | Tunable ranges per role, as `{ low_hz, high_hz }` |
+
+A device with the `rotator` role is a rotator and is looked up among the rotator
+drivers. Any other device is a radio. A device cannot be both. Names must be unique
+and each `driver` must be an installed plugin; the server refuses to start otherwise.
+
+The bundled driver is `sim`, available as both a radio and a rotator. Run
+`GET /api/v1/schema/drivers` for the settings of every installed driver.
+
+Simulated radio settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `full_duplex` | `true` | Whether the radio can transmit and receive at once |
+| `coverage_mhz` | `[[144, 148], [430, 450]]` | Tunable `[low, high]` ranges in MHz |
+
+Simulated rotator settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `slew_deg_s` | `6.0` | Slew rate on each axis, greater than 0 |
+| `az_max_deg` | `450` | Highest reachable azimuth |
+| `el_max_deg` | `180` | Highest reachable elevation |
+
+## `[roles.preference]`
+
+Device names in order of preference for each role. Role selection tries the named
+devices first, then every other device that holds the role in the order they appear
+in the file. A half-duplex device that holds the uplink is never chosen for the
+downlink.
+
+```toml
+[roles.preference]
+uplink = ["ic9100", "ic7410"]
+downlink = ["ic9100", "ic7410"]
+rotator = ["g5500"]
+```
+
+## `[[satellites]]`
+
+Operator settings for one satellite.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `norad_id` | required | Catalog number |
+| `enabled` | `true` | Whether the satellite is tracked |
+| `priority` | `0` | Accepted and saved; nothing uses it yet |
+| `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking |
+| `default_transponder` | unset | UUID of the transponder to use; the first active one otherwise |
+| `transponders` | `[]` | Per-transponder overrides, below |
+| `cal_down_hz` | `0` | Downlink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
+| `cal_up_hz` | `0` | Uplink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
+| `device_overrides` | `{}` | Device name per role that wins over automatic selection |
+
+A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
+`uplink_low_hz`, `uplink_high_hz`, `downlink_low_hz`, `downlink_high_hz`,
+`uplink_mode`, `downlink_mode`, `inverting`, `baud`, `subtone_hz`, `callsign`, and
+`status` (`"active"`, `"inactive"`, or `"invalid"`). Any value you set replaces what
+the sources report for that transponder.
+
+## `[[sources]]`
+
+One table per element or transponder source. A fresh install lists all five.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Source plugin name |
+| `enabled` | `true` | Whether the source runs |
+| `settings` | `{}` | Source-specific settings table |
+
+| Source | Settings and defaults |
+| --- | --- |
+| `celestrak` | `groups = ["amateur", "cubesat", "satnogs", "stations"]`, `base_url = "https://celestrak.org/NORAD/elements/gp.php"` |
+| `satnogs_tle` | `base_url = "https://db.satnogs.org/api"`, `service = "Amateur"` |
+| `satnogs_transmitters` | `base_url = "https://db.satnogs.org/api"`, `service = "Amateur"` |
+| `amsat` | `tle_url = "https://www.amsat.org/tle/current/nasabare.txt"`, `omm_url` unset |
+| `je9pel` | `url = "https://www.ne.jp/asahi/hamradio/je9pel/satslist.csv"` |
+
+See [data-sources.md](data-sources.md) for what each source fetches and how often.
+`GET /api/v1/schema/sources` returns the settings schema of every installed source.
+
+## `[scheduler]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `horizon_hours` | `48` | Default length of the window searched for passes |
+| `auto` | `false` | Accepted and saved; nothing uses it yet |
+| `lead_seconds` | `120` | Accepted and saved; nothing uses it yet |
+| `park_at_los` | `true` | Accepted and saved; nothing uses it yet |
+
+## Example
+
+```toml
+ptt_policy = "never"
+
+[location]
+name = "Home"
+latitude = 39.0
+longitude = -98.0
+elevation_m = 400
+
+[server]
+bind = "127.0.0.1:8730"
+
+[[devices]]
+name = "ic9100"
+driver = "sim"
+roles = ["uplink", "downlink"]
+
+[[devices]]
+name = "g5500"
+driver = "sim"
+roles = ["rotator"]
+
+[roles.preference]
+uplink = ["ic9100"]
+downlink = ["ic9100"]
+rotator = ["g5500"]
+
+[[satellites]]
+norad_id = 25544
+min_elevation_deg = 5.0
+
+[[sources]]
+name = "celestrak"
+settings = { groups = ["amateur", "stations"] }
+
+[[sources]]
+name = "satnogs_tle"
+```
