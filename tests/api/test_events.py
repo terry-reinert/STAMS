@@ -165,3 +165,37 @@ def test_ws_send_failure_ends_stream_cleanly(
         r for r in caplog.records if r.name.startswith("stams") and r.levelno >= logging.WARNING
     ]
     assert noisy == []
+
+
+def test_ws_send_bug_is_logged_at_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "stams.toml").write_text(SIM_DEVICE)
+    service = Service(tmp_path)
+
+    async def broken_send_json(self: WebSocket, data: object, mode: str = "text") -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(WebSocket, "send_json", broken_send_json)
+    with (
+        caplog.at_level(logging.DEBUG, logger="stams"),
+        TestClient(create_app(service)) as client,
+        client.websocket_connect("/api/v1/events"),
+    ):
+        for _ in range(50):
+            if service.events._queues:
+                break
+            time.sleep(0.02)
+        assert client.patch("/api/v1/settings", json={"tick_rate_hz": 3}).status_code == 200
+        for _ in range(50):
+            if not service.events._queues:
+                break
+            time.sleep(0.02)
+        assert len(service.events._queues) == 0
+    warnings = [
+        r for r in caplog.records if r.name.startswith("stams") and r.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    exc_info = warnings[0].exc_info
+    assert isinstance(exc_info, tuple)
+    assert "boom" in str(exc_info[1])

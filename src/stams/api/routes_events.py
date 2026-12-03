@@ -19,7 +19,8 @@ async def _send_events(
 ) -> None:
     """Forward queued events to the client until a send fails.
 
-    Cancels ``scope`` on any send failure so the receive side ends too.
+    Cancels ``scope`` on any send failure so the receive side ends too. A client
+    disconnect is logged at debug level; any other failure is logged as a warning.
     """
     try:
         while True:
@@ -28,7 +29,7 @@ async def _send_events(
         _LOG.debug("event client disconnected during send")
         scope.cancel()
     except Exception:
-        _LOG.debug("event send failed; closing stream", exc_info=True)
+        _LOG.warning("event send failed; closing stream", exc_info=True)
         scope.cancel()
 
 
