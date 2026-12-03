@@ -89,7 +89,7 @@ class RefreshLoop:
         elements = [r for r in records if isinstance(r, ElementSet)]
         transponders = [r for r in records if isinstance(r, Transponder)]
         await self._store.upsert_elements(elements)
-        await self._store.upsert_transponders(transponders)
+        await self._store.upsert_transponders(transponders, source=source.name)
         return len(records), len(report.skipped)
 
     def _lock(self, name: str) -> asyncio.Lock:

@@ -29,6 +29,12 @@ def transponder(uuid: str, **changes: object) -> Transponder:
     return make_transponder(uuid=uuid).model_copy(update=changes)
 
 
+async def store_transponders(store: CatalogStore, records: list[Transponder]) -> None:
+    for source in {record.source for record in records}:
+        mine = [record for record in records if record.source == source]
+        await store.upsert_transponders(mine, source=source)
+
+
 @pytest.fixture
 async def store(tmp_path: Path) -> AsyncIterator[CatalogStore]:
     db = await open_db(tmp_path / "stams.db")
@@ -48,7 +54,7 @@ def test_apply_override_replaces_only_set_fields() -> None:
 
 async def test_override_replaces_single_field(store: CatalogStore) -> None:
     await store.upsert_elements([make_elements()])
-    await store.upsert_transponders([transponder("t-1")])
+    await store_transponders(store, [transponder("t-1")])
     config = SatelliteConfig(
         norad_id=ISS, transponders=[TransponderOverride(uuid="t-1", status="inactive")]
     )
@@ -60,17 +66,18 @@ async def test_override_replaces_single_field(store: CatalogStore) -> None:
 
 async def test_je9pel_merges_into_matching_satnogs_record(store: CatalogStore) -> None:
     await store.upsert_elements([make_elements()])
-    await store.upsert_transponders(
+    await store_transponders(
+        store,
         [
             transponder("sn-1", subtone_hz=None, downlink_low_hz=435_800_000),
             transponder(
-                "je9pel:1:0",
+                "je9pel:1:0:435800000:ssb",
                 source="je9pel",
                 callsign="AB1CD",
                 subtone_hz=88.5,
                 downlink_low_hz=435_803_000,
             ),
-        ]
+        ],
     )
     sat = await make_catalog(store, SatelliteConfig(norad_id=ISS)).satellite(ISS)
     assert sat is not None
@@ -80,11 +87,14 @@ async def test_je9pel_merges_into_matching_satnogs_record(store: CatalogStore) -
 
 
 async def test_je9pel_does_not_overwrite_existing_values(store: CatalogStore) -> None:
-    await store.upsert_transponders(
+    await store_transponders(
+        store,
         [
             transponder("sn-1", callsign="KEEP", subtone_hz=67.0),
-            transponder("je9pel:1:0", source="je9pel", callsign="OTHER", subtone_hz=88.5),
-        ]
+            transponder(
+                "je9pel:1:0:435800000:ssb", source="je9pel", callsign="OTHER", subtone_hz=88.5
+            ),
+        ],
     )
     sat = await make_catalog(store, SatelliteConfig(norad_id=ISS)).satellite(ISS)
     assert sat is not None
@@ -92,28 +102,29 @@ async def test_je9pel_does_not_overwrite_existing_values(store: CatalogStore) ->
 
 
 async def test_je9pel_unmatched_stays_separate(store: CatalogStore) -> None:
-    await store.upsert_transponders(
+    await store_transponders(
+        store,
         [
             transponder("sn-1"),
-            transponder("je9pel:1:0", source="je9pel", downlink_low_hz=435_810_000),
-        ]
+            transponder("je9pel:1:0:435800000:ssb", source="je9pel", downlink_low_hz=435_810_000),
+        ],
     )
     sat = await make_catalog(store, SatelliteConfig(norad_id=ISS)).satellite(ISS)
     assert sat is not None
-    assert sorted(t.uuid for t in sat.transponders) == ["je9pel:1:0", "sn-1"]
+    assert sorted(t.uuid for t in sat.transponders) == ["je9pel:1:0:435800000:ssb", "sn-1"]
 
 
 async def test_enabled_satellite_without_active_transponder_is_not_trackable(
     store: CatalogStore,
 ) -> None:
     await store.upsert_elements([make_elements()])
-    await store.upsert_transponders([transponder("t-1", status="inactive")])
+    await store_transponders(store, [transponder("t-1", status="inactive")])
     [sat] = await make_catalog(store, SatelliteConfig(norad_id=ISS)).enabled()
     assert not sat.trackable
 
 
 async def test_trackable_needs_elements_and_active_transponder(store: CatalogStore) -> None:
-    await store.upsert_transponders([transponder("t-1")])
+    await store_transponders(store, [transponder("t-1")])
     [sat] = await make_catalog(store, SatelliteConfig(norad_id=ISS)).enabled()
     assert sat.elements is None
     assert not sat.trackable
@@ -125,12 +136,13 @@ async def test_trackable_needs_elements_and_active_transponder(store: CatalogSto
 async def test_default_transponder_prefers_config_then_uplink_capable(
     store: CatalogStore,
 ) -> None:
-    await store.upsert_transponders(
+    await store_transponders(
+        store,
         [
             transponder("a-beacon", uplink_low_hz=None, uplink_high_hz=None),
             transponder("b-linear"),
             transponder("c-other"),
-        ]
+        ],
     )
     plain = await make_catalog(store, SatelliteConfig(norad_id=ISS)).satellite(ISS)
     assert plain is not None
@@ -147,17 +159,18 @@ async def test_default_transponder_prefers_config_then_uplink_capable(
 async def test_default_transponder_falls_back_to_first_active_then_none(
     store: CatalogStore,
 ) -> None:
-    await store.upsert_transponders(
+    await store_transponders(
+        store,
         [
             transponder("a", status="inactive"),
             transponder("b", uplink_low_hz=None, uplink_high_hz=None),
-        ]
+        ],
     )
     sat = await make_catalog(store, SatelliteConfig(norad_id=ISS)).satellite(ISS)
     assert sat is not None
     assert sat.default_transponder is not None
     assert sat.default_transponder.uuid == "b"
-    await store.upsert_transponders([transponder("b", status="inactive")])
+    await store_transponders(store, [transponder("b", status="inactive")])
     sat = await make_catalog(store, SatelliteConfig(norad_id=ISS)).satellite(ISS)
     assert sat is not None
     assert sat.default_transponder is None

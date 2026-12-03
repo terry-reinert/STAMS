@@ -146,7 +146,7 @@ async def test_all_latest_elements_empty(store: CatalogStore) -> None:
 
 async def test_upsert_with_empty_list_is_noop(store: CatalogStore) -> None:
     assert await store.upsert_elements([]) == 0
-    assert await store.upsert_transponders([]) == 0
+    assert await store.upsert_transponders([], source="catalog-a") == 0
 
 
 async def test_known_satellites_survive_and_last_writer_wins(store: CatalogStore) -> None:
@@ -162,7 +162,8 @@ async def test_transponders_for_returns_only_that_satellite(store: CatalogStore)
             make_transponder("t-1", norad_id=1),
             make_transponder("t-2", norad_id=2),
             make_transponder("t-3", norad_id=1),
-        ]
+        ],
+        source="catalog-a",
     )
     found = await store.transponders_for(1)
     assert sorted(t.uuid for t in found) == ["t-1", "t-3"]
@@ -170,10 +171,40 @@ async def test_transponders_for_returns_only_that_satellite(store: CatalogStore)
 
 
 async def test_upsert_transponders_replaces_same_uuid(store: CatalogStore) -> None:
-    await store.upsert_transponders([make_transponder("t-1", uplink_low_hz=1, uplink_high_hz=3)])
-    await store.upsert_transponders([make_transponder("t-1", uplink_low_hz=5, uplink_high_hz=7)])
+    first = make_transponder("t-1", uplink_low_hz=1, uplink_high_hz=3)
+    second = make_transponder("t-1", uplink_low_hz=5, uplink_high_hz=7)
+    await store.upsert_transponders([first], source="catalog-a")
+    await store.upsert_transponders([second], source="catalog-a")
     found = await store.transponders_for(25544)
     assert [t.uplink_low_hz for t in found] == [5]
+
+
+async def test_upsert_transponders_removes_records_missing_from_the_fetch(
+    store: CatalogStore,
+) -> None:
+    await store.upsert_transponders(
+        [make_transponder("t-1"), make_transponder("t-2")], source="catalog-a"
+    )
+    assert await store.upsert_transponders([make_transponder("t-2")], source="catalog-a") == 1
+    assert [t.uuid for t in await store.transponders_for(25544)] == ["t-2"]
+
+
+async def test_upsert_transponders_leaves_other_sources_alone(store: CatalogStore) -> None:
+    other = make_transponder("b-1").model_copy(update={"source": "catalog-b"})
+    await store.upsert_transponders([other], source="catalog-b")
+    await store.upsert_transponders([make_transponder("t-1")], source="catalog-a")
+    await store.upsert_transponders([], source="catalog-a")
+    assert [t.uuid for t in await store.transponders_for(25544)] == ["b-1"]
+
+
+async def test_upsert_transponders_rejects_record_from_another_source(
+    store: CatalogStore,
+) -> None:
+    await store.upsert_transponders([make_transponder("t-1")], source="catalog-a")
+    stray = make_transponder("b-1").model_copy(update={"source": "catalog-b"})
+    with pytest.raises(ValueError, match=r"b-1.*catalog-b.*catalog-a"):
+        await store.upsert_transponders([stray], source="catalog-a")
+    assert [t.uuid for t in await store.transponders_for(25544)] == ["t-1"]
 
 
 async def test_source_status_round_trip(store: CatalogStore) -> None:

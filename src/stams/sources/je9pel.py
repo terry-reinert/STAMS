@@ -4,6 +4,7 @@ Columns, without a header row: name, NORAD number, uplink, downlink, beacon, mod
 callsign, status. Frequencies are in MHz.
 """
 
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
@@ -38,13 +39,23 @@ def _parse_mhz(text: str) -> tuple[int, int, bool] | None:
     return low, high, parts[0] > parts[-1]
 
 
-def parse_je9pel_row(fields: list[str], fetched_at: datetime, *, index: int) -> Transponder | None:
+def _mode_slug(mode: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", mode.lower()).strip("-") or "none"
+
+
+def parse_je9pel_row(fields: list[str], fetched_at: datetime) -> Transponder | None:
     """Map one JE9PEL CSV row to a ``Transponder``.
+
+    The UUID is ``je9pel:{norad}:{uplink_low_hz}:{downlink_low_hz}:{mode}``, with 0 for
+    a missing frequency and ``none`` for a missing mode. The downlink falls back to the
+    beacon. The mode is lowercased with each run of other characters replaced by ``-``.
+    These fields identify the radio channel, so the UUID survives lines being added,
+    removed, or reordered, and edits to the name, callsign, or status. Operator
+    overrides keyed by it keep their target across weekly downloads.
 
     Args:
         fields: Row columns. Rows shorter than eight columns are padded with empty strings.
         fetched_at: Retrieval time. Transponder records carry no timestamp, so unused.
-        index: Line number of the row, used to keep identifiers unique.
 
     Returns:
         The transponder, or None when the NORAD number is missing or not an integer,
@@ -65,7 +76,15 @@ def parse_je9pel_row(fields: list[str], fetched_at: datetime, *, index: int) -> 
     if up is None and down is None:
         return None
     return Transponder(
-        uuid=f"{SOURCE_NAME}:{norad}:{index}",
+        uuid=":".join(
+            (
+                SOURCE_NAME,
+                norad,
+                str(up[0] if up else 0),
+                str(down[0] if down else 0),
+                _mode_slug(mode),
+            )
+        ),
         norad_id=int(norad),
         description=f"{name} {mode}".strip(),
         kind="transponder" if up and down else "transmitter",
@@ -139,7 +158,7 @@ class Je9pelSource:
             if not line.strip():
                 continue
             try:
-                record = parse_je9pel_row(line.split(";"), fetched_at, index=index)
+                record = parse_je9pel_row(line.split(";"), fetched_at)
             except ValueError as error:
                 skipped.append(f"line {index}: {error}")
                 continue

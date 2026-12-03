@@ -16,8 +16,8 @@ CSV = (Path(__file__).parent.parent / "fixtures" / "je9pel_sample.csv").read_tex
 URL = Je9pelSettings().url
 
 
-def row(line: str, index: int = 0) -> Transponder | None:
-    return parse_je9pel_row(line.split(";"), NOW, index=index)
+def row(line: str) -> Transponder | None:
+    return parse_je9pel_row(line.split(";"), NOW)
 
 
 def parsed(line: str) -> Transponder:
@@ -35,7 +35,7 @@ def test_je9pel_range_to_hz() -> None:
     assert (t.uplink_low_hz, t.uplink_high_hz) == (432_125_000, 432_175_000)
     assert (t.downlink_low_hz, t.downlink_high_hz) == (145_925_000, 145_975_000)
     assert t.kind == "transponder"
-    assert t.uuid == "je9pel:7530:0"
+    assert t.uuid == "je9pel:7530:432125000:145925000:ssb-cw"
     assert t.source == "je9pel"
     assert t.uplink_mode == t.downlink_mode == "SSB/CW"
     assert t.description == "AO-7 SSB/CW"
@@ -85,14 +85,38 @@ def test_je9pel_row_without_any_frequency_skipped() -> None:
     assert row("Silent;123;;;;FM;;active") is None
 
 
-async def test_fetch_collects_rows_with_line_index(tmp_path: Path) -> None:
+def test_je9pel_uuid_uses_zero_for_missing_frequency_and_mode() -> None:
+    assert parsed("CAS-3H;50466;;;145.935;CW;BA1BIT;active").uuid == "je9pel:50466:0:145935000:cw"
+    assert parsed("Short;99999;145.500").uuid == "je9pel:99999:145500000:0:none"
+
+
+def test_je9pel_uuid_ignores_name_callsign_and_status_edits() -> None:
+    before = parsed("FO-29;24278;145.900-146.000;435.800-435.900;;SSB/CW;JG2GSO;active")
+    after = parsed("JO-29 (FO-29);24278;145.900-146.000;435.800-435.900;;SSB/CW;;inactive")
+    assert before.uuid == after.uuid
+
+
+async def test_fetch_collects_rows_with_content_ids(tmp_path: Path) -> None:
     async with httpx.AsyncClient() as client, respx.mock() as router:
         router.get(URL).respond(200, content=CSV.encode("latin-1"))
         records, report = await Je9pelSource(Je9pelSettings()).fetch(make_fetcher(tmp_path, client))
     assert [t.norad_id for t in records] == [7530, 24278, 50466, 40903, 12345, 99999]
-    assert records[0].uuid == "je9pel:7530:0"
-    assert records[2].uuid == "je9pel:50466:2"
+    assert records[2].uuid == "je9pel:50466:0:145935000:cw"
     assert report.records == len(records)
+
+
+async def test_inserted_line_keeps_ids_of_unchanged_rows(tmp_path: Path) -> None:
+    inserted = "NEW-1;60001;145.850;435.850;;FM;;active\n"
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        route = router.get(URL)
+        route.respond(200, text=CSV)
+        first, _ = await Je9pelSource(Je9pelSettings()).fetch(make_fetcher(tmp_path / "a", client))
+        route.respond(200, text=inserted + CSV)
+        second, _ = await Je9pelSource(Je9pelSettings()).fetch(make_fetcher(tmp_path / "b", client))
+    first_ids = {t.uuid for t in first}
+    second_ids = {t.uuid for t in second}
+    assert first_ids < second_ids
+    assert second_ids - first_ids == {"je9pel:60001:145850000:435850000:fm"}
 
 
 async def test_fetch_ignores_blank_lines(tmp_path: Path) -> None:

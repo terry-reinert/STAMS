@@ -80,25 +80,43 @@ class CatalogStore:
         parsed = [ElementSet.model_validate_json(row[0]) for row in rows]
         return {element.norad_id: element for element in parsed}
 
-    async def upsert_transponders(self, records: list[Transponder]) -> int:
-        """Insert or replace transponder records keyed by UUID.
+    async def upsert_transponders(self, records: list[Transponder], *, source: str) -> int:
+        """Replace one source's transponder records with ``records`` in one transaction.
+
+        Records are inserted or replaced by UUID, then every stored record of ``source``
+        whose UUID is not in ``records`` is deleted. Other sources' records are untouched.
+
+        Args:
+            records: The source's complete current set of transponders.
+            source: Name of the source that produced ``records``.
 
         Returns:
             Number of records written.
+
+        Raises:
+            ValueError: A record belongs to a different source; nothing is written.
         """
-        fetched_at = _encode_time(datetime.now(UTC))
         for record in records:
-            await self.db.execute(
+            if record.source != source:
+                msg = f"transponder {record.uuid} is from {record.source!r}, not {source!r}"
+                raise ValueError(msg)
+        fetched_at = _encode_time(datetime.now(UTC))
+        rows = [(r.uuid, r.norad_id, r.source, r.model_dump_json(), fetched_at) for r in records]
+        async with self.db.execute(
+            "SELECT uuid FROM transponders WHERE source = ?", (source,)
+        ) as cursor:
+            stored = {row[0] for row in await cursor.fetchall()}
+        stale = [(uuid,) for uuid in stored - {r.uuid for r in records}]
+        try:
+            await self.db.executemany(
                 "INSERT OR REPLACE INTO transponders "
                 "(uuid, norad_id, source, record_json, fetched_at) VALUES (?, ?, ?, ?, ?)",
-                (
-                    record.uuid,
-                    record.norad_id,
-                    record.source,
-                    record.model_dump_json(),
-                    fetched_at,
-                ),
+                rows,
             )
+            await self.db.executemany("DELETE FROM transponders WHERE uuid = ?", stale)
+        except BaseException:
+            await self.db.rollback()
+            raise
         await self.db.commit()
         return len(records)
 

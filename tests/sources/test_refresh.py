@@ -50,10 +50,11 @@ class FakeTransponderSource:
         self.name = name
         self.interval = timedelta(days=1)
         self.calls = 0
+        self.records = [make_transponder().model_copy(update={"source": name})]
 
     async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[Transponder], ParseReport]:
         self.calls += 1
-        return [make_transponder()], ParseReport(records=1, skipped=[])
+        return self.records, ParseReport(records=len(self.records), skipped=[])
 
 
 class HttpElementSource:
@@ -201,6 +202,22 @@ async def test_server_error_still_halts(store: CatalogStore, fetcher: PoliteFetc
     assert status.halted is True
     assert "HTTP 500" in status.message
     assert source.calls == 1
+
+
+async def test_transponder_dropped_upstream_is_removed_on_next_run(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    other = FakeTransponderSource("other")
+    source = FakeTransponderSource("tr")
+    other.records = [make_transponder("o-1").model_copy(update={"source": "other"})]
+    kept = make_transponder("t-kept").model_copy(update={"source": "tr"})
+    dropped = make_transponder("t-dropped").model_copy(update={"source": "tr"})
+    source.records = [kept, dropped]
+    loop = make_loop([other, source], store, fetcher)
+    await loop.run_once(T0)
+    source.records = [kept]
+    await loop.refresh_now("tr")
+    assert sorted(t.uuid for t in await store.transponders_for(25544)) == ["o-1", "t-kept"]
 
 
 async def test_one_failing_source_does_not_stop_others(
