@@ -264,3 +264,19 @@ async def test_device_health_changes_are_published(
         assert event["data"]["state"] == "disconnected"
     finally:
         await service.stop()
+
+
+async def test_retest_device_reconnects_and_reports_health(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        await service.update_settings({"devices": [{"name": "sim", "driver": "sim"}]})
+        health = await service.retest_device("sim")
+        assert health.state.value == "connected"
+        with pytest.raises(KeyError):
+            await service.retest_device("nope")
+    finally:
+        await service.stop()

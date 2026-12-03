@@ -316,6 +316,26 @@ class Service:
         Station(lambda: new, load_plugins(RADIOS), load_plugins(ROTATORS))
         return new
 
+    async def retest_device(self, name: str) -> DeviceHealth:
+        """Disconnect and reconnect one device, serialized with settings updates.
+
+        Args:
+            name: Configured device name.
+
+        Returns:
+            The device's health after the connect attempt.
+
+        Raises:
+            KeyError: No device has that name.
+            RuntimeError: The service is not started.
+        """
+        async with self._update_lock:
+            self._require_started()
+            supervisor = self.station.supervisor(name)
+            await supervisor.stop()
+            await supervisor.start()
+            return supervisor.health
+
     async def _replace_station(self) -> None:
         await self.station.stop()
         self._station = self._build_station()

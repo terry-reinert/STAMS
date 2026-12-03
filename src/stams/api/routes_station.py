@@ -104,10 +104,8 @@ async def delete_device(service: ServiceDep, name: str) -> Response:
 @router.post("/devices/{name}/test", responses=error_responses(404))
 async def test_device(service: ServiceDep, name: str) -> DeviceHealth:
     """Disconnect and reconnect the device, returning its health afterwards."""
-    supervisor = supervisor_or_404(service, name)
-    await supervisor.stop()
-    await supervisor.start()
-    return supervisor.health
+    supervisor_or_404(service, name)
+    return await service.retest_device(name)
 
 
 @router.post(

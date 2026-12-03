@@ -14,6 +14,7 @@ from stams.api import routes_catalog, routes_events, routes_settings, routes_sou
 from stams.config import ConfigError
 from stams.service import Service
 from stams.station.station import PttForbidden
+from stams.station.supervisor import DeviceUnavailable
 
 _LOG = logging.getLogger("stams.api")
 
@@ -34,7 +35,7 @@ async def _ptt_forbidden(request: Request, exc: Exception) -> JSONResponse:
     return _error(403, "ptt_policy is never")
 
 
-async def _not_ready(request: Request, exc: Exception) -> JSONResponse:
+async def _unavailable(request: Request, exc: Exception) -> JSONResponse:
     return _error(409, str(exc))
 
 
@@ -66,13 +67,14 @@ def create_app(service: Service) -> FastAPI:
         title="STAMS",
         version=stams.__version__,
         docs_url="/api/docs",
+        redoc_url=None,
         openapi_url="/api/openapi.json",
         lifespan=lifespan,
     )
     app.state.service = service
     app.add_exception_handler(ConfigError, _config_error)
     app.add_exception_handler(PttForbidden, _ptt_forbidden)
-    app.add_exception_handler(RuntimeError, _not_ready)
+    app.add_exception_handler(DeviceUnavailable, _unavailable)
     for module in (routes_catalog, routes_station, routes_sources, routes_settings, routes_events):
         app.include_router(module.router, prefix=API_PREFIX)
     _mount_root(app)

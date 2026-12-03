@@ -13,10 +13,14 @@ async def test_lifespan_leaves_an_already_started_service_running(service: Servi
     assert service.started
 
 
-async def test_runtime_error_maps_to_409(service: Service) -> None:
+async def test_unexpected_runtime_error_is_not_reported_as_conflict(service: Service) -> None:
     await service.stop()
-    transport = httpx.ASGITransport(app=create_app(service))
+    app = create_app(service)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test/api/v1") as client:
         response = await client.patch("/settings", json={"tick_rate_hz": 2})
-    assert response.status_code == 409
-    assert "not started" in response.json()["detail"]
+    assert response.status_code == 500
+
+
+async def test_redoc_is_not_served(api: httpx.AsyncClient) -> None:
+    assert (await api.get("http://test/redoc")).status_code == 404

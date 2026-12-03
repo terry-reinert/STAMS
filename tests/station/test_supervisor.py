@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from stams.config import ConfigError, DeviceConfig
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.sim_radio import SimRadio
-from stams.station.supervisor import DeviceSupervisor
+from stams.station.supervisor import DeviceSupervisor, DeviceUnavailable
 
 
 class FakeSettings(BaseModel):
@@ -141,7 +141,7 @@ async def test_supervisor_call_when_not_connected_skips_driver():
         nonlocal called
         called = True
 
-    with pytest.raises(RuntimeError, match="dev: device is disconnected"):
+    with pytest.raises(DeviceUnavailable, match="dev: device is disconnected"):
         await sup.call(work)
     assert not called
 

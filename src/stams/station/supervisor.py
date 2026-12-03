@@ -17,6 +17,10 @@ _log = logging.getLogger("stams.station")
 HealthCallback = Callable[[str, DeviceHealth], None]
 
 
+class DeviceUnavailable(RuntimeError):  # noqa: N818 - name fixed by the station interface
+    """The device is not connected, so the call was not attempted."""
+
+
 class DeviceSupervisor:
     """Owns one driver: connects it, serializes calls, and reconnects after faults."""
 
@@ -115,12 +119,12 @@ class DeviceSupervisor:
             Whatever ``fn`` returns.
 
         Raises:
-            RuntimeError: The device is not connected; the driver is not touched.
+            DeviceUnavailable: The device is not connected; the driver is not touched.
         """
         async with self._lock:
             state = self._health.state
             if state is not DeviceState.CONNECTED:
-                raise RuntimeError(f"{self.name}: device is {state.value}")
+                raise DeviceUnavailable(f"{self.name}: device is {state.value}")
             try:
                 return await fn(self.device)
             except Exception as err:

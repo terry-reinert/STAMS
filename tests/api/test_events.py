@@ -77,7 +77,7 @@ enabled = false
 """
 
 
-def test_websocket_streams_events_and_answers_ping(tmp_path: Path) -> None:
+def test_ws_receives_device_health_event(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
     with TestClient(create_app(service)) as client:
