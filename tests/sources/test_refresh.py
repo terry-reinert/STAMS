@@ -1,0 +1,177 @@
+"""Tests for the refresh loop using fake sources and a real SQLite store."""
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from pydantic import BaseModel
+
+from stams.catalog.models import ElementSet, ParseReport, Transponder
+from stams.catalog.store import CatalogStore
+from stams.db import open_db
+from stams.sources.base import PoliteFetcher, SourceHalted
+from stams.sources.refresh import RefreshLoop
+from tests.catalog.test_store import make_elements, make_transponder
+
+T0 = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+
+class Empty(BaseModel):
+    pass
+
+
+class FakeElementSource:
+    settings_model = Empty
+
+    def __init__(self, name: str, interval: timedelta = timedelta(hours=2)) -> None:
+        self.name = name
+        self.interval = interval
+        self.calls = 0
+        self.error: Exception | None = None
+        self.records: list[ElementSet] = [make_elements(source=name)]
+
+    async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[ElementSet], ParseReport]:
+        self.calls += 1
+        if self.error is not None:
+            raise self.error
+        return self.records, ParseReport(records=len(self.records), skipped=["bad line"])
+
+
+class FakeTransponderSource:
+    settings_model = Empty
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.interval = timedelta(days=1)
+        self.calls = 0
+
+    async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[Transponder], ParseReport]:
+        self.calls += 1
+        return [make_transponder()], ParseReport(records=1, skipped=[])
+
+
+@pytest.fixture
+async def store(tmp_path: Path) -> AsyncIterator[CatalogStore]:
+    db = await open_db(tmp_path / "stams.db")
+    try:
+        yield CatalogStore(db)
+    finally:
+        await db.close()
+
+
+@pytest.fixture
+def fetcher(tmp_path: Path) -> PoliteFetcher:
+    client = httpx.AsyncClient()
+    return PoliteFetcher(tmp_path / "cache", client, "stams-test/1.0", now=lambda: T0)
+
+
+def make_loop(sources: list, store: CatalogStore, fetcher: PoliteFetcher) -> RefreshLoop:  # type: ignore[type-arg]
+    return RefreshLoop(sources, store, fetcher, now=lambda: T0)
+
+
+async def status_of(store: CatalogStore, name: str):
+    return next(s for s in await store.source_statuses() if s.name == name)
+
+
+async def test_run_once_stores_records_and_status(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    elements = FakeElementSource("el")
+    transponders = FakeTransponderSource("tr")
+    await make_loop([elements, transponders], store, fetcher).run_once(T0)
+    assert await store.latest_elements(25544) is not None
+    assert len(await store.transponders_for(25544)) == 1
+    status = await status_of(store, "el")
+    assert (status.last_ok, status.last_attempt, status.halted) == (T0, T0, False)
+    assert status.message == "1 records, 1 skipped"
+
+
+async def test_refresh_skips_halted_source(store: CatalogStore, fetcher: PoliteFetcher) -> None:
+    source = FakeElementSource("el")
+    source.error = SourceHalted(429, "too many requests")
+    loop = make_loop([source], store, fetcher)
+    await loop.run_once(T0)
+    status = await status_of(store, "el")
+    assert status.halted
+    assert status.message == "halted: too many requests"
+    await loop.run_once(T0 + timedelta(days=1))
+    assert source.calls == 1
+
+
+async def test_halt_survives_restart(store: CatalogStore, fetcher: PoliteFetcher) -> None:
+    source = FakeElementSource("el")
+    source.error = SourceHalted(429, "slow down")
+    await make_loop([source], store, fetcher).run_once(T0)
+    await make_loop([source], store, fetcher).run_once(T0 + timedelta(days=1))
+    assert source.calls == 1
+
+
+async def test_refresh_respects_interval(store: CatalogStore, fetcher: PoliteFetcher) -> None:
+    source = FakeElementSource("el", interval=timedelta(hours=2))
+    loop = make_loop([source], store, fetcher)
+    await loop.run_once(T0)
+    await loop.run_once(T0 + timedelta(hours=1))
+    assert source.calls == 1
+    await loop.run_once(T0 + timedelta(hours=2))
+    assert source.calls == 2
+
+
+async def test_clear_halt_allows_next_run(store: CatalogStore, fetcher: PoliteFetcher) -> None:
+    source = FakeElementSource("el")
+    source.error = SourceHalted(403, "forbidden")
+    loop = make_loop([source], store, fetcher)
+    await loop.run_once(T0)
+    source.error = None
+    await loop.clear_halt("el")
+    await loop.run_once(T0 + timedelta(minutes=1))
+    assert source.calls == 2
+    assert not (await status_of(store, "el")).halted
+
+
+async def test_refresh_records_non_halt_error_and_retries_next_interval(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    source = FakeElementSource("el")
+    source.error = ValueError("malformed body")
+    loop = make_loop([source], store, fetcher)
+    await loop.run_once(T0)
+    status = await status_of(store, "el")
+    assert (status.halted, status.last_error) == (False, "malformed body")
+    assert status.message == "error: malformed body"
+    source.error = None
+    await loop.run_once(T0 + timedelta(hours=2))
+    assert source.calls == 2
+    assert (await status_of(store, "el")).last_error is None
+
+
+async def test_one_failing_source_does_not_stop_others(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    bad = FakeElementSource("bad")
+    bad.error = RuntimeError("boom")
+    good = FakeTransponderSource("good")
+    await make_loop([bad, good], store, fetcher).run_once(T0)
+    assert good.calls == 1
+
+
+async def test_refresh_now_ignores_interval_but_not_halt(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    source = FakeElementSource("el")
+    loop = make_loop([source], store, fetcher)
+    await loop.run_once(T0)
+    await loop.refresh_now("el")
+    assert source.calls == 2
+    source.error = SourceHalted(429, "stop")
+    await loop.refresh_now("el")
+    await loop.refresh_now("el")
+    assert source.calls == 3
+
+
+async def test_refresh_now_unknown_source_raises(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    with pytest.raises(KeyError, match="nope"):
+        await make_loop([], store, fetcher).refresh_now("nope")

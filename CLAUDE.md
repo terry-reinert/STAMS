@@ -25,12 +25,14 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/catalog/` element-set models and OMM/TLE parsers (Alpha-5 catalog numbers)
 - `src/stams/db.py` SQLite connection setup and schema
 - `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
+- `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL fill-in, operator overrides, search
 - `src/stams/sources/base.py` source protocols, `SourceHalted`, and the cached polite HTTP fetcher
 - `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
 - `src/stams/sources/celestrak.py` Celestrak OMM CSV element source, one download per group per two hours
 - `src/stams/sources/satnogs.py` SatNOGS DB transmitter source and TLE element source, daily downloads
 - `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
 - `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source adding callsigns and modes, weekly downloads
+- `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings

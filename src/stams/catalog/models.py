@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel
 
+from stams.config import SatelliteConfig
+
 OMM_EPOCH_FORMAT = "%Y-%m-%dT%H:%M:%S.%f"
 
 
@@ -166,3 +168,39 @@ class SourceStatus(BaseModel):
     last_error: str | None
     halted: bool
     message: str
+
+
+class Satellite(BaseModel):
+    """One satellite as the rest of the service sees it, with overrides applied.
+
+    Attributes:
+        norad_id: Catalog number.
+        name: Source-provided object name, or a placeholder when no elements exist.
+        elements: Newest element set across sources, if any.
+        transponders: Merged transponder records with operator overrides applied.
+        config: The operator's configuration for this satellite.
+    """
+
+    norad_id: int
+    name: str
+    elements: ElementSet | None
+    transponders: list[Transponder]
+    config: SatelliteConfig
+
+    @property
+    def trackable(self) -> bool:
+        """True when element sets exist and at least one transponder is active."""
+        return self.elements is not None and any(t.status == "active" for t in self.transponders)
+
+    @property
+    def default_transponder(self) -> Transponder | None:
+        """The configured transponder, else the first active one with an uplink, else any active."""
+        wanted = self.config.default_transponder
+        for transponder in self.transponders:
+            if transponder.uuid == wanted:
+                return transponder
+        active = [t for t in self.transponders if t.status == "active"]
+        for transponder in active:
+            if transponder.uplink_center_hz is not None:
+                return transponder
+        return active[0] if active else None

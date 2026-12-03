@@ -1,0 +1,120 @@
+"""Scheduled refresh of element and transponder sources."""
+
+import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+from stams.catalog.models import ElementSet, SourceStatus, Transponder
+from stams.catalog.store import CatalogStore
+from stams.sources.base import ElementSource, PoliteFetcher, SourceHalted, TransponderSource
+
+
+class RefreshLoop:
+    """Runs each source on its interval and records the outcome in the store."""
+
+    def __init__(
+        self,
+        sources: list[ElementSource | TransponderSource],
+        store: CatalogStore,
+        fetcher: PoliteFetcher,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        """Create a loop.
+
+        Args:
+            sources: Sources to run.
+            store: Where records and statuses are written.
+            fetcher: Polite fetcher handed to every source.
+            now: Clock returning the current UTC time.
+        """
+        self._sources = sources
+        self._store = store
+        self._fetcher = fetcher
+        self._now = now
+        self._statuses: dict[str, SourceStatus] | None = None
+
+    async def _load(self) -> dict[str, SourceStatus]:
+        if self._statuses is None:
+            self._statuses = {s.name: s for s in await self._store.source_statuses()}
+        return self._statuses
+
+    async def _status(self, name: str) -> SourceStatus:
+        statuses = await self._load()
+        return statuses.get(
+            name,
+            SourceStatus(
+                name=name,
+                last_ok=None,
+                last_attempt=None,
+                last_error=None,
+                halted=False,
+                message="",
+            ),
+        )
+
+    async def _save(self, status: SourceStatus) -> None:
+        (await self._load())[status.name] = status
+        await self._store.set_source_status(status)
+
+    def _due(
+        self, source: ElementSource | TransponderSource, status: SourceStatus, now: datetime
+    ) -> bool:
+        if status.halted:
+            return False
+        return status.last_attempt is None or now - status.last_attempt >= source.interval
+
+    async def _fetch_and_store(self, source: ElementSource | TransponderSource) -> tuple[int, int]:
+        records, report = await source.fetch(self._fetcher)
+        elements = [r for r in records if isinstance(r, ElementSet)]
+        transponders = [r for r in records if isinstance(r, Transponder)]
+        await self._store.upsert_elements(elements)
+        await self._store.upsert_transponders(transponders)
+        return len(records), len(report.skipped)
+
+    async def _run_source(self, source: ElementSource | TransponderSource, now: datetime) -> None:
+        status = (await self._status(source.name)).model_copy(update={"last_attempt": now})
+        await self._save(status)
+        try:
+            stored, skipped = await self._fetch_and_store(source)
+        except SourceHalted as exc:
+            update = {"halted": True, "last_error": str(exc), "message": f"halted: {exc}"}
+        except Exception as exc:
+            update = {"halted": False, "last_error": str(exc), "message": f"error: {exc}"}
+        else:
+            update = {
+                "last_ok": now,
+                "last_error": None,
+                "halted": False,
+                "message": f"{stored} records, {skipped} skipped",
+            }
+        await self._save(status.model_copy(update=update))
+
+    async def run_once(self, now: datetime) -> None:
+        """Run every source that is not halted and whose interval has elapsed."""
+        for source in self._sources:
+            if self._due(source, await self._status(source.name), now):
+                await self._run_source(source, now)
+
+    async def refresh_now(self, name: str) -> None:
+        """Run one source immediately, ignoring its interval but not a halt.
+
+        Raises:
+            KeyError: If no source has that name.
+        """
+        source = next((s for s in self._sources if s.name == name), None)
+        if source is None:
+            raise KeyError(f"unknown source {name!r}")
+        if not (await self._status(name)).halted:
+            await self._run_source(source, self._now())
+
+    async def clear_halt(self, name: str) -> None:
+        """Clear a source's halt so the next ``run_once`` tries it immediately."""
+        status = await self._status(name)
+        await self._save(status.model_copy(update={"halted": False, "last_attempt": None}))
+
+    async def run_forever(self, period: timedelta = timedelta(minutes=5)) -> None:
+        """Run due sources every ``period`` until cancelled."""
+        while True:
+            await self.run_once(self._now())
+            await asyncio.sleep(period.total_seconds())
