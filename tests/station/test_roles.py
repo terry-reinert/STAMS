@@ -167,3 +167,44 @@ def test_rotator_prefers_listed_then_first_holder_then_none() -> None:
     none = select_devices([radio("rx", VHF)], {}, make_transponder(), {})
     assert none.rotator is None
     assert none.reasons["rotator"] == "no rotator configured"
+
+
+def test_preference_order_beats_alphabetical_and_config_order() -> None:
+    devices = [radio("a", UHF), radio("b", UHF), radio("c", UHF)]
+    selection = select_devices(devices, {Role.DOWNLINK: ["c", "b"]}, make_transponder(), {})
+    assert selection.downlink_primary == "c"
+    assert selection.downlink_followers == ["b", "a"]
+
+
+def test_uplink_preference_beats_config_order() -> None:
+    devices = [radio("a", VHF, full_duplex=True), radio("b", VHF, full_duplex=True)]
+    selection = select_devices(devices, {Role.UPLINK: ["b"]}, make_transponder(), {})
+    assert selection.uplink == "b"
+
+
+def test_downlink_override_is_not_its_own_follower() -> None:
+    devices = [radio("a", UHF), radio("b", UHF), radio("c", UHF)]
+    selection = select_devices(devices, {}, make_transponder(), {Role.DOWNLINK: "b"})
+    assert selection.downlink_primary == "b"
+    assert selection.downlink_followers == ["a", "c"]
+
+
+def test_coverage_upper_edge_is_inclusive() -> None:
+    edge = [FrequencyRange(low_hz=435_000_000, high_hz=435_800_000)]
+    selection = select_devices([radio("edge", edge)], {}, make_transponder(), {})
+    assert selection.downlink_primary == "edge"
+
+
+def test_override_for_role_the_device_lacks_raises() -> None:
+    devices = [rotator("g5500"), radio("rx", UHF)]
+    with pytest.raises(ValueError, match=r"uplink names device 'g5500'"):
+        select_devices(devices, {}, make_transponder(), {Role.UPLINK: "g5500"})
+
+
+def test_downlink_override_on_half_duplex_uplink_device_keeps_only_override_reason() -> None:
+    selection = select_devices(
+        [radio("half", VHF + UHF)], {}, make_transponder(), {Role.DOWNLINK: "half"}
+    )
+    assert selection.uplink == "half"
+    assert selection.downlink_primary == "half"
+    assert selection.reasons["half"] == "operator override"

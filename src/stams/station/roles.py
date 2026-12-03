@@ -74,10 +74,16 @@ def _candidates(
 
 
 def _check_overrides(devices: list[DeviceSummary], overrides: dict[Role, str]) -> None:
-    known = {d.name for d in devices}
+    by_name = {d.name: d for d in devices}
     for role, name in overrides.items():
-        if name not in known:
-            msg = f"override for {role.value} names unknown device {name!r}; known: {sorted(known)}"
+        device = by_name.get(name)
+        if device is None:
+            msg = (
+                f"override for {role.value} names unknown device {name!r}; known: {sorted(by_name)}"
+            )
+            raise ValueError(msg)
+        if role not in device.roles:
+            msg = f"override for {role.value} names device {name!r}, which does not hold that role"
             raise ValueError(msg)
 
 
@@ -105,7 +111,7 @@ def _explain_primary(
     primary: str | None, override: str | None, hz: int, reasons: dict[str, str]
 ) -> None:
     if override is not None:
-        _note(reasons, override, "operator override")
+        reasons[override] = "operator override"
     elif primary is None:
         reasons["downlink"] = f"no available device covers {_mhz(hz)} for downlink"
 
@@ -127,7 +133,8 @@ def _select_downlink(
         if not _covers(device, Role.DOWNLINK, hz):
             continue
         if device is blocked:
-            _note(reasons, device.name, "half duplex; holds uplink")
+            if device.name != override:
+                _note(reasons, device.name, "half duplex; holds uplink")
         elif primary is None:
             primary = device.name
             _note(reasons, device.name, f"first device covering {_mhz(hz)} for downlink")
