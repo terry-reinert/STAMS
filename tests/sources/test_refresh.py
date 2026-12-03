@@ -1,5 +1,7 @@
 """Tests for the refresh loop using fake sources and a real SQLite store."""
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -175,3 +177,74 @@ async def test_refresh_now_unknown_source_raises(
 ) -> None:
     with pytest.raises(KeyError, match="nope"):
         await make_loop([], store, fetcher).refresh_now("nope")
+
+
+class BlockingSource(FakeElementSource):
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.gate = asyncio.Event()
+        self.in_flight = 0
+        self.max_in_flight = 0
+
+    async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[ElementSet], ParseReport]:
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            await self.gate.wait()
+            return await super().fetch(fetcher)
+        finally:
+            self.in_flight -= 1
+
+
+async def test_concurrent_refreshes_of_one_source_are_serialised(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    source = BlockingSource("a")
+    loop = make_loop([source], store, fetcher)
+    first = asyncio.create_task(loop.refresh_now("a"))
+    await asyncio.sleep(0)
+    second = asyncio.create_task(loop.refresh_now("a"))
+    await asyncio.sleep(0.01)
+    source.gate.set()
+    await asyncio.gather(first, second)
+    assert source.calls == 2
+    assert source.max_in_flight == 1
+
+
+async def test_clear_halt_waits_for_running_fetch_and_is_not_clobbered(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    source = BlockingSource("a")
+    source.error = SourceHalted(429, "stop")
+    loop = make_loop([source], store, fetcher)
+    running = asyncio.create_task(loop.refresh_now("a"))
+    await asyncio.sleep(0)
+    clearing = asyncio.create_task(loop.clear_halt("a"))
+    await asyncio.sleep(0.01)
+    source.gate.set()
+    await asyncio.gather(running, clearing)
+    assert not (await status_of(store, "a")).halted
+
+
+async def test_store_failure_for_one_source_does_not_stop_others(
+    store: CatalogStore,
+    fetcher: PoliteFetcher,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    broken = FakeElementSource("a")
+    healthy = FakeTransponderSource("b")
+    real_upsert = store.upsert_elements
+
+    async def failing_upsert(records: list[ElementSet]) -> int:
+        if records and records[0].source == "a":
+            raise RuntimeError("disk full")
+        return await real_upsert(records)
+
+    monkeypatch.setattr(store, "upsert_elements", failing_upsert)
+    with caplog.at_level(logging.ERROR, logger="stams.sources"):
+        await make_loop([broken, healthy], store, fetcher).run_once(T0)
+    assert healthy.calls == 1
+    assert len(await store.transponders_for(25544)) == 1
+    assert "a" in caplog.text
+    assert (await status_of(store, "a")).last_error == "disk full"

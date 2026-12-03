@@ -1,12 +1,15 @@
 """Scheduled refresh of element and transponder sources."""
 
 import asyncio
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 from stams.catalog.models import ElementSet, SourceStatus, Transponder
 from stams.catalog.store import CatalogStore
 from stams.sources.base import ElementSource, PoliteFetcher, SourceHalted, TransponderSource
+
+_LOG = logging.getLogger("stams.sources")
 
 
 class RefreshLoop:
@@ -33,6 +36,7 @@ class RefreshLoop:
         self._fetcher = fetcher
         self._now = now
         self._statuses: dict[str, SourceStatus] | None = None
+        self._locks: dict[str, asyncio.Lock] = {}
 
     async def _load(self) -> dict[str, SourceStatus]:
         if self._statuses is None:
@@ -72,14 +76,18 @@ class RefreshLoop:
         await self._store.upsert_transponders(transponders)
         return len(records), len(report.skipped)
 
+    def _lock(self, name: str) -> asyncio.Lock:
+        return self._locks.setdefault(name, asyncio.Lock())
+
     async def _run_source(self, source: ElementSource | TransponderSource, now: datetime) -> None:
-        status = (await self._status(source.name)).model_copy(update={"last_attempt": now})
-        await self._save(status)
+        attempted = (await self._status(source.name)).model_copy(update={"last_attempt": now})
+        await self._save(attempted)
         try:
             stored, skipped = await self._fetch_and_store(source)
         except SourceHalted as exc:
             update = {"halted": True, "last_error": str(exc), "message": f"halted: {exc}"}
         except Exception as exc:
+            _LOG.exception("source %s failed", source.name)
             update = {"halted": False, "last_error": str(exc), "message": f"error: {exc}"}
         else:
             update = {
@@ -88,13 +96,25 @@ class RefreshLoop:
                 "halted": False,
                 "message": f"{stored} records, {skipped} skipped",
             }
-        await self._save(status.model_copy(update=update))
+        await self._save((await self._status(source.name)).model_copy(update=update))
+
+    async def _run_isolated(
+        self, source: ElementSource | TransponderSource, now: datetime, *, only_if_due: bool
+    ) -> None:
+        """Run one source under its lock; log and swallow any failure."""
+        try:
+            async with self._lock(source.name):
+                status = await self._status(source.name)
+                if status.halted or (only_if_due and not self._due(source, status, now)):
+                    return
+                await self._run_source(source, now)
+        except Exception:
+            _LOG.exception("refresh of source %s failed", source.name)
 
     async def run_once(self, now: datetime) -> None:
         """Run every source that is not halted and whose interval has elapsed."""
         for source in self._sources:
-            if self._due(source, await self._status(source.name), now):
-                await self._run_source(source, now)
+            await self._run_isolated(source, now, only_if_due=True)
 
     async def refresh_now(self, name: str) -> None:
         """Run one source immediately, ignoring its interval but not a halt.
@@ -105,16 +125,19 @@ class RefreshLoop:
         source = next((s for s in self._sources if s.name == name), None)
         if source is None:
             raise KeyError(f"unknown source {name!r}")
-        if not (await self._status(name)).halted:
-            await self._run_source(source, self._now())
+        await self._run_isolated(source, self._now(), only_if_due=False)
 
     async def clear_halt(self, name: str) -> None:
         """Clear a source's halt so the next ``run_once`` tries it immediately."""
-        status = await self._status(name)
-        await self._save(status.model_copy(update={"halted": False, "last_attempt": None}))
+        async with self._lock(name):
+            status = await self._status(name)
+            await self._save(status.model_copy(update={"halted": False, "last_attempt": None}))
 
     async def run_forever(self, period: timedelta = timedelta(minutes=5)) -> None:
         """Run due sources every ``period`` until cancelled."""
         while True:
-            await self.run_once(self._now())
+            try:
+                await self.run_once(self._now())
+            except Exception:
+                _LOG.exception("refresh pass failed")
             await asyncio.sleep(period.total_seconds())
