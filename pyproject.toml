@@ -46,3 +46,6 @@ possibly-missing-attribute = "error"
 possibly-missing-import = "error"
 division-by-zero = "error"
 redundant-cast = "error"
+
+[project.entry-points."stams.element_sources"]
+celestrak = "stams.sources.celestrak:CelestrakSource"

@@ -27,6 +27,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
 - `src/stams/sources/base.py` source protocols, `SourceHalted`, and the cached polite HTTP fetcher
 - `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
+- `src/stams/sources/celestrak.py` Celestrak OMM CSV element source, one download per group per two hours
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings
