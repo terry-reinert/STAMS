@@ -1,6 +1,7 @@
 """Tests for service lifecycle, settings updates, and pass listing."""
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -69,6 +70,24 @@ async def test_start_creates_default_toml_when_missing(
         assert (data_dir / "stams.db").exists()
         assert (data_dir / "cache").is_dir()
         assert "location is not set" in caplog.text
+    finally:
+        await service.stop()
+
+
+async def test_default_settings_are_stamped_from_the_written_bytes(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path, previous: object = None) -> None:
+        raise OSError("stamping read refused")
+
+    monkeypatch.setattr(service_module, "stamp_file", refuse)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        written = service.settings_path.read_bytes()
+        assert service._file_stamp is not None
+        assert service._file_stamp.sha256 == hashlib.sha256(written).hexdigest()
+        assert service._seen_stamp == service._file_stamp
     finally:
         await service.stop()
 

@@ -97,11 +97,10 @@ def parse_je9pel_row(fields: list[str], fetched_at: datetime) -> Transponder | N
     down = _parse_mhz(downlink or beacon)
     if up is None and down is None:
         return None
-    description = f"{name} {mode}".strip()
     return Transponder(
         uuid=_row_id(norad, up, down, mode),
         norad_id=int(norad),
-        description=description,
+        description=f"{name} {mode}".strip(),
         kind="transponder" if up and down else "transmitter",
         uplink_low_hz=up[0] if up else None,
         uplink_high_hz=up[1] if up else None,

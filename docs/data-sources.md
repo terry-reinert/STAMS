@@ -51,8 +51,9 @@ sources are kept. A satellite's name stays known after its last element set is
 removed. All database writes are serialized, so one source's replace cannot be split
 by another source's commit. Removal is per source: if one Celestrak group parses to
 zero rows while other groups return records, that group's satellites are removed from
-the Celestrak source, and other sources that carry them are unaffected. A download that yields no records at all replaces nothing: the stored records stay, the status message starts
-with `empty:` (and says how many records were skipped, if any), and the source is
+the Celestrak source, and other sources that carry them are unaffected. A download
+that yields no records at all replaces nothing: the stored records stay, the status
+message starts with `empty:` (and says how many records were skipped, if any), and the source is
 retried at its next interval without halting. A response whose body is empty or only
 whitespace is treated the same way as an unreachable server: it is never cached, and
 the status message starts with `unavailable:`. A SatNOGS response that is not a JSON
@@ -66,8 +67,9 @@ as `none`. It has the form
 `je9pel:{norad}:{up_low}:{up_high}:{down_low}:{down_high}:{mode}:{hash}`, for example
 `je9pel:7530:432125000:432175000:145925000:145975000:ssb-cw:1a2b3c4d`. It stays the
 same when lines are added, removed, or reordered, or when a name, callsign, or status
-changes, so an override keyed by it keeps its target. Ids in any other form are replaced on the next download, because
-each download replaces the source's transponders, so an override keyed by an old id
+changes, so an override keyed by it keeps its target. Ids in any other form are
+replaced on the next download,
+because each download replaces the source's transponders, so an override keyed by an old id
 must be updated.
 
 ## Politeness

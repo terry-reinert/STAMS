@@ -159,6 +159,7 @@ async def test_supervisor_wraps_not_implemented_as_rejected_and_keeps_device_con
     with pytest.raises(CommandRejected, match="dev: not supported") as caught:
         await sup.call(unsupported)
     assert caught.value.field is None
+    assert isinstance(caught.value.__cause__, NotImplementedError)
     assert sup.health.state is DeviceState.CONNECTED
     assert driver_of(sup).closed == 0
     assert sup._reconnect_task is None
