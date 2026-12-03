@@ -30,7 +30,9 @@ kept as a transponder of its own. Operator overrides in `stams.toml` take preced
 over every source.
 
 Each successful download replaces that source's transponders: a transponder the
-source no longer lists is removed from the database. JE9PEL lines carry no
+source no longer lists is removed from the database. A download that yields no
+records at all replaces nothing: the stored records stay, the status message starts
+with `empty:`, and the source is retried at its next interval without halting. JE9PEL lines carry no
 identifier, so STAMS builds one from the catalog number, the low edges of the uplink
 and downlink, and the mode. It stays the same when lines are added or removed, so an
 override keyed by it keeps its target.

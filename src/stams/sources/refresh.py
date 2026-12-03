@@ -18,6 +18,13 @@ from stams.sources.base import (
 _LOG = logging.getLogger("stams.sources")
 
 
+EMPTY_FETCH = "fetch returned no records"
+
+
+class EmptyFetch(Exception):  # noqa: N818 - names the condition, like SourceHalted
+    """A fetch succeeded but produced no records, so nothing stored is replaced."""
+
+
 class RefreshLoop:
     """Runs each source on its interval and records the outcome in the store."""
 
@@ -86,6 +93,8 @@ class RefreshLoop:
 
     async def _fetch_and_store(self, source: ElementSource | TransponderSource) -> tuple[int, int]:
         records, report = await source.fetch(self._fetcher)
+        if not records:
+            raise EmptyFetch(EMPTY_FETCH)
         elements = [r for r in records if isinstance(r, ElementSet)]
         transponders = [r for r in records if isinstance(r, Transponder)]
         await self._store.upsert_elements(elements)
@@ -103,9 +112,10 @@ class RefreshLoop:
             stored, skipped = await self._fetch_and_store(source)
         except SourceHalted as exc:
             update = {"halted": True, "last_error": str(exc), "message": f"halted: {exc}"}
-        except SourceUnavailable as exc:
-            _LOG.warning("source %s unavailable, retrying next interval: %s", source.name, exc)
-            update = {"halted": False, "last_error": str(exc), "message": f"unavailable: {exc}"}
+        except (SourceUnavailable, EmptyFetch) as exc:
+            _LOG.warning("source %s: %s; retrying next interval", source.name, exc)
+            kind = "unavailable" if isinstance(exc, SourceUnavailable) else "empty"
+            update = {"halted": False, "last_error": str(exc), "message": f"{kind}: {exc}"}
         except Exception as exc:
             _LOG.exception("source %s failed", source.name)
             update = {"halted": False, "last_error": str(exc), "message": f"error: {exc}"}

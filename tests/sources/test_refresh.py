@@ -220,6 +220,42 @@ async def test_transponder_dropped_upstream_is_removed_on_next_run(
     assert sorted(t.uuid for t in await store.transponders_for(25544)) == ["o-1", "t-kept"]
 
 
+async def test_empty_transponder_fetch_keeps_stored_rows(
+    store: CatalogStore, fetcher: PoliteFetcher, caplog: pytest.LogCaptureFixture
+) -> None:
+    source = FakeTransponderSource("tr")
+    loop = make_loop([source], store, fetcher)
+    await loop.run_once(T0)
+    source.records = []
+    with caplog.at_level(logging.WARNING, logger="stams.sources"):
+        await loop.run_once(T0 + timedelta(days=1))
+    assert len(await store.transponders_for(25544)) == 1
+    status = await status_of(store, "tr")
+    assert (status.halted, status.last_error, status.last_ok) == (
+        False,
+        "fetch returned no records",
+        T0,
+    )
+    assert "tr" in caplog.text and "no records" in caplog.text
+
+
+async def test_empty_element_fetch_keeps_stored_rows(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    source = FakeElementSource("el")
+    loop = make_loop([source], store, fetcher)
+    await loop.run_once(T0)
+    stored = await store.latest_elements(25544)
+    source.records = []
+    await loop.run_once(T0 + timedelta(hours=2))
+    assert await store.latest_elements(25544) == stored
+    status = await status_of(store, "el")
+    assert (status.halted, status.last_error) == (False, "fetch returned no records")
+    source.records = [make_elements(source="el")]
+    await loop.run_once(T0 + timedelta(hours=4))
+    assert (await status_of(store, "el")).last_error is None
+
+
 async def test_one_failing_source_does_not_stop_others(
     store: CatalogStore, fetcher: PoliteFetcher
 ) -> None:
