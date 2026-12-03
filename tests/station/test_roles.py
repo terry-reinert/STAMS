@@ -208,3 +208,66 @@ def test_downlink_override_on_half_duplex_uplink_device_keeps_only_override_reas
     assert selection.uplink == "half"
     assert selection.downlink_primary == "half"
     assert selection.reasons["half"] == "operator override"
+
+
+def test_reasons_use_exact_wording_for_override_and_first_choice() -> None:
+    devices = [radio("ic9100", VHF + UHF, full_duplex=True), rotator("g5500")]
+    selection = select_devices(devices, {}, make_transponder(), {Role.ROTATOR: "g5500"})
+    assert selection.reasons["g5500"] == "operator override"
+    assert selection.reasons["ic9100"] == (
+        "first device covering 145.950 MHz for uplink; "
+        "first device covering 435.800 MHz for downlink"
+    )
+
+
+def test_first_rotator_reason_is_exact() -> None:
+    selection = select_devices([rotator("g5500")], {}, make_transponder(), {})
+    assert selection.reasons["g5500"] == "first rotator in preference order"
+
+
+def test_uplink_override_reason_is_exact() -> None:
+    selection = select_devices(
+        [radio("ic9100", VHF + UHF, full_duplex=True)],
+        {},
+        make_transponder(),
+        {Role.UPLINK: "ic9100"},
+    )
+    assert selection.reasons["ic9100"].startswith("operator override; ")
+
+
+def test_half_duplex_uplink_holder_is_explained_when_it_also_covers_downlink() -> None:
+    devices = [radio("ic7410", VHF + UHF), radio("ic9100", VHF + UHF, full_duplex=True)]
+    selection = select_devices(devices, {Role.UPLINK: ["ic7410"]}, make_transponder(), {})
+    assert selection.uplink == "ic7410"
+    assert selection.downlink_primary == "ic9100"
+    assert selection.reasons["ic7410"] == (
+        "first device covering 145.950 MHz for uplink; half duplex; holds uplink"
+    )
+
+
+def test_found_downlink_primary_leaves_no_downlink_reason() -> None:
+    selection = select_devices(
+        [radio("ic9100", VHF + UHF, full_duplex=True)], {}, make_transponder(), {}
+    )
+    assert selection.downlink_primary == "ic9100"
+    assert "downlink" not in selection.reasons
+
+
+def test_frequencies_are_formatted_in_whole_megahertz() -> None:
+    selection = select_devices(
+        [], {}, make_transponder(uplink_hz=10_368_000_000, downlink_hz=None), {}
+    )
+    assert selection.reasons["uplink"] == "no device covers 10368.000 MHz for uplink"
+
+
+def test_device_without_coverage_for_role_covers_nothing() -> None:
+    bare = DeviceSummary(name="bare", roles=[Role.UPLINK], coverage={}, full_duplex=False)
+    selection = select_devices([bare], {}, make_transponder(downlink_hz=None), {})
+    assert selection.uplink is None
+
+
+def test_preference_skips_unknown_and_repeated_names() -> None:
+    devices = [radio("a", VHF + UHF), radio("b", VHF + UHF)]
+    preference = {Role.UPLINK: ["ghost", "b", "b", "a"]}
+    selection = select_devices(devices, preference, make_transponder(downlink_hz=None), {})
+    assert selection.uplink == "b"

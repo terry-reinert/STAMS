@@ -1,3 +1,6 @@
+import csv
+import io
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -198,6 +201,8 @@ def test_alpha5_letter_boundaries() -> None:
     assert encode_catalog_number(230000) == "P0000"
     assert encode_catalog_number(99999) == "99999"
     assert encode_catalog_number(100000) == "A0000"
+    assert encode_catalog_number(339999) == "Z9999"
+    assert encode_catalog_number(0) == "00000"
 
 
 @pytest.mark.parametrize("norad_id", [-1, 340000])
@@ -274,3 +279,190 @@ def test_tle_trailing_line_1_at_end_of_text_is_reported() -> None:
     records, report = parse_tle_text("\n".join(lines), "nasabare", FETCHED_AT)
     assert records == []
     assert len(report.skipped) == 1
+
+
+_COLUMN_TLE_DEFAULTS = {
+    "classification": "U",
+    "designator": "98067A",
+    "epoch": "25001.50000000",
+    "mean_motion_dot": "-.00002182",
+    "mean_motion_ddot": "-11606-4",
+    "bstar": "-12345-3",
+    "element_set_no": "1234",
+    "inclination": "144.1234",
+    "raan": "359.9876",
+    "eccentricity": "0006703",
+    "arg_of_pericenter": "270.5555",
+    "mean_anomaly": "180.1234",
+    "mean_motion": "15.50103472",
+    "revolutions": "54321",
+}
+
+
+def _column_tle(**overrides: str) -> tuple[str, str]:
+    """Build element lines from fixed-width fields with valid checksums."""
+    f = {**_COLUMN_TLE_DEFAULTS, **overrides}
+    line1 = (
+        f"1 25544{f['classification']} {f['designator']:<8} {f['epoch']:<14} "
+        f"{f['mean_motion_dot']:>10} {f['mean_motion_ddot']:>8} {f['bstar']:>8} 0 "
+        f"{f['element_set_no']:>4}"
+    )
+    line2 = (
+        f"2 25544 {f['inclination']:>8} {f['raan']:>8} {f['eccentricity']} "
+        f"{f['arg_of_pericenter']:>8} {f['mean_anomaly']:>8} {f['mean_motion']:>11}"
+        f"{f['revolutions']:>5}"
+    )
+    return line1 + str(_checksum(line1)), line2 + str(_checksum(line2))
+
+
+def _parse_column_tle(**fields: str) -> ElementSet:
+    line1, line2 = _column_tle(**fields)
+    records, report = parse_tle_text(f"{line1}\n{line2}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == []
+    return records[0]
+
+
+def test_tle_every_field_is_read_from_its_columns() -> None:
+    record = _parse_column_tle(classification="S")
+    assert record.classification_type == "S"
+    assert record.object_id == "1998-067A"
+    assert record.epoch == datetime(2025, 1, 1, 12, 0, tzinfo=UTC)
+    assert record.mean_motion_dot == -0.00002182
+    assert record.mean_motion_ddot == pytest.approx(-0.11606e-4)
+    assert record.bstar == pytest.approx(-0.12345e-3)
+    assert record.ephemeris_type == 0
+    assert record.element_set_no == 1234
+    assert record.inclination == 144.1234
+    assert record.ra_of_asc_node == 359.9876
+    assert record.eccentricity == 0.0006703
+    assert record.arg_of_pericenter == 270.5555
+    assert record.mean_anomaly == 180.1234
+    assert record.mean_motion == 15.50103472
+    assert record.rev_at_epoch == 54321
+
+
+def test_tle_positive_implied_decimal_fields_stay_positive() -> None:
+    record = _parse_column_tle(mean_motion_ddot=" 11606-4", bstar=" 12345-3")
+    assert record.mean_motion_ddot == pytest.approx(0.11606e-4)
+    assert record.bstar == pytest.approx(0.12345e-3)
+
+
+@pytest.mark.parametrize(
+    ("two_digits", "year"), [("56", 2056), ("57", 1957), ("58", 1958), ("00", 2000)]
+)
+def test_tle_two_digit_years_pivot_at_57(two_digits: str, year: int) -> None:
+    record = _parse_column_tle(designator=f"{two_digits}001A", epoch=f"{two_digits}001.00000000")
+    assert record.object_id == f"{year}-001A"
+    assert record.epoch == datetime(year, 1, 1, tzinfo=UTC)
+
+
+def test_tle_blank_international_designator_is_empty() -> None:
+    assert _parse_column_tle(designator="").object_id == ""
+
+
+def test_tle_trailing_spaces_after_checksum_are_ignored() -> None:
+    line1, line2 = _column_tle()
+    records, report = parse_tle_text(f"{line1}   \n{line2}  \n", "nasabare", FETCHED_AT)
+    assert report.skipped == []
+    assert records[0].norad_id == 25544
+
+
+def test_tle_wrong_length_line_is_reported_by_label_and_length() -> None:
+    line1, line2 = _column_tle()
+    _, report = parse_tle_text(f"{line1}\n{line2[:-1]}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == ["file line 1: TLE line 2 is 68 characters, expected 69"]
+
+
+def test_tle_non_digit_checksum_is_reported() -> None:
+    line1, line2 = _column_tle()
+    _, report = parse_tle_text(f"{line1[:-1]}X\n{line2}\n", "nasabare", FETCHED_AT)
+    expected = _checksum(line1[:-1])
+    assert report.skipped == [
+        f"file line 1: TLE line 1 checksum mismatch: computed {expected}, line ends 'X'"
+    ]
+
+
+def test_tle_wrong_checksum_on_line_2_is_reported() -> None:
+    line1, line2 = _column_tle()
+    wrong = (int(line2[-1]) + 1) % 10
+    _, report = parse_tle_text(f"{line1}\n{line2[:-1]}{wrong}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == [
+        f"file line 1: TLE line 2 checksum mismatch: computed {line2[-1]}, line ends '{wrong}'"
+    ]
+
+
+def test_tle_mismatched_catalog_numbers_are_quoted_in_the_report() -> None:
+    line1, line2 = _column_tle()
+    other = line2[:2] + "25545" + line2[7:68]
+    _, report = parse_tle_text(f"{line1}\n{other}{_checksum(other)}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == [
+        "file line 1: catalog numbers differ: line 1 has '25544', line 2 has '25545'"
+    ]
+
+
+def test_tle_orphan_line_2_is_reported_with_its_line_number() -> None:
+    _, line2 = _column_tle()
+    _, report = parse_tle_text(f"\n{line2}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == ["file line 2: TLE line 2 has no line 1 before it"]
+
+
+def test_tle_orphan_line_1_is_reported_with_its_line_number() -> None:
+    line1, _ = _column_tle()
+    _, report = parse_tle_text(f"NAME\n{line1}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == ["file line 2: TLE line 1 has no line 2 after it"]
+
+
+def test_tle_name_before_orphan_line_2_is_reported_once() -> None:
+    _, line2 = _column_tle()
+    _, report = parse_tle_text(f"NAME\n{line2}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == [
+        "file line 1: name 'NAME' has no element lines",
+        "file line 2: TLE line 2 has no line 1 before it",
+    ]
+
+
+def test_alpha5_unknown_letter_is_named_in_the_error() -> None:
+    with pytest.raises(ValueError, match=r"'I' is not an Alpha-5 letter"):
+        decode_catalog_number("I0001")
+
+
+def _csv_row(**overrides: str | float | list[int]) -> dict[str, object]:
+    text = (FIXTURES / "celestrak_amateur_sample.csv").read_text()
+    row: dict[str, object] = dict(next(csv.DictReader(io.StringIO(text))))
+    row.update(overrides)
+    return row
+
+
+def test_json_object_id_is_kept() -> None:
+    records, _ = parse_omm_json(json.dumps([_csv_row()]), "amsat", FETCHED_AT)
+    assert records[0].object_id == "1998-067A"
+
+
+def test_json_non_object_entry_is_reported_with_its_type() -> None:
+    _, report = parse_omm_json("[1]", "amsat", FETCHED_AT)
+    assert report.skipped == ["record 1: expected an object with OMM fields, got int"]
+
+
+def test_json_non_numeric_value_is_reported() -> None:
+    document = json.dumps([_csv_row(MEAN_MOTION=[1])])
+    _, report = parse_omm_json(document, "amsat", FETCHED_AT)
+    assert report.skipped == ["record 1: expected a number, got [1]"]
+
+
+def test_json_fractional_integer_field_is_reported() -> None:
+    document = json.dumps([_csv_row(NORAD_CAT_ID=25544.5)])
+    _, report = parse_omm_json(document, "amsat", FETCHED_AT)
+    assert report.skipped == ["record 1: expected an integer, got 25544.5"]
+
+
+def test_omm_epoch_with_offset_is_converted_to_utc() -> None:
+    document = json.dumps([_csv_row(EPOCH="2026-12-01T14:00:00+02:00")])
+    records, _ = parse_omm_json(document, "amsat", FETCHED_AT)
+    assert records[0].epoch.utcoffset() == timedelta(0)
+    assert records[0].epoch.hour == 12
+
+
+def test_tle_malformed_implied_decimal_field_is_reported() -> None:
+    line1, line2 = _column_tle(bstar="ABCDEFGH")
+    _, report = parse_tle_text(f"{line1}\n{line2}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == ["file line 1: invalid implied-decimal field 'ABCDEFGH'"]
