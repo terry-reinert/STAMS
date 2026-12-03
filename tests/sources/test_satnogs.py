@@ -53,6 +53,29 @@ def test_transmitter_mapping_fm_tone_extracted() -> None:
     assert transponder.inverting is False
 
 
+@pytest.mark.parametrize(
+    ("description", "expected"),
+    [
+        ("1200.0 Hz AFSK", None),
+        ("9600.0 Hz GMSK", None),
+        ("FM voice 67.0 Hz", 67.0),
+        ("67.0Hz", 67.0),
+        ("tones 67.0 Hz and 88.5 Hz", 67.0),
+        ("no tone here", None),
+    ],
+)
+def test_subtone_extraction_bounded_to_ctcss_range(
+    description: str, expected: float | None
+) -> None:
+    record = FM | {"description": description}
+    assert transmitter_to_transponder(record, NOW).subtone_hz == expected
+
+
+def test_null_status_treated_as_active() -> None:
+    record = LINEAR | {"status": None}
+    assert transmitter_to_transponder(record, NOW).status == "active"
+
+
 def test_transmitter_mapping_beacon_has_no_uplink() -> None:
     transponder = transmitter_to_transponder(BEACON, NOW)
     assert transponder.kind == "transmitter"

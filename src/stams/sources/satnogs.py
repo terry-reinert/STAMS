@@ -18,7 +18,8 @@ from stams.sources.base import PoliteFetcher
 
 SATNOGS_INTERVAL = timedelta(hours=24)
 SOURCE_NAME = "satnogs"
-_SUBTONE = re.compile(r"(\d{2,3}\.\d) ?Hz")
+_SUBTONE = re.compile(r"(?<!\d)(\d{2,3}\.\d) ?Hz")
+_CTCSS_RANGE_HZ = (60.0, 260.0)
 _KINDS: dict[str, Literal["transmitter", "transceiver", "transponder"]] = {
     "transmitter": "transmitter",
     "transceiver": "transceiver",
@@ -54,6 +55,15 @@ def _json_list(text: str, url: str) -> list[dict[str, Any]]:
     return body
 
 
+def _subtone_hz(description: str) -> float | None:
+    match = _SUBTONE.search(description)
+    if match is None:
+        return None
+    value = float(match.group(1))
+    low, high = _CTCSS_RANGE_HZ
+    return value if low <= value <= high else None
+
+
 def transmitter_to_transponder(record: dict[str, Any], fetched_at: datetime) -> Transponder:
     """Map one SatNOGS transmitter record to a ``Transponder``.
 
@@ -74,7 +84,7 @@ def transmitter_to_transponder(record: dict[str, Any], fetched_at: datetime) -> 
             raise ValueError(msg)
     kind = str(record.get("type", "")).lower()
     description = record.get("description") or ""
-    tone = _SUBTONE.search(description)
+    subtone = _subtone_hz(description)
     return Transponder(
         uuid=record["uuid"],
         norad_id=record["norad_cat_id"],
@@ -88,9 +98,9 @@ def transmitter_to_transponder(record: dict[str, Any], fetched_at: datetime) -> 
         downlink_mode=record.get("mode"),
         inverting=bool(record.get("invert", False)),
         baud=record.get("baud"),
-        subtone_hz=float(tone.group(1)) if tone else None,
+        subtone_hz=subtone,
         callsign=None,
-        status=record.get("status", "active"),
+        status=record.get("status") or "active",
         source=SOURCE_NAME,
     )
 
