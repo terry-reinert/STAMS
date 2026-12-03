@@ -37,10 +37,14 @@ file younger than the interval is still used instead of a new request.
 
 ## Halted sources
 
-A source halts when a request returns any HTTP status other than 200, or when the
-request fails at the network level. A halted source makes no further requests. Its
-status shows `halted`, with the URL and status code in the error message, and the
-last good records stay in the database.
+A source halts when a request returns any HTTP status other than 200. A halted
+source makes no further requests. Its status shows `halted`, with the URL and status
+code in the error message, and the last good records stay in the database.
+
+A request that never reaches the server, such as a DNS failure, refused connection,
+or timeout, does not halt the source. The status message starts with `unavailable:`,
+the error is recorded, and the source is retried at its next interval. A station that
+boots before its network is up recovers on its own.
 
 Other failures, such as a response that cannot be parsed, are recorded in the
 source's status and retried at the next interval. Individual records that cannot be

@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+import respx
 from pydantic import BaseModel
 
 from stams.catalog.models import ElementSet, ParseReport, SourceStatus, Transponder
@@ -53,6 +54,21 @@ class FakeTransponderSource:
     async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[Transponder], ParseReport]:
         self.calls += 1
         return [make_transponder()], ParseReport(records=1, skipped=[])
+
+
+class HttpElementSource:
+    settings_model = Empty
+    url = "https://example.test/elements.txt"
+
+    def __init__(self) -> None:
+        self.name = "http"
+        self.interval = timedelta(hours=2)
+        self.calls = 0
+
+    async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[ElementSet], ParseReport]:
+        self.calls += 1
+        await fetcher.get_text(self.url, min_age=timedelta(0), key="http")
+        return [make_elements(source=self.name)], ParseReport(records=1, skipped=[])
 
 
 @pytest.fixture
@@ -147,6 +163,44 @@ async def test_refresh_records_non_halt_error_and_retries_next_interval(
     await loop.run_once(T0 + timedelta(hours=2))
     assert source.calls == 2
     assert (await status_of(store, "el")).last_error is None
+
+
+async def test_connect_error_does_not_halt_and_retries_next_interval(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    source = HttpElementSource()
+    loop = make_loop([source], store, fetcher)
+    with respx.mock() as router:
+        route = router.get(source.url)
+        route.mock(side_effect=httpx.ConnectError("no route to host"))
+        await loop.run_once(T0)
+        status = await status_of(store, "http")
+        assert status.halted is False
+        assert status.last_error == f"{source.url}: no route to host"
+        await loop.run_once(T0 + timedelta(hours=1))
+        assert source.calls == 1
+        route.mock(side_effect=None, return_value=httpx.Response(200, text="ok"))
+        await loop.run_once(T0 + timedelta(hours=2))
+    assert source.calls == 2
+    recovered = await status_of(store, "http")
+    assert (recovered.halted, recovered.last_error, recovered.last_ok) == (
+        False,
+        None,
+        T0 + timedelta(hours=2),
+    )
+
+
+async def test_server_error_still_halts(store: CatalogStore, fetcher: PoliteFetcher) -> None:
+    source = HttpElementSource()
+    loop = make_loop([source], store, fetcher)
+    with respx.mock() as router:
+        router.get(source.url).respond(500)
+        await loop.run_once(T0)
+        await loop.run_once(T0 + timedelta(days=1))
+    status = await status_of(store, "http")
+    assert status.halted is True
+    assert "HTTP 500" in status.message
+    assert source.calls == 1
 
 
 async def test_one_failing_source_does_not_stop_others(

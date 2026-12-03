@@ -152,7 +152,8 @@ class SatnogsTransmitterSource:
             The transponders and a report naming each malformed record by uuid.
 
         Raises:
-            SourceHalted: On a non-200 response or transport failure.
+            SourceHalted: On a non-200 response.
+            SourceUnavailable: On a transport failure, including timeouts.
             ValueError: If the response body is not a JSON list.
         """
         settings = self._settings
@@ -212,7 +213,8 @@ class SatnogsTleSource:
             Parsed element sets and a report that also lists records missing a line.
 
         Raises:
-            SourceHalted: On a non-200 response or transport failure.
+            SourceHalted: On a non-200 response.
+            SourceUnavailable: On a transport failure, including timeouts.
             ValueError: If the response body is not a JSON list.
         """
         url = f"{self._settings.base_url}/tle/?format=json"

@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from stams.sources.base import PoliteFetcher, SourceHalted
+from stams.sources.base import PoliteFetcher, SourceHalted, SourceUnavailable
 
 URL = "https://example.test/data.txt"
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
@@ -80,12 +80,19 @@ async def test_non_200_raises_source_halted_and_keeps_cache(tmp_path: Path, stat
     assert path.stat().st_mtime == before
 
 
-async def test_transport_error_raises_source_halted(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [httpx.ConnectError("refused"), httpx.ReadTimeout("refused")],
+    ids=["connect", "timeout"],
+)
+async def test_transport_error_raises_source_unavailable(
+    tmp_path: Path, error: httpx.TransportError
+) -> None:
     async with httpx.AsyncClient() as client, respx.mock() as router:
-        router.get(URL).mock(side_effect=httpx.ConnectError("refused"))
-        with pytest.raises(SourceHalted) as info:
+        router.get(URL).mock(side_effect=error)
+        with pytest.raises(SourceUnavailable) as info:
             await make_fetcher(tmp_path, client).get_text(URL, min_age=timedelta(hours=1), key="k")
-    assert info.value.status_code is None
+    assert not isinstance(info.value, SourceHalted)
     assert str(info.value) == f"{URL}: refused"
 
 

@@ -128,7 +128,8 @@ class Je9pelSource:
             The transponders and a report naming each row with an unreadable frequency.
 
         Raises:
-            SourceHalted: On a non-200 response or transport failure.
+            SourceHalted: On a non-200 response.
+            SourceUnavailable: On a transport failure, including timeouts.
         """
         text = await fetcher.get_text(self._settings.url, min_age=self.interval, key="je9pel")
         fetched_at = self._now()

@@ -14,10 +14,10 @@ from stams.catalog.models import ElementSet, ParseReport, Transponder
 
 
 class SourceHalted(Exception):  # noqa: N818 - name fixed by the plugin interface
-    """A source refused or failed a request and must not be retried automatically.
+    """A server refused a request, so the source must not be retried automatically.
 
     Attributes:
-        status_code: HTTP status code, or None for a transport failure.
+        status_code: HTTP status code, or None when no status applies.
         message: Human-readable description, also the string form.
     """
 
@@ -28,12 +28,19 @@ class SourceHalted(Exception):  # noqa: N818 - name fixed by the plugin interfac
         self.message = message
 
 
+class SourceUnavailable(Exception):  # noqa: N818 - names the condition, like SourceHalted
+    """A request never reached the server (DNS, connect, or timeout failure).
+
+    The source is retried at its next interval; it does not halt.
+    """
+
+
 class PoliteFetcher:
     """HTTP GET with a disk cache that stops at the first sign of trouble.
 
     A cache file younger than the requested minimum age is returned without
-    any request. Any non-200 response or transport failure raises
-    ``SourceHalted`` and leaves the cache untouched.
+    any request. Any non-200 response raises ``SourceHalted`` and a transport
+    failure raises ``SourceUnavailable``; both leave the cache untouched.
     """
 
     def __init__(
@@ -80,7 +87,8 @@ class PoliteFetcher:
             The response body text.
 
         Raises:
-            SourceHalted: On a non-200 status or a transport error.
+            SourceHalted: On a non-200 status.
+            SourceUnavailable: On a transport error, including timeouts.
         """
         cached = self._read_fresh(key, min_age)
         if cached is not None:
@@ -90,7 +98,7 @@ class PoliteFetcher:
                 url, headers={"User-Agent": self._user_agent, "Accept-Encoding": "gzip"}
             )
         except httpx.TransportError as exc:
-            raise SourceHalted(None, f"{url}: {exc}") from exc
+            raise SourceUnavailable(f"{url}: {exc}") from exc
         if response.status_code != httpx.codes.OK:
             code = response.status_code
             raise SourceHalted(code, f"{url} returned HTTP {code}")

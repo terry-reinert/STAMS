@@ -71,7 +71,8 @@ class CelestrakSource:
             prefixed with the group name.
 
         Raises:
-            SourceHalted: On the first non-200 response or transport failure.
+            SourceHalted: On the first non-200 response.
+            SourceUnavailable: On a transport failure, including timeouts.
         """
         records: list[ElementSet] = []
         skipped: list[str] = []

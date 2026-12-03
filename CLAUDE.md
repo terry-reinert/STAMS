@@ -28,7 +28,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/db.py` SQLite connection setup and schema
 - `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
 - `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL fill-in, operator overrides, search
-- `src/stams/sources/base.py` source protocols, `SourceHalted`, and the cached polite HTTP fetcher
+- `src/stams/sources/base.py` source protocols, `SourceHalted`, `SourceUnavailable`, and the cached polite HTTP fetcher
 - `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
 - `src/stams/sources/celestrak.py` Celestrak OMM CSV element source, one download per group per two hours
 - `src/stams/sources/satnogs.py` SatNOGS DB transmitter source and TLE element source, daily downloads

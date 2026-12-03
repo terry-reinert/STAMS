@@ -7,7 +7,13 @@ from datetime import UTC, datetime, timedelta
 
 from stams.catalog.models import ElementSet, SourceStatus, Transponder
 from stams.catalog.store import CatalogStore
-from stams.sources.base import ElementSource, PoliteFetcher, SourceHalted, TransponderSource
+from stams.sources.base import (
+    ElementSource,
+    PoliteFetcher,
+    SourceHalted,
+    SourceUnavailable,
+    TransponderSource,
+)
 
 _LOG = logging.getLogger("stams.sources")
 
@@ -97,6 +103,9 @@ class RefreshLoop:
             stored, skipped = await self._fetch_and_store(source)
         except SourceHalted as exc:
             update = {"halted": True, "last_error": str(exc), "message": f"halted: {exc}"}
+        except SourceUnavailable as exc:
+            _LOG.warning("source %s unavailable, retrying next interval: %s", source.name, exc)
+            update = {"halted": False, "last_error": str(exc), "message": f"unavailable: {exc}"}
         except Exception as exc:
             _LOG.exception("source %s failed", source.name)
             update = {"halted": False, "last_error": str(exc), "message": f"error: {exc}"}

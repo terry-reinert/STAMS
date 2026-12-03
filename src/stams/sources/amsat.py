@@ -69,7 +69,8 @@ class AmsatSource:
             prefixed with ``tle:`` or ``omm:``.
 
         Raises:
-            SourceHalted: On a non-200 response or transport failure.
+            SourceHalted: On a non-200 response.
+            SourceUnavailable: On a transport failure, including timeouts.
             ValueError: If the OMM feed body is not a JSON array.
         """
         fetched_at = self._now()
