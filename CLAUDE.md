@@ -22,6 +22,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 ## Layout
 
 - `src/stams/` package (src layout, `uv_build` backend)
+- `src/stams/catalog/` element-set models and OMM/TLE parsers (Alpha-5 catalog numbers)
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings
