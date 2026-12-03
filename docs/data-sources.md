@@ -21,21 +21,18 @@ only letters, digits, `-` and `_`; other names are rejected when settings load.
 
 ### Celestrak change check
 
-Before downloading a group whose cache file has passed the two-hour interval, STAMS
-reads Celestrak's file index at `/SpaceData/jsonDir.php` on the same host as
-`base_url`. If the index lists the group's file as modified no later than the cache
+Celestrak serves every group from one master file, `gp-data.csv`. Before downloading
+a group whose cache file has passed the two-hour interval, STAMS reads Celestrak's
+file index, `jsonDir.php`, in the same directory as `base_url`. The index is a JSON
+list of objects with `FILE_NAME`, `FILE_SIZE`, and `FILE_MTIME` (formatted
+`YYYY-MM-DD HH:MM:SS UTC`). If the `gp-data.csv` entry is no newer than the cache
 file's own timestamp, STAMS keeps the cached copy, marks it fresh, and skips the
-download. The index is fetched at most once per refresh and cached as
-`celestrak-index.txt` for the same two hours.
+download. One timestamp governs every group. The index is fetched at most once per
+refresh and cached as `celestrak-index.txt` for the same two hours.
 
-The check only saves a download. If the index cannot be reached or read, STAMS logs a
-warning and downloads the group as usual. A non-200 response from the index still
-halts the source, like any other request.
-
-STAMS reads the index as a JSON list of objects with `name` (`<group>.csv`) and
-`lastmod` (an ISO 8601 time, UTC when no zone is given). This layout is an
-assumption, not taken from Celestrak documentation. If the real index differs, the
-warning above appears and every stale group is downloaded.
+The check only saves a download. If the index cannot be reached, cannot be read, or
+has no `gp-data.csv` entry, STAMS logs a warning and downloads the group as usual. A
+non-200 response from the index still halts the source, like any other request.
 
 STAMS caches the raw text of each response, exactly as received, in the file named
 above. A cache file younger than the source's interval is used instead of a new

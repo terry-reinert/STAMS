@@ -15,7 +15,9 @@ from stams.sources.base import PoliteFetcher, SourceUnavailable
 
 _LOG = logging.getLogger("stams.sources")
 CELESTRAK_INTERVAL = timedelta(hours=2)
-INDEX_PATH = "/SpaceData/jsonDir.php"
+INDEX_NAME = "jsonDir.php"
+MASTER_FILE = "gp-data.csv"
+_MTIME_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
 INDEX_KEY = "celestrak-index"
 GroupName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]+$")]
 
@@ -88,7 +90,7 @@ class CelestrakSource:
         index = _LazyIndex(self, fetcher)
         for group in self._settings.groups:
             key = f"celestrak-{group}"
-            text = await self._unchanged_cache(fetcher, index, group, key)
+            text = await self._unchanged_cache(fetcher, index, key)
             if text is None:
                 url = f"{self._settings.base_url}?GROUP={quote(group, safe='')}&FORMAT=CSV"
                 text = await fetcher.get_text(url, min_age=self.interval, key=key)
@@ -98,21 +100,21 @@ class CelestrakSource:
         return records, ParseReport(records=len(records), skipped=skipped)
 
     async def _unchanged_cache(
-        self, fetcher: PoliteFetcher, index: _LazyIndex, group: str, key: str
+        self, fetcher: PoliteFetcher, index: _LazyIndex, key: str
     ) -> str | None:
-        """Return the stale cached group when the index shows no newer data, else None."""
+        """Return the stale cached group when the master file is no newer than it, else None."""
         age = fetcher.cache_age(key)
         if age is None or timedelta(0) <= age < self.interval:
             return None
-        modified = await index.modified(group)
+        modified = await index.modified()
         if modified is None or modified > self._now() - age:
             return None
         return fetcher.reuse_cache(key)
 
     @property
     def index_url(self) -> str:
-        """Address of the Celestrak file index, on the same host as ``base_url``."""
-        return urljoin(self._settings.base_url, INDEX_PATH)
+        """Address of the Celestrak file index, next to ``base_url``."""
+        return urljoin(self._settings.base_url, INDEX_NAME)
 
 
 class _LazyIndex:
@@ -122,16 +124,16 @@ class _LazyIndex:
         self._source = source
         self._fetcher = fetcher
         self._loaded = False
-        self._entries: dict[str, datetime] = {}
+        self._modified: datetime | None = None
 
-    async def modified(self, group: str) -> datetime | None:
-        """Return when the group's file last changed, or None when unknown."""
+    async def modified(self) -> datetime | None:
+        """Return when the master element file last changed, or None when unknown."""
         if not self._loaded:
             self._loaded = True
-            self._entries = await self._load()
-        return self._entries.get(group)
+            self._modified = await self._load()
+        return self._modified
 
-    async def _load(self) -> dict[str, datetime]:
+    async def _load(self) -> datetime | None:
         url = self._source.index_url
         try:
             text = await self._fetcher.get_text(url, min_age=self._source.interval, key=INDEX_KEY)
@@ -139,27 +141,24 @@ class _LazyIndex:
         except (SourceUnavailable, ValueError, TypeError, KeyError) as exc:
             self._fetcher.discard(INDEX_KEY)
             _LOG.warning("celestrak index %s unusable (%s); downloading groups normally", url, exc)
-            return {}
+            return None
 
 
-def _parse_index(text: str) -> dict[str, datetime]:
-    """Map group name to last-modified time from the index body.
+def _parse_index(text: str) -> datetime:
+    """Return the modification time of the master element file from the index body.
 
-    The index is a JSON list of objects with ``name`` (``<group>.csv``) and an
-    ISO 8601 ``lastmod``. Entries without a timezone are taken as UTC.
+    The index is a JSON list of objects with ``FILE_NAME``, ``FILE_SIZE`` and
+    ``FILE_MTIME`` (``YYYY-MM-DD HH:MM:SS UTC``).
 
     Raises:
-        ValueError: If the body is not that shape.
+        ValueError: If the body is not that shape or has no master file entry.
     """
     body = json.loads(text)
     if not isinstance(body, list):
         msg = f"expected a JSON list, got {type(body).__name__}"
         raise ValueError(msg)
-    entries: dict[str, datetime] = {}
     for item in body:
-        name = item["name"]
-        modified = datetime.fromisoformat(item["lastmod"])
-        if modified.tzinfo is None:
-            modified = modified.replace(tzinfo=UTC)
-        entries[name.removesuffix(".csv")] = modified
-    return entries
+        if item["FILE_NAME"] == MASTER_FILE:
+            return datetime.strptime(item["FILE_MTIME"], _MTIME_FORMAT).replace(tzinfo=UTC)
+    msg = f"no {MASTER_FILE} entry"
+    raise ValueError(msg)

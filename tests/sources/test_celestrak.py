@@ -117,11 +117,18 @@ def test_group_name_accepts_letters_digits_dash_underscore() -> None:
     assert CelestrakSettings(groups=["Cube-Sat_2"]).groups == ["Cube-Sat_2"]
 
 
-INDEX = "https://celestrak.org/SpaceData/jsonDir.php"
+INDEX = "https://celestrak.org/NORAD/elements/jsonDir.php"
 
 
-def index_body(lastmod: datetime) -> list[dict[str, str]]:
-    return [{"name": "amateur.csv", "lastmod": lastmod.isoformat()}]
+def index_body(lastmod: datetime, name: str = "gp-data.csv") -> list[dict[str, object]]:
+    return [
+        {"FILE_NAME": "other.csv", "FILE_SIZE": 1, "FILE_MTIME": "2001-01-01 00:00:00 UTC"},
+        {
+            "FILE_NAME": name,
+            "FILE_SIZE": 12345,
+            "FILE_MTIME": lastmod.strftime("%Y-%m-%d %H:%M:%S UTC"),
+        },
+    ]
 
 
 def later_source() -> CelestrakSource:
@@ -161,7 +168,9 @@ async def test_newer_index_entry_refetches_group(tmp_path: Path) -> None:
     assert group.call_count == 1
 
 
-@pytest.mark.parametrize("failure", ["bad json", "wrong shape", "unavailable"])
+@pytest.mark.parametrize(
+    "failure", ["bad json", "wrong shape", "no master", "bad time", "unavailable"]
+)
 async def test_index_failure_falls_through_to_group_download(
     tmp_path: Path, failure: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -174,6 +183,12 @@ async def test_index_failure_falls_through_to_group_download(
                 index.respond(200, text="<html>")
             elif failure == "wrong shape":
                 index.respond(200, json={"files": 3})
+            elif failure == "no master":
+                index.respond(200, json=index_body(NOW, name="other-data.csv"))
+            elif failure == "bad time":
+                body = index_body(NOW)
+                body[1]["FILE_MTIME"] = "yesterday"
+                index.respond(200, json=body)
             else:
                 index.mock(side_effect=httpx.ConnectError("down"))
             with caplog.at_level("WARNING", logger="stams.sources"):
