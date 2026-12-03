@@ -9,9 +9,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 import tomli_w
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from stams.drivers.radio import FrequencyRange, Role
+
+
+class _StrictModel(BaseModel):
+    """Base for settings models: unknown keys are errors, not ignored."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class ConfigError(Exception):
@@ -34,7 +40,7 @@ class ConfigError(Exception):
         self.message = message
 
 
-class Location(BaseModel):
+class Location(_StrictModel):
     """Ground station position."""
 
     name: str
@@ -43,7 +49,7 @@ class Location(BaseModel):
     elevation_m: float
 
 
-class DeviceConfig(BaseModel):
+class DeviceConfig(_StrictModel):
     """A radio or rotator and the driver that controls it."""
 
     name: str
@@ -53,13 +59,13 @@ class DeviceConfig(BaseModel):
     coverage: dict[Role, list[FrequencyRange]] | None = None
 
 
-class RolesConfig(BaseModel):
+class RolesConfig(_StrictModel):
     """Device names in preference order for each role."""
 
     preference: dict[Role, list[str]] = Field(default_factory=dict)
 
 
-class TransponderOverride(BaseModel):
+class TransponderOverride(_StrictModel):
     """Operator changes to one transponder, keyed by its UUID."""
 
     uuid: str
@@ -77,7 +83,7 @@ class TransponderOverride(BaseModel):
     status: Literal["active", "inactive", "invalid"] | None = None
 
 
-class SatelliteConfig(BaseModel):
+class SatelliteConfig(_StrictModel):
     """Per-satellite operator settings."""
 
     norad_id: int
@@ -91,7 +97,7 @@ class SatelliteConfig(BaseModel):
     device_overrides: dict[Role, str] = Field(default_factory=dict)
 
 
-class SourceConfig(BaseModel):
+class SourceConfig(_StrictModel):
     """A catalog or element-set source."""
 
     name: str
@@ -99,7 +105,7 @@ class SourceConfig(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
-class SchedulerConfig(BaseModel):
+class SchedulerConfig(_StrictModel):
     """Pass scheduling behavior."""
 
     auto: bool = False
@@ -108,7 +114,7 @@ class SchedulerConfig(BaseModel):
     park_at_los: bool = True
 
 
-class ServerConfig(BaseModel):
+class ServerConfig(_StrictModel):
     """HTTP server settings."""
 
     bind: str = "127.0.0.1:8730"
@@ -122,7 +128,7 @@ class PttPolicy(StrEnum):
     AUTO = "auto"
 
 
-class Settings(BaseModel):
+class Settings(_StrictModel):
     """Complete contents of ``stams.toml``."""
 
     location: Location
@@ -133,7 +139,10 @@ class Settings(BaseModel):
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     ptt_policy: PttPolicy = PttPolicy.NEVER
-    tick_rate_hz: float = 1.0
+    tick_rate_hz: float = Field(default=1.0, gt=0)
+
+
+DEFAULT_SOURCES = ("celestrak", "satnogs_tle", "satnogs_transmitters", "amsat", "je9pel")
 
 
 def default_data_dir() -> Path:
@@ -149,7 +158,7 @@ def default_settings() -> Settings:
     """Return settings for a fresh install with an unset location."""
     return Settings(
         location=Location(name="Unset", latitude=0.0, longitude=0.0, elevation_m=0.0),
-        sources=[SourceConfig(name=name) for name in ("celestrak", "satnogs", "amsat", "je9pel")],
+        sources=[SourceConfig(name=name) for name in DEFAULT_SOURCES],
     )
 
 

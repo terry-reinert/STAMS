@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from stams.config import (
     ConfigError,
     PttPolicy,
+    Settings,
     default_data_dir,
     default_settings,
     load_settings,
@@ -60,7 +61,13 @@ def test_default_settings_has_ptt_never() -> None:
     settings = default_settings()
     assert settings.ptt_policy is PttPolicy.NEVER
     assert settings.location.name == "Unset"
-    assert [s.name for s in settings.sources] == ["celestrak", "satnogs", "amsat", "je9pel"]
+    assert [s.name for s in settings.sources] == [
+        "celestrak",
+        "satnogs_tle",
+        "satnogs_transmitters",
+        "amsat",
+        "je9pel",
+    ]
     assert all(s.enabled for s in settings.sources)
 
 
@@ -93,3 +100,30 @@ def test_default_data_dir_macos(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.platform", "darwin")
     expected = Path.home() / "Library" / "Application Support" / "stams"
     assert default_data_dir() == expected
+
+
+def test_settings_rejects_unknown_key(tmp_path: Path) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_text(FIXTURE.read_text() + "\n[scheduler_typo]\nauto = true\n", encoding="utf-8")
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(path)
+    assert excinfo.value.field == "scheduler_typo"
+
+
+def test_nested_model_rejects_unknown_key(tmp_path: Path) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_text(
+        FIXTURE.read_text().replace('name = "Home"', 'name = "Home"\nlatitud = 1.0'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(path)
+    assert excinfo.value.field == "location.latitud"
+
+
+@pytest.mark.parametrize("rate", [0.0, -1.0])
+def test_tick_rate_must_be_positive(rate: float) -> None:
+    data = default_settings().model_dump(mode="json")
+    data["tick_rate_hz"] = rate
+    with pytest.raises(ValidationError):
+        Settings.model_validate(data)
