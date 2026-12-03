@@ -12,32 +12,13 @@ import tomli_w
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from stams.drivers.radio import FrequencyRange, Role
+from stams.errors import ConfigError
 
 
 class _StrictModel(BaseModel):
     """Base for settings models: unknown keys are errors, not ignored."""
 
     model_config = ConfigDict(extra="forbid")
-
-
-class ConfigError(Exception):
-    """Settings could not be loaded.
-
-    Attributes:
-        field: Dotted path of the offending setting, or ``<toml>`` for syntax errors.
-        message: Human-readable explanation.
-    """
-
-    def __init__(self, field: str, message: str) -> None:
-        """Create the error.
-
-        Args:
-            field: Dotted path of the offending setting.
-            message: Human-readable explanation.
-        """
-        super().__init__(f"{field}: {message}")
-        self.field = field
-        self.message = message
 
 
 class Location(_StrictModel):
@@ -177,13 +158,11 @@ def load_settings(path: Path) -> Settings:
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as err:
-        raise ConfigError("<toml>", f"{path}: {err}") from err
+        raise ConfigError.of("<toml>", f"{path}: {err}") from err
     try:
         return Settings.model_validate(raw)
     except ValidationError as err:
-        first = err.errors()[0]
-        field = ".".join(str(part) for part in first["loc"])
-        raise ConfigError(field, first["msg"]) from err
+        raise ConfigError.from_validation(err) from err
 
 
 def save_settings(settings: Settings, path: Path) -> None:
@@ -214,7 +193,7 @@ def driver_registry_for(
     if Role.ROTATOR not in device.roles:
         return radios
     if Role.UPLINK in device.roles or Role.DOWNLINK in device.roles:
-        raise ConfigError(
+        raise ConfigError.of(
             "roles",
             f"device {device.name!r} cannot be both a rotator and a radio; "
             f"got roles {[str(r) for r in device.roles]}",
@@ -226,14 +205,14 @@ def _validate_references(settings: Settings, names: set[str]) -> None:
     for role, preferred in settings.roles.preference.items():
         for position, name in enumerate(preferred):
             if name not in names:
-                raise ConfigError(
+                raise ConfigError.of(
                     f"roles.preference.{role.value}[{position}]",
                     f"unknown device {name!r}; configured: {sorted(names)}",
                 )
     for index, satellite in enumerate(settings.satellites):
         for role, name in satellite.device_overrides.items():
             if name not in names:
-                raise ConfigError(
+                raise ConfigError.of(
                     f"satellites[{index}].device_overrides.{role.value}",
                     f"unknown device {name!r}; configured: {sorted(names)}",
                 )
@@ -262,15 +241,15 @@ def validate_drivers(
     seen: set[str] = set()
     for index, device in enumerate(settings.devices):
         if device.name in seen:
-            raise ConfigError(f"devices[{index}].name", f"duplicate device name {device.name!r}")
+            raise ConfigError.of(f"devices[{index}].name", f"duplicate device name {device.name!r}")
         seen.add(device.name)
         try:
             registry = driver_registry_for(device, radios, rotators)
         except ConfigError as err:
-            raise ConfigError(f"devices[{index}].roles", err.message) from err
+            raise ConfigError.of(f"devices[{index}].roles", err.message) from err
         if device.driver not in registry:
             kind = "rotator" if registry is rotators else "radio"
-            raise ConfigError(
+            raise ConfigError.of(
                 f"devices[{index}].driver",
                 f"unknown {kind} driver {device.driver!r} for device {device.name!r}; "
                 f"known: {sorted(registry)}",

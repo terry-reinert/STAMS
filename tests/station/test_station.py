@@ -7,7 +7,6 @@ import pytest
 
 from stams.catalog.models import Satellite
 from stams.config import (
-    ConfigError,
     DeviceConfig,
     Location,
     PttPolicy,
@@ -21,6 +20,7 @@ from stams.drivers.radio import Mode, Role, Vfo
 from stams.drivers.rotator import AzEl
 from stams.drivers.sim_radio import SimRadio
 from stams.drivers.sim_rotator import SimRotator
+from stams.errors import ConfigError
 from stams.station.station import PttForbidden, Station
 from tests.station.test_roles import make_transponder
 
@@ -180,7 +180,7 @@ async def test_station_selection_applies_satellite_overrides():
         config=SatelliteConfig(norad_id=1, device_overrides={Role.ROTATOR: "g5500"}),
     )
     selection = station.selection_for(satellite, make_transponder())
-    assert selection.reasons["g5500"] == "operator override"
+    assert [r.text for r in selection.reasons if r.device == "g5500"] == ["operator override"]
     await station.stop()
 
 

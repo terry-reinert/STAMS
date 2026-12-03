@@ -34,7 +34,18 @@ Changes to `[[sources]]` and `[server]` are saved but take effect only after a
 restart. Every other setting takes effect immediately.
 
 Every table rejects keys it does not define, so a misspelled setting is an error
-rather than being ignored. The error names the offending setting by its dotted path.
+rather than being ignored. The error names the offending setting by its path: names joined with `.` and list
+positions in brackets, such as `devices[0].driver` or `roles.preference.uplink[1]`.
+
+Every HTTP 422 answer carries the same body, a list with one entry per refused field:
+
+```json
+{"detail": [{"field": "location.latitude", "message": "Input should be less than or equal to 90"}]}
+```
+
+A problem with the request itself is prefixed with where it was found, such as
+`body.hz` or `path.name`. Loading a settings file reports every invalid setting, not
+only the first.
 
 ## Top-level settings
 

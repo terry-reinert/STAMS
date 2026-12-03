@@ -7,7 +7,8 @@ from fastapi import APIRouter, Body, HTTPException, Query
 
 from stams.api.deps import ServiceDep
 from stams.api.schemas import SatelliteOut, error_responses
-from stams.config import ConfigError, SatelliteConfig
+from stams.config import SatelliteConfig
+from stams.errors import ConfigError
 from stams.predict.passes import Pass
 from stams.service import Service, deep_merge
 
@@ -49,7 +50,7 @@ async def patch_satellite(
     The configuration is created when the satellite has none. ``norad_id`` cannot change.
     """
     if patch.get("norad_id", norad_id) != norad_id:
-        raise ConfigError("norad_id", f"cannot change norad_id of satellite {norad_id}")
+        raise ConfigError.of("norad_id", f"cannot change norad_id of satellite {norad_id}")
     configs = [c.model_dump(mode="json") for c in service.settings.satellites]
     current = next((c for c in configs if c["norad_id"] == norad_id), None)
     if current is None:

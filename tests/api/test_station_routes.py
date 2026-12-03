@@ -31,8 +31,9 @@ async def test_post_device_adds_and_persists(api: httpx.AsyncClient, service: Se
 async def test_post_device_with_unknown_driver_422_names_field(api: httpx.AsyncClient) -> None:
     response = await api.post("/devices", json={"name": "x", "driver": "nope"})
     assert response.status_code == 422
-    assert "driver" in response.json()["detail"]["field"]
-    assert "nope" in response.json()["detail"]["message"]
+    [error] = response.json()["detail"]
+    assert error["field"] == "devices[2].driver"
+    assert "nope" in error["message"]
 
 
 async def test_post_device_with_existing_name_is_409(api: httpx.AsyncClient) -> None:
@@ -72,7 +73,7 @@ async def test_delete_device_still_in_preference_is_422(
     await api.put("/roles", json={"preference": {"rotator": ["rot"]}})
     response = await api.delete("/devices/rot")
     assert response.status_code == 422
-    assert response.json()["detail"]["field"] == "roles.preference.rotator[0]"
+    assert response.json()["detail"][0]["field"] == "roles.preference.rotator[0]"
     assert [d.name for d in service.settings.devices] == ["radio", "rot"]
 
 
@@ -82,7 +83,7 @@ async def test_override_naming_unknown_device_is_422_and_selection_still_works(
     satellites = [{"norad_id": 25544, "device_overrides": {"downlink": "gone"}}]
     response = await api.patch("/settings", json={"satellites": satellites})
     assert response.status_code == 422
-    assert response.json()["detail"]["field"] == "satellites[0].device_overrides.downlink"
+    assert response.json()["detail"][0]["field"] == "satellites[0].device_overrides.downlink"
     assert (await api.get("/roles/selection/25544")).status_code == 200
 
 
@@ -125,7 +126,9 @@ async def test_rotor_park_frequency_and_mode_reach_the_drivers(
 async def test_rotor_target_outside_limits_is_422(api: httpx.AsyncClient, service: Service) -> None:
     response = await api.post("/devices/rot/rotor", json={"azimuth_deg": 9999, "elevation_deg": 10})
     assert response.status_code == 422
-    assert "azimuth 9999.0 is outside" in response.json()["detail"]
+    [error] = response.json()["detail"]
+    assert error["field"] == "body.azimuth_deg"
+    assert "azimuth 9999.0 is outside" in error["message"]
     assert service.station.supervisor("rot").health.state is DeviceState.CONNECTED
 
 
@@ -155,8 +158,10 @@ async def test_rotor_position_errors(api: httpx.AsyncClient, service: Service) -
 async def test_manual_control_on_wrong_device_kind_is_422(api: httpx.AsyncClient) -> None:
     rotor = await api.post("/devices/radio/rotor", json={"azimuth_deg": 1, "elevation_deg": 1})
     assert rotor.status_code == 422
+    assert rotor.json()["detail"][0]["field"] == "path.name"
     freq = await api.post("/devices/rot/frequency", json={"vfo": "main", "hz": 1})
     assert freq.status_code == 422
+    assert freq.json()["detail"][0]["field"] == "path.name"
 
 
 async def test_out_of_coverage_tuning_is_422_and_device_stays_connected(
@@ -164,7 +169,9 @@ async def test_out_of_coverage_tuning_is_422_and_device_stays_connected(
 ) -> None:
     response = await api.post("/devices/radio/frequency", json={"vfo": "main", "hz": 10})
     assert response.status_code == 422
-    assert "outside coverage" in response.json()["detail"]
+    [error] = response.json()["detail"]
+    assert error["field"] == "body.hz"
+    assert "outside coverage" in error["message"]
     assert service.station.supervisor("radio").health.state is DeviceState.CONNECTED
 
 
@@ -182,7 +189,9 @@ async def test_unsupported_command_is_422_and_device_stays_connected(service: Se
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post("/probe/subtone")
     assert response.status_code == 422
-    assert response.json() == {"detail": "radio: subtone not supported"}
+    assert response.json() == {
+        "detail": [{"field": "body", "message": "radio: subtone not supported"}]
+    }
     assert service.station.supervisor("radio").health.state is DeviceState.CONNECTED
 
 
@@ -251,3 +260,30 @@ async def test_selection_without_transponder_409(api: httpx.AsyncClient) -> None
 async def test_bad_bodies_are_validation_errors(api: httpx.AsyncClient, path: str) -> None:
     response = await api.post(path, json={"unexpected": 1})
     assert response.status_code == 422
+
+
+async def test_bad_hz_in_body_is_a_field_list_with_body_prefix(api: httpx.AsyncClient) -> None:
+    response = await api.post("/devices/radio/frequency", json={"vfo": "main", "hz": "fast"})
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert error["field"] == "body.hz"
+    assert set(error) == {"field", "message"}
+
+
+async def test_patch_device_with_bad_settings_names_the_device_position(
+    api: httpx.AsyncClient,
+) -> None:
+    response = await api.patch("/devices/rot", json={"settings": {"slew_deg_s": "fast"}})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["field"].startswith("devices[1].settings.")
+
+
+async def test_selection_reasons_are_a_list_of_device_or_role_reasons(
+    api: httpx.AsyncClient,
+) -> None:
+    response = await api.get("/roles/selection/25544")
+    assert response.status_code == 200
+    reasons = response.json()["reasons"]
+    assert isinstance(reasons, list)
+    assert all(set(r) == {"device", "role", "text"} for r in reasons)
+    assert all((r["device"] is None) != (r["role"] is None) for r in reasons)

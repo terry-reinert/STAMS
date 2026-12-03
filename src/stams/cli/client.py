@@ -30,6 +30,10 @@ class ApiError(Exception):
         self.detail = detail
 
 
+def _is_field_error(item: object) -> bool:
+    return isinstance(item, dict) and {"field", "message"} <= item.keys()
+
+
 def _describe(response: httpx.Response) -> str:
     try:
         detail = response.json()["detail"]
@@ -37,13 +41,10 @@ def _describe(response: httpx.Response) -> str:
         return response.text.strip() or response.reason_phrase
     if isinstance(detail, str):
         return detail
-    if isinstance(detail, dict) and {"field", "message"} <= detail.keys():
-        return f"{detail['field']}: {detail['message']}"
-    if isinstance(detail, list) and all(isinstance(i, dict) and "msg" in i for i in detail):
-        return "\n".join(
-            ".".join(str(part) for part in item.get("loc", [])) + f": {item['msg']}"
-            for item in detail
-        )
+    if isinstance(detail, list) and all(
+        isinstance(i, dict) and {"field", "message"} <= i.keys() for i in detail
+    ):
+        return "\n".join(f"{item['field']}: {item['message']}" for item in detail)
     return json.dumps(detail)
 
 

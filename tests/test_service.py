@@ -11,7 +11,8 @@ import pytest
 
 from stams import __version__
 from stams.catalog.omm import parse_omm_csv
-from stams.config import ConfigError, PttPolicy, default_settings, load_settings
+from stams.config import PttPolicy, default_settings, load_settings
+from stams.errors import ConfigError
 from stams.service import Service
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES

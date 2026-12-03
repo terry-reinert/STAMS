@@ -19,7 +19,6 @@ from stams.catalog.models import SourceStatus
 from stams.catalog.store import CatalogStore
 from stams.config import (
     DEFAULT_SOURCES,
-    ConfigError,
     Settings,
     SourceConfig,
     default_settings,
@@ -28,6 +27,7 @@ from stams.config import (
 )
 from stams.db import open_db
 from stams.drivers.health import DeviceHealth
+from stams.errors import ConfigError
 from stams.predict.observer import Observer
 from stams.predict.passes import Pass, find_passes
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
@@ -73,10 +73,7 @@ def validate_source_settings(index: int, model: type[BaseModel], raw: dict[str, 
     try:
         return model.model_validate(raw)
     except ValidationError as err:
-        first = err.errors()[0]
-        where = ".".join(str(part) for part in first["loc"])
-        field = f"sources[{index}].settings" + (f".{where}" if where else "")
-        raise ConfigError(field, first["msg"]) from err
+        raise ConfigError.from_validation(err, prefix=f"sources[{index}].settings") from err
 
 
 def _resolve_source(index: int, name: str) -> type:
@@ -87,9 +84,9 @@ def _resolve_source(index: int, name: str) -> type:
         try:
             return get_plugin(group, name)
         except PluginNotFound as err:
-            raise ConfigError(f"sources[{index}].name", str(err.args[0])) from err
+            raise ConfigError.of(f"sources[{index}].name", str(err.args[0])) from err
     known = sorted({*plugin_names(ELEMENT_SOURCES), *plugin_names(TRANSPONDER_SOURCES)})
-    raise ConfigError(f"sources[{index}].name", f"unknown source {name!r}; known: {known}")
+    raise ConfigError.of(f"sources[{index}].name", f"unknown source {name!r}; known: {known}")
 
 
 def build_sources(
@@ -360,9 +357,7 @@ class Service:
         try:
             new = Settings.model_validate(merged)
         except ValidationError as err:
-            first = err.errors()[0]
-            field = ".".join(str(part) for part in first["loc"])
-            raise ConfigError(field, first["msg"]) from err
+            raise ConfigError.from_validation(err) from err
         Station(lambda: new, load_plugins(RADIOS), load_plugins(ROTATORS))
         return new
 

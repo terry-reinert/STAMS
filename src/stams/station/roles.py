@@ -1,6 +1,6 @@
 """Band-aware choice of which device performs each role for a transponder."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from stams.catalog.models import Transponder
 from stams.drivers.radio import FrequencyRange, Role
@@ -22,6 +22,25 @@ class DeviceSummary(BaseModel):
     full_duplex: bool
 
 
+class Reason(BaseModel):
+    """One line explaining a choice.
+
+    Exactly one of ``device`` and ``role`` is set: a reason about a device names it, and a
+    reason about a role nobody was chosen for names the role.
+
+    Attributes:
+        device: Configured device name the reason is about.
+        role: Role left unfilled that the reason is about.
+        text: The explanation.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    device: str | None = None
+    role: Role | None = None
+    text: str
+
+
 class Selection(BaseModel):
     """Devices chosen for one transponder.
 
@@ -30,19 +49,42 @@ class Selection(BaseModel):
         downlink_primary: Device acting as the operator's receive dial, if any.
         downlink_followers: Other receivers that also cover the downlink.
         rotator: Device that moves the antenna, if any.
-        reasons: One-line explanation per device name, or per role name when
-            no device was chosen for that role.
+        reasons: One explanation per device that took part, then one per role left
+            unfilled.
     """
 
     uplink: str | None
     downlink_primary: str | None
     downlink_followers: list[str]
     rotator: str | None
-    reasons: dict[str, str]
+    reasons: list[Reason]
 
 
-def _note(reasons: dict[str, str], key: str, text: str) -> None:
-    reasons[key] = f"{reasons[key]}; {text}" if key in reasons else text
+class _Reasons:
+    """Collects explanations while a selection is made."""
+
+    def __init__(self) -> None:
+        self._devices: dict[str, str] = {}
+        self._roles: dict[Role, str] = {}
+
+    def note(self, device: str, text: str) -> None:
+        """Add ``text`` to what is already said about ``device``."""
+        known = self._devices.get(device)
+        self._devices[device] = f"{known}; {text}" if known else text
+
+    def replace(self, device: str, text: str) -> None:
+        """Say ``text`` about ``device``, discarding earlier notes."""
+        self._devices[device] = text
+
+    def unfilled(self, role: Role, text: str) -> None:
+        """Explain why no device was chosen for ``role``."""
+        self._roles[role] = text
+
+    def to_list(self) -> list[Reason]:
+        """Return device reasons followed by role reasons."""
+        return [Reason(device=d, text=t) for d, t in self._devices.items()] + [
+            Reason(role=r, text=t) for r, t in self._roles.items()
+        ]
 
 
 def _mhz(hz: int) -> str:
@@ -57,7 +99,7 @@ def _candidates(
     devices: list[DeviceSummary],
     preference: dict[Role, list[str]],
     role: Role,
-    reasons: dict[str, str],
+    reasons: _Reasons,
 ) -> list[DeviceSummary]:
     by_name = {d.name: d for d in devices}
     preferred: list[DeviceSummary] = []
@@ -68,7 +110,7 @@ def _candidates(
         if role in device.roles:
             preferred.append(device)
         else:
-            _note(reasons, name, f"named in {role.value} preference but does not hold role")
+            reasons.note(name, f"named in {role.value} preference but does not hold role")
     others = [d for d in devices if role in d.roles and d not in preferred]
     return preferred + others
 
@@ -91,38 +133,36 @@ def _select_uplink(
     candidates: list[DeviceSummary],
     hz: int | None,
     override: str | None,
-    reasons: dict[str, str],
+    reasons: _Reasons,
 ) -> str | None:
     if hz is None:
-        reasons["uplink"] = "transponder has no uplink"
+        reasons.unfilled(Role.UPLINK, "transponder has no uplink")
         return None
     if override is not None:
-        _note(reasons, override, "operator override")
+        reasons.note(override, "operator override")
         return override
     for device in candidates:
         if _covers(device, Role.UPLINK, hz):
-            _note(reasons, device.name, f"first device covering {_mhz(hz)} for uplink")
+            reasons.note(device.name, f"first device covering {_mhz(hz)} for uplink")
             return device.name
-    reasons["uplink"] = f"no device covers {_mhz(hz)} for uplink"
+    reasons.unfilled(Role.UPLINK, f"no device covers {_mhz(hz)} for uplink")
     return None
 
 
-def _explain_primary(
-    primary: str | None, override: str | None, hz: int, reasons: dict[str, str]
-) -> None:
+def _explain_primary(primary: str | None, override: str | None, hz: int, reasons: _Reasons) -> None:
     if override is not None:
-        reasons[override] = "operator override"
+        reasons.replace(override, "operator override")
     elif primary is None:
-        reasons["downlink"] = f"no available device covers {_mhz(hz)} for downlink"
+        reasons.unfilled(Role.DOWNLINK, f"no available device covers {_mhz(hz)} for downlink")
 
 
 def _refuse_override(
-    override: str | None, blocked: DeviceSummary | None, reasons: dict[str, str]
+    override: str | None, blocked: DeviceSummary | None, reasons: _Reasons
 ) -> bool:
     """Record and report whether a downlink override names the half-duplex uplink holder."""
     if override is None or blocked is None or override != blocked.name:
         return False
-    _note(reasons, override, "half duplex; holds uplink; override refused")
+    reasons.note(override, "half duplex; holds uplink; override refused")
     return True
 
 
@@ -131,10 +171,10 @@ def _select_downlink(
     hz: int | None,
     override: str | None,
     uplink: DeviceSummary | None,
-    reasons: dict[str, str],
+    reasons: _Reasons,
 ) -> tuple[str | None, list[str]]:
     if hz is None:
-        reasons["downlink"] = "transponder has no downlink"
+        reasons.unfilled(Role.DOWNLINK, "transponder has no downlink")
         return None, []
     blocked = uplink if uplink is not None and not uplink.full_duplex else None
     refused = _refuse_override(override, blocked, reasons)
@@ -142,7 +182,7 @@ def _select_downlink(
         override = None
     covering = [d for d in candidates if _covers(d, Role.DOWNLINK, hz)]
     if blocked is not None and not refused and any(d is blocked for d in covering):
-        _note(reasons, blocked.name, "half duplex; holds uplink")
+        reasons.note(blocked.name, "half duplex; holds uplink")
     primary = override
     followers: list[str] = []
     for device in covering:
@@ -150,24 +190,24 @@ def _select_downlink(
             continue
         if primary is None:
             primary = device.name
-            _note(reasons, device.name, f"first device covering {_mhz(hz)} for downlink")
+            reasons.note(device.name, f"first device covering {_mhz(hz)} for downlink")
         else:
             followers.append(device.name)
-            _note(reasons, device.name, f"also covers {_mhz(hz)}; follows primary")
+            reasons.note(device.name, f"also covers {_mhz(hz)}; follows primary")
     _explain_primary(primary, override, hz, reasons)
     return primary, followers
 
 
 def _select_rotator(
-    candidates: list[DeviceSummary], override: str | None, reasons: dict[str, str]
+    candidates: list[DeviceSummary], override: str | None, reasons: _Reasons
 ) -> str | None:
     if override is not None:
-        _note(reasons, override, "operator override")
+        reasons.note(override, "operator override")
         return override
     if not candidates:
-        reasons["rotator"] = "no rotator configured"
+        reasons.unfilled(Role.ROTATOR, "no rotator configured")
         return None
-    _note(reasons, candidates[0].name, "first rotator in preference order")
+    reasons.note(candidates[0].name, "first rotator in preference order")
     return candidates[0].name
 
 
@@ -200,7 +240,8 @@ def select_devices(
         ValueError: If an override names a device that is not configured.
     """
     _check_overrides(devices, overrides)
-    reasons: dict[str, str] = {}
+
+    reasons = _Reasons()
     by_name = {d.name: d for d in devices}
     pools = {role: _candidates(devices, preference, role, reasons) for role in Role}
 
@@ -220,5 +261,5 @@ def select_devices(
         downlink_primary=primary,
         downlink_followers=followers,
         rotator=rotator,
-        reasons=reasons,
+        reasons=reasons.to_list(),
     )

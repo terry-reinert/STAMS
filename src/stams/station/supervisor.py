@@ -7,11 +7,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from stams.config import ConfigError, DeviceConfig
+from stams.config import DeviceConfig
 from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.radio import Radio
 from stams.drivers.rotator import Rotator
+from stams.errors import ConfigError
 
 _log = logging.getLogger("stams.station")
 
@@ -30,6 +31,7 @@ class DeviceSupervisor:
         config: DeviceConfig,
         driver_cls: Any,
         *,
+        index: int,
         backoff_s: Sequence[float] = (1, 2, 5, 10, 30),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -38,6 +40,8 @@ class DeviceSupervisor:
         Args:
             config: The configured device.
             driver_cls: Driver class; its ``settings_model`` validates ``config.settings``.
+            index: Position of the device in the settings ``devices`` list, used to name
+                the field in a validation error.
             backoff_s: Delays between reconnect attempts; the last value repeats.
             sleep: Awaitable sleep, injectable for tests.
 
@@ -47,7 +51,7 @@ class DeviceSupervisor:
         try:
             settings = driver_cls.settings_model.model_validate(config.settings)
         except ValidationError as err:
-            raise ConfigError(f"devices[{config.name}].settings", str(err)) from err
+            raise ConfigError.from_validation(err, prefix=f"devices[{index}].settings") from err
         self.config = config
         self.device: Radio | Rotator = driver_cls(config.name, settings)
         self._backoff_s = tuple(backoff_s)

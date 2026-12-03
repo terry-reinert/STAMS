@@ -6,7 +6,6 @@ import pytest
 from pydantic import ValidationError
 
 from stams.config import (
-    ConfigError,
     PttPolicy,
     Settings,
     default_data_dir,
@@ -15,6 +14,7 @@ from stams.config import (
     save_settings,
 )
 from stams.drivers.radio import FrequencyRange
+from stams.errors import ConfigError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "stams.toml"
 
@@ -127,3 +127,13 @@ def test_tick_rate_must_be_positive(rate: float) -> None:
     data["tick_rate_hz"] = rate
     with pytest.raises(ValidationError):
         Settings.model_validate(data)
+
+
+def test_load_settings_reports_every_invalid_field(tmp_path: Path) -> None:
+    path = tmp_path / "stams.toml"
+    text = FIXTURE.read_text().replace("latitude = 35.2271", "latitude = 95")
+    path.write_text(text.replace("longitude = ", "longitude = 999 #", 1), encoding="utf-8")
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(path)
+    assert [e.field for e in excinfo.value.errors] == ["location.latitude", "location.longitude"]
+    assert excinfo.value.field == "location.latitude"
