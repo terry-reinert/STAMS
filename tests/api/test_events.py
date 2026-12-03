@@ -1,11 +1,13 @@
 """Tests for the event hub."""
 
 import logging
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from stams.api.app import create_app
 from stams.api.events import QUEUE_SIZE, EventHub
@@ -119,3 +121,47 @@ def test_websocket_disconnect_unsubscribes(tmp_path: Path) -> None:
             assert len(service.events._queues) == 1
         client.get("/")
         assert len(service.events._queues) == 0
+
+
+def test_ws_binary_frame_is_ignored(tmp_path: Path) -> None:
+    (tmp_path / "stams.toml").write_text(SIM_DEVICE)
+    service = Service(tmp_path)
+    with (
+        TestClient(create_app(service)) as client,
+        client.websocket_connect("/api/v1/events") as ws,
+    ):
+        ws.send_bytes(b"\x00")
+        ws.send_json({"type": "ping"})
+        assert ws.receive_json()["type"] == "pong"
+
+
+def test_ws_send_failure_ends_stream_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "stams.toml").write_text(SIM_DEVICE)
+    service = Service(tmp_path)
+
+    async def failing_send_json(self: WebSocket, data: object, mode: str = "text") -> None:
+        raise WebSocketDisconnect(1006)
+
+    monkeypatch.setattr(WebSocket, "send_json", failing_send_json)
+    with (
+        caplog.at_level(logging.DEBUG, logger="stams"),
+        TestClient(create_app(service)) as client,
+        client.websocket_connect("/api/v1/events"),
+    ):
+        for _ in range(50):
+            if service.events._queues:
+                break
+            time.sleep(0.02)
+        assert len(service.events._queues) == 1
+        assert client.patch("/api/v1/settings", json={"tick_rate_hz": 3}).status_code == 200
+        for _ in range(50):
+            if not service.events._queues:
+                break
+            time.sleep(0.02)
+        assert len(service.events._queues) == 0
+    noisy = [
+        r for r in caplog.records if r.name.startswith("stams") and r.levelno >= logging.WARNING
+    ]
+    assert noisy == []

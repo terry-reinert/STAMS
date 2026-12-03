@@ -14,13 +14,22 @@ _LOG = logging.getLogger("stams.api")
 router = APIRouter()
 
 
-async def _send_events(ws: WebSocket, queue: asyncio.Queue[dict[str, Any]]) -> None:
-    """Forward queued events to the client until it disconnects."""
+async def _send_events(
+    ws: WebSocket, queue: asyncio.Queue[dict[str, Any]], scope: anyio.CancelScope
+) -> None:
+    """Forward queued events to the client until a send fails.
+
+    Cancels ``scope`` on any send failure so the receive side ends too.
+    """
     try:
         while True:
             await ws.send_json(await queue.get())
     except WebSocketDisconnect:
-        return
+        _LOG.debug("event client disconnected during send")
+        scope.cancel()
+    except Exception:
+        _LOG.debug("event send failed; closing stream", exc_info=True)
+        scope.cancel()
 
 
 async def _answer_pings(
@@ -28,15 +37,18 @@ async def _answer_pings(
 ) -> None:
     """Read client messages until disconnect, replying to pings through ``queue``.
 
-    Cancels ``scope`` when the receive side ends so the sender stops too.
+    Binary frames and malformed messages are ignored. Cancels ``scope`` when the
+    receive side ends so the sender stops too.
     """
     try:
         while True:
-            text = await ws.receive_text()
-            if _is_ping(text):
+            message = await ws.receive()
+            if message["type"] == "websocket.disconnect":
+                _LOG.debug("event client disconnected")
+                return
+            text = message.get("text")
+            if text is not None and _is_ping(text):
                 _queue_pong(queue)
-    except WebSocketDisconnect:
-        _LOG.debug("event client disconnected")
     finally:
         scope.cancel()
 
@@ -64,7 +76,7 @@ async def events(ws: WebSocket) -> None:
     queue = hub.subscribe()
     try:
         async with anyio.create_task_group() as tg:
-            tg.start_soon(_send_events, ws, queue)
+            tg.start_soon(_send_events, ws, queue, tg.cancel_scope)
             tg.start_soon(_answer_pings, ws, queue, tg.cancel_scope)
     finally:
         hub.unsubscribe(queue)
