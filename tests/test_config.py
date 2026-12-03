@@ -216,23 +216,28 @@ def _with_transponder(**override: int) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("link", ["uplink", "downlink"])
-@pytest.mark.parametrize("high", [145_000_000, 144_000_000])
-def test_transponder_override_rejects_low_not_below_high(link: str, high: int) -> None:
-    data = _with_transponder(**{f"{link}_low_hz": 145_000_000, f"{link}_high_hz": high})
+def test_transponder_override_rejects_inverted_edges_naming_the_high_edge(link: str) -> None:
+    data = _with_transponder(**{f"{link}_low_hz": 145_000_000, f"{link}_high_hz": 144_000_000})
     with pytest.raises(ValidationError) as excinfo:
         Settings.model_validate(data)
-    assert f"{link}_low_hz" in str(excinfo.value)
+    error = ConfigError.from_validation(excinfo.value)
+    assert error.field == f"satellites[0].transponders[0].{link}_high_hz"
+    assert "must not exceed" in error.message
 
 
 @pytest.mark.parametrize(
     "override",
     [
         {"uplink_low_hz": 145_000_000, "uplink_high_hz": 145_100_000},
+        {"uplink_low_hz": 145_000_000, "uplink_high_hz": 145_000_000},
+        {"downlink_low_hz": 145_800_000, "downlink_high_hz": 145_800_000},
         {"downlink_low_hz": 145_800_000},
         {"downlink_high_hz": 145_800_000},
     ],
 )
-def test_transponder_override_accepts_ordered_or_single_bounds(override: dict[str, int]) -> None:
+def test_transponder_override_accepts_ordered_or_equal_edges(
+    override: dict[str, int],
+) -> None:
     Settings.model_validate(_with_transponder(**override))
 
 

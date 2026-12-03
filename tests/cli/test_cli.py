@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import logging
 import tomllib
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from typer.testing import CliRunner
 from stams.catalog.models import ElementSet
 from stams.catalog.store import CatalogStore
 from stams.cli.main import app
+from stams.cli.server import configure_logging
 from stams.db import open_db
 from stams.service import Service
 
@@ -241,6 +244,54 @@ def fake_uvicorn(monkeypatch: pytest.MonkeyPatch) -> _FakeUvicorn:
     fake = _FakeUvicorn()
     monkeypatch.setattr(uvicorn, "run", fake)
     return fake
+
+
+@pytest.fixture(autouse=True)
+def stams_logger() -> Iterator[logging.Logger]:
+    logger = logging.getLogger("stams")
+    handlers, level = list(logger.handlers), logger.level
+    try:
+        yield logger
+    finally:
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
+
+
+class _LifespanUvicorn(_FakeUvicorn):
+    """Starts and stops the application as uvicorn would, without opening a socket."""
+
+    def __call__(self, application: Any, **kwargs: Any) -> None:
+        super().__call__(application, **kwargs)
+
+        async def cycle() -> None:
+            async with application.router.lifespan_context(application):
+                pass
+
+        asyncio.run(cycle())
+
+
+def test_serve_logs_unset_location_through_a_stams_handler(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    stams_logger: logging.Logger,
+) -> None:
+    monkeypatch.setattr(uvicorn, "run", _LifespanUvicorn())
+    (tmp_path / "stams.toml").write_text('[[sources]]\nname = "celestrak"\nenabled = false\n')
+    with caplog.at_level(logging.WARNING, logger="stams.service"):
+        result = runner.invoke(app, ["serve", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("location is not set" in m for m in warnings)
+    handlers = [h for h in stams_logger.handlers if h.name == "stams-cli"]
+    assert len(handlers) == 1
+    assert stams_logger.level == logging.INFO
+
+
+def test_configure_logging_installs_one_handler(stams_logger: logging.Logger) -> None:
+    configure_logging()
+    configure_logging()
+    assert [h.name for h in stams_logger.handlers].count("stams-cli") == 1
 
 
 def test_serve_warns_on_non_loopback_bind(tmp_path: Path, fake_uvicorn: _FakeUvicorn) -> None:

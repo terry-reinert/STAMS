@@ -172,8 +172,8 @@ A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
 `uplink_mode`, `downlink_mode`, `inverting`, `baud`, `subtone_hz`, `callsign`, and
 `status` (`"active"`, `"inactive"`, or `"invalid"`). Any value you set replaces what
 the sources report for that transponder. When both edges of a link are set, the low
-edge must be below the high edge; for a single frequency set only `downlink_low_hz`
-or only `uplink_low_hz`.
+edge must not exceed the high edge; a single frequency sets both edges to the same
+value.
 
 ## `[[sources]]`
 

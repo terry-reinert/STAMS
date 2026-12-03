@@ -557,18 +557,24 @@ async def test_touch_without_content_change_is_not_a_change(two_devices: Service
 async def test_watcher_task_polls_the_file_while_running(
     tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service_module, "SETTINGS_POLL_S", 0.01)
+    monkeypatch.setattr(service_module, "SETTINGS_POLL_S", 0)
     (tmp_path / "stams.toml").write_text(TWO_DEVICES)
     service = make_service(tmp_path, client)
     await service.start()
     try:
         queue = service.events.subscribe()
         service.settings_path.write_text("tick_rate_hz = 4.0\n" + TWO_DEVICES)
-        while (event := await asyncio.wait_for(queue.get(), timeout=5))["type"] != (
-            "settings.changed"
-        ):
-            pass
-        assert event["data"] == {"changed": ["tick_rate_hz"]}
+        changes: list[dict[str, Any]] = []
+        for _ in range(100):
+            await asyncio.sleep(0)
+            changes = [e["data"] for e in drain(queue) if e["type"] == "settings.changed"]
+            if changes:
+                break
+        assert changes == [{"changed": ["tick_rate_hz"]}]
     finally:
         await service.stop()
     assert service.settings.tick_rate_hz == 4.0
+
+
+def test_settings_poll_interval_is_two_seconds() -> None:
+    assert service_module.SETTINGS_POLL_S == 2.0

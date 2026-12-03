@@ -6,10 +6,10 @@ import tomllib
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 from stams.drivers.radio import FrequencyRange, Role
 from stams.errors import ConfigError
@@ -63,15 +63,15 @@ class TransponderOverride(_StrictModel):
     callsign: str | None = None
     status: Literal["active", "inactive", "invalid"] | None = None
 
-    @model_validator(mode="after")
-    def _check_ranges(self) -> Self:
-        for link in ("uplink", "downlink"):
-            low = getattr(self, f"{link}_low_hz")
-            high = getattr(self, f"{link}_high_hz")
-            if low is not None and high is not None and low >= high:
-                msg = f"{link}_low_hz ({low}) must be less than {link}_high_hz ({high})"
-                raise ValueError(msg)
-        return self
+    @field_validator("uplink_high_hz", "downlink_high_hz")
+    @classmethod
+    def _high_not_below_low(cls, high: int | None, info: ValidationInfo) -> int | None:
+        low_field = str(info.field_name).replace("_high_", "_low_")
+        low = info.data.get(low_field)
+        if high is not None and low is not None and low > high:
+            msg = f"{low_field} ({low}) must not exceed {info.field_name} ({high})"
+            raise ValueError(msg)
+        return high
 
 
 class SatelliteConfig(_StrictModel):

@@ -2,12 +2,14 @@
 
 import ipaddress
 import json
+import logging
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 
 import typer
 import uvicorn
+from uvicorn.logging import DefaultFormatter
 
 from stams.api.app import create_app
 from stams.catalog.models import Transponder
@@ -30,6 +32,7 @@ from stams.service import Service, prepare_settings
 
 DEFAULT_BIND = "127.0.0.1:8730"
 MAX_PORT = 65535
+LOG_HANDLER = "stams-cli"
 
 
 def fail(message: str) -> typer.Exit:
@@ -86,8 +89,24 @@ def check_settings(data_dir: Path) -> str:
     return settings.server.bind
 
 
+def configure_logging() -> None:
+    """Send ``stams`` log records at INFO and above to stderr, formatted like uvicorn's.
+
+    Calling it again adds no second handler.
+    """
+    logger = logging.getLogger("stams")
+    logger.setLevel(logging.INFO)
+    if any(h.name == LOG_HANDLER for h in logger.handlers):
+        return
+    handler = logging.StreamHandler()
+    handler.name = LOG_HANDLER
+    handler.setFormatter(DefaultFormatter("%(levelprefix)s %(message)s"))
+    logger.addHandler(handler)
+
+
 def run_server(service: Service, bind: str) -> None:
     """Serve ``service`` over HTTP, warning when the bind address is not loopback."""
+    configure_logging()
     host, port = split_bind(bind)
     if not is_loopback(host):
         typer.echo(
