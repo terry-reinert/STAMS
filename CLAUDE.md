@@ -69,6 +69,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `deploy/stams.service` systemd unit running `stams serve --data-dir /var/lib/stams` as the `stams` user
 - `docs/configuration.md` every `stams.toml` setting and its default
 - `docs/data-sources.md` source URLs, intervals, cache files, attribution, and halt handling
+- `docs/drivers.md` driver contract for plugin authors: entry points, timeouts, error classes, testing
 
 ## Plugins
 

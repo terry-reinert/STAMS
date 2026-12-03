@@ -67,6 +67,7 @@ STAMS has no authentication, so it listens on `127.0.0.1` unless you pass `--bin
 
 - [docs/configuration.md](docs/configuration.md): every `stams.toml` setting and its default
 - [docs/data-sources.md](docs/data-sources.md): where element and transponder data comes from, how often, and what a halted source means
+- [docs/drivers.md](docs/drivers.md): the contract for radio and rotator drivers, and how to register one as a plugin
 - [deploy/stams.service](deploy/stams.service): systemd unit for an always-on station
 
 ## Development

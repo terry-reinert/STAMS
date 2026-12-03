@@ -1,0 +1,34 @@
+"""Guards for the driver contract that plugin authors rely on."""
+
+import builtins
+import socket
+
+import pytest
+
+from stams.drivers.radio import Radio
+from stams.drivers.rotator import Rotator
+from stams.drivers.sim_radio import SimRadio, SimRadioSettings
+from stams.drivers.sim_rotator import SimRotator, SimRotatorSettings
+
+
+@pytest.fixture
+def forbid_io(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("I/O attempted during construction")
+
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(builtins, "open", refuse)
+
+
+def test_sim_radio_constructor_does_no_io(forbid_io):
+    SimRadio("radio", SimRadioSettings())
+
+
+def test_sim_rotator_constructor_does_no_io(forbid_io):
+    SimRotator("rotator", SimRotatorSettings())
+
+
+@pytest.mark.parametrize("protocol", [Radio, Rotator])
+@pytest.mark.parametrize("phrase", ["no I/O in __init__", "timeout", "CommandRejected", "health()"])
+def test_protocol_docstrings_state_contract(protocol, phrase):
+    assert phrase in (protocol.__doc__ or "")
