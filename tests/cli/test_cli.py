@@ -267,6 +267,35 @@ def test_serve_loopback_has_no_warning_and_uses_saved_bind(
     assert fake_uvicorn.calls[0]["port"] == 9999
 
 
+LOCATION_TOML = '[location]\nname = "x"\nlatitude = 1\nlongitude = 2\nelevation_m = 3\n'
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        (
+            '[[devices]]\nname = "r"\ndriver = "nope"\n',
+            "error: devices[0].driver: unknown radio driver 'nope'",
+        ),
+        (
+            '[roles.preference]\nuplink = ["gone"]\n',
+            "error: roles.preference.uplink[0]: unknown device 'gone'",
+        ),
+        ('[[sources]]\nname = "nope"\n', "error: sources[0].name: unknown source 'nope'"),
+    ],
+    ids=["driver", "reference", "source"],
+)
+def test_serve_reports_config_errors_without_traceback(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn, extra: str, expected: str
+) -> None:
+    (tmp_path / "stams.toml").write_text(LOCATION_TOML + extra)
+    result = runner.invoke(app, ["serve", "--bind", "127.0.0.1:8730", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 1
+    assert result.stderr.startswith(expected)
+    assert "Traceback" not in result.output
+    assert not fake_uvicorn.calls
+
+
 def test_serve_rejects_malformed_bind(tmp_path: Path, fake_uvicorn: _FakeUvicorn) -> None:
     result = runner.invoke(app, ["serve", "--bind", "nonsense", "--data-dir", str(tmp_path)])
     assert result.exit_code != 0

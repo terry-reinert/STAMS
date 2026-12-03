@@ -23,7 +23,9 @@ from stams.config import (
 )
 from stams.db import open_db
 from stams.drivers.radio import Role
-from stams.service import Service
+from stams.service import Service, build_sources
+from stams.sources.registry import RADIOS, ROTATORS, load_plugins
+from stams.station.station import Station
 
 DEFAULT_BIND = "127.0.0.1:8730"
 MAX_PORT = 65535
@@ -59,15 +61,29 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def saved_bind(data_dir: Path) -> str:
-    """Return the bind address saved in ``stams.toml``, or the default when there is none."""
+def check_settings(data_dir: Path) -> str:
+    """Validate ``stams.toml`` as the server will at start and return its bind address.
+
+    Builds the station and the sources without connecting or fetching anything, so an
+    unknown driver or source, invalid device settings, or a dangling device reference
+    is reported before the server starts.
+
+    Returns:
+        The saved bind address, or the default when there is no settings file.
+
+    Raises:
+        typer.Exit: The settings are invalid; ``error: <field>: <message>`` was printed.
+    """
     path = data_dir / "stams.toml"
     if not path.exists():
         return DEFAULT_BIND
     try:
-        return load_settings(path).server.bind
+        settings = load_settings(path)
+        Station(lambda: settings, load_plugins(RADIOS), load_plugins(ROTATORS))
+        build_sources(settings, lambda: datetime.now(UTC))
     except ConfigError as err:
         raise fail(str(err)) from err
+    return settings.server.bind
 
 
 def run_server(service: Service, bind: str) -> None:

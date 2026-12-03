@@ -18,10 +18,10 @@ from rich.table import Table
 from stams.cli.client import ApiClient, ApiError
 from stams.cli.server import (
     DEFAULT_BIND,
+    check_settings,
     demo_settings,
     fail,
     run_server,
-    saved_bind,
     seed_elements,
 )
 from stams.config import default_data_dir, save_settings
@@ -344,7 +344,8 @@ def serve(
 ) -> None:
     """Run the STAMS server."""
     directory = data_dir or default_data_dir()
-    run_server(Service(directory), bind or saved_bind(directory))
+    saved = check_settings(directory)
+    run_server(Service(directory), bind or saved)
 
 
 @app.command()
@@ -362,4 +363,5 @@ def demo(
     norad_ids = asyncio.run(seed_elements(directory / "stams.db", csv_text))
     save_settings(demo_settings(norad_ids), config_path)
     typer.echo(f"Demo data directory: {directory}", err=True)
+    check_settings(directory)
     run_server(Service(directory), bind)
