@@ -36,11 +36,18 @@ def get_plugin(group: str, name: str) -> type:
         The loaded plugin class.
 
     Raises:
-        PluginNotFound: If the group has no plugin with that name.
+        PluginNotFound: If the group has no plugin with that name, or that plugin
+            fails to load. Other plugins in the group are never loaded.
     """
-    plugins = load_plugins(group)
-    if name not in plugins:
-        raise PluginNotFound(
-            f"no plugin named {name!r} in group {group!r}; available: {sorted(plugins)}"
-        )
-    return plugins[name]
+    entries = list(entry_points(group=group))
+    for entry in entries:
+        if entry.name != name:
+            continue
+        try:
+            return entry.load()
+        except Exception as exc:
+            raise PluginNotFound(
+                f"plugin {name!r} in group {group!r} failed to load: {exc}"
+            ) from exc
+    available = sorted(entry.name for entry in entries)
+    raise PluginNotFound(f"no plugin named {name!r} in group {group!r}; available: {available}")

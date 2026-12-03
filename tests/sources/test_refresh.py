@@ -250,7 +250,7 @@ async def test_empty_element_fetch_keeps_stored_rows(
     await loop.run_once(T0 + timedelta(hours=2))
     assert await store.latest_elements(25544) == stored
     status = await status_of(store, "el")
-    assert (status.halted, status.last_error) == (False, "fetch returned no records")
+    assert (status.halted, status.last_error) == (False, "fetch returned no records; 1 skipped")
     source.records = [make_elements(source="el")]
     await loop.run_once(T0 + timedelta(hours=4))
     assert (await status_of(store, "el")).last_error is None
@@ -393,3 +393,49 @@ async def test_clear_halt_unknown_source_raises(
     with pytest.raises(KeyError):
         await make_loop([], store, fetcher).clear_halt("nope")
     assert await store.source_statuses() == []
+
+
+async def test_concurrent_first_refreshes_share_one_status_cache(
+    store: CatalogStore, fetcher: PoliteFetcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads = 0
+    original = store.source_statuses
+
+    async def slow_statuses() -> list[SourceStatus]:
+        nonlocal reads
+        reads += 1
+        await asyncio.sleep(0.01)
+        return await original()
+
+    monkeypatch.setattr(store, "source_statuses", slow_statuses)
+    loop = make_loop([FakeElementSource("a"), FakeElementSource("b")], store, fetcher)
+    await asyncio.gather(loop.refresh_now("a"), loop.refresh_now("b"))
+    assert reads == 1
+    assert (await status_of(store, "a")).last_ok is not None
+    assert (await status_of(store, "b")).last_ok is not None
+
+
+async def test_failed_status_write_leaves_cache_unchanged(
+    store: CatalogStore, fetcher: PoliteFetcher, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop = make_loop([FakeElementSource("a")], store, fetcher)
+    await loop.refresh_now("a")
+    before = await loop._status("a")
+
+    async def failing(status: SourceStatus) -> None:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(store, "set_source_status", failing)
+    with pytest.raises(RuntimeError, match="disk full"):
+        await loop._save(before.model_copy(update={"message": "changed"}))
+    assert (await loop._status("a")).message == before.message
+
+
+async def test_empty_fetch_message_includes_skipped_count(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    source = FakeElementSource("a")
+    source.records = []
+    loop = make_loop([source], store, fetcher)
+    await loop.refresh_now("a")
+    assert (await status_of(store, "a")).message == "empty: fetch returned no records; 1 skipped"

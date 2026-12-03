@@ -149,7 +149,7 @@ One table per element or transponder source. A fresh install lists all five.
 
 | Source | Settings and defaults |
 | --- | --- |
-| `celestrak` | `groups = ["amateur", "cubesat", "satnogs", "stations"]`, `base_url = "https://celestrak.org/NORAD/elements/gp.php"` |
+| `celestrak` | `groups = ["amateur", "cubesat", "satnogs", "stations"]` (each name may contain only letters, digits, `-` and `_`; anything else is rejected when settings load), `base_url = "https://celestrak.org/NORAD/elements/gp.php"` |
 | `satnogs_tle` | `base_url = "https://db.satnogs.org/api"`, `service = "Amateur"` |
 | `satnogs_transmitters` | `base_url = "https://db.satnogs.org/api"`, `service = "Amateur"` |
 | `amsat` | `tle_url = "https://www.amsat.org/tle/current/nasabare.txt"`, `omm_url` unset |

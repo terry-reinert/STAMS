@@ -228,3 +228,44 @@ def test_element_entry_point_registered() -> None:
 
 def test_transponder_entry_point_registered() -> None:
     assert load_plugins(TRANSPONDER_SOURCES)["satnogs_transmitters"] is SatnogsTransmitterSource
+
+
+async def test_non_list_body_raises_and_is_not_cached(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(f"{BASE}/tle/").respond(200, json={"detail": "oops"})
+        fetcher = make_fetcher(tmp_path, client)
+        with pytest.raises(ValueError, match="expected a JSON list"):
+            await SatnogsTleSource(SatnogsSettings(), now=lambda: NOW).fetch(fetcher)
+        assert fetcher.cache_age("satnogs-tle") is None
+
+
+async def test_non_list_transmitter_body_is_not_cached(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(f"{BASE}/transmitters/").respond(200, text="not json")
+        fetcher = make_fetcher(tmp_path, client)
+        with pytest.raises(ValueError, match="Expecting value"):
+            await SatnogsTransmitterSource(SatnogsSettings(), now=lambda: NOW).fetch(fetcher)
+        assert fetcher.cache_age("satnogs-transmitters") is None
+
+
+async def test_tle_name_with_newline_skips_only_that_record(tmp_path: Path) -> None:
+    tainted = {**TLES[0], "tle0": f"{TLES[0]['tle0']}\n{TLES[1]['tle1']}\n{TLES[1]['tle2']}"}
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(f"{BASE}/tle/").respond(200, json=[tainted, TLES[1]])
+        records, report = await SatnogsTleSource(SatnogsSettings(), now=lambda: NOW).fetch(
+            make_fetcher(tmp_path, client)
+        )
+    assert len(records) == 1
+    assert records[0].norad_id == TLES[1]["norad_cat_id"]
+    assert len(report.skipped) == 1
+
+
+async def test_tle_name_with_line_prefix_skips_only_that_record(tmp_path: Path) -> None:
+    tainted = {**TLES[0], "tle0": "1 NOT A NAME"}
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(f"{BASE}/tle/").respond(200, json=[tainted, TLES[1]])
+        records, report = await SatnogsTleSource(SatnogsSettings(), now=lambda: NOW).fetch(
+            make_fetcher(tmp_path, client)
+        )
+    assert [r.norad_id for r in records] == [TLES[1]["norad_cat_id"]]
+    assert len(report.skipped) == 1

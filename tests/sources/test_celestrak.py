@@ -4,6 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from pydantic import ValidationError
 
 from stams.sources.base import PoliteFetcher, SourceHalted
 from stams.sources.celestrak import CelestrakSettings, CelestrakSource
@@ -56,6 +57,7 @@ async def test_cache_older_than_two_hours_refetches(tmp_path: Path) -> None:
     later = NOW + timedelta(hours=2)
     async with httpx.AsyncClient() as client, respx.mock() as router:
         route = router.get(BASE).respond(200, text=CSV)
+        router.get(INDEX).respond(200, json=index_body(later))
         await source.fetch(make_fetcher(tmp_path, client))
         stale = PoliteFetcher(tmp_path, client, "stams-test/1.0", now=lambda: later)
         await source.fetch(stale)
@@ -103,3 +105,86 @@ def test_defaults_and_interval() -> None:
 
 def test_entry_point_registered() -> None:
     assert load_plugins(ELEMENT_SOURCES)["celestrak"] is CelestrakSource
+
+
+@pytest.mark.parametrize("name", ["a/b", "../x", "a b", "", "a?b=1"])
+def test_group_name_is_validated(name: str) -> None:
+    with pytest.raises(ValidationError):
+        CelestrakSettings(groups=[name])
+
+
+def test_group_name_accepts_letters_digits_dash_underscore() -> None:
+    assert CelestrakSettings(groups=["Cube-Sat_2"]).groups == ["Cube-Sat_2"]
+
+
+INDEX = "https://celestrak.org/SpaceData/jsonDir.php"
+
+
+def index_body(lastmod: datetime) -> list[dict[str, str]]:
+    return [{"name": "amateur.csv", "lastmod": lastmod.isoformat()}]
+
+
+def later_source() -> CelestrakSource:
+    return CelestrakSource(
+        CelestrakSettings(groups=["amateur"]), now=lambda: NOW + timedelta(hours=3)
+    )
+
+
+async def stale_setup(tmp_path: Path, client: httpx.AsyncClient) -> PoliteFetcher:
+    source = make_source("amateur")
+    with respx.mock() as router:
+        router.get(BASE).respond(200, text=CSV)
+        await source.fetch(make_fetcher(tmp_path, client))
+    return PoliteFetcher(tmp_path, client, "stams-test/1.0", now=lambda: NOW + timedelta(hours=3))
+
+
+async def test_unchanged_index_skips_group_download(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client:
+        later = await stale_setup(tmp_path, client)
+        with respx.mock(assert_all_called=False) as router:
+            group = router.get(BASE).respond(200, text=CSV)
+            index = router.get(INDEX).respond(200, json=index_body(NOW - timedelta(minutes=5)))
+            records, _ = await later_source().fetch(later)
+            assert later.cache_age("celestrak-amateur") == timedelta(0)
+    assert index.call_count == 1
+    assert group.call_count == 0
+    assert records
+
+
+async def test_newer_index_entry_refetches_group(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client:
+        later = await stale_setup(tmp_path, client)
+        with respx.mock() as router:
+            group = router.get(BASE).respond(200, text=CSV)
+            router.get(INDEX).respond(200, json=index_body(NOW + timedelta(hours=1)))
+            await later_source().fetch(later)
+    assert group.call_count == 1
+
+
+@pytest.mark.parametrize("failure", ["bad json", "wrong shape", "unavailable"])
+async def test_index_failure_falls_through_to_group_download(
+    tmp_path: Path, failure: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with httpx.AsyncClient() as client:
+        later = await stale_setup(tmp_path, client)
+        with respx.mock() as router:
+            group = router.get(BASE).respond(200, text=CSV)
+            index = router.get(INDEX)
+            if failure == "bad json":
+                index.respond(200, text="<html>")
+            elif failure == "wrong shape":
+                index.respond(200, json={"files": 3})
+            else:
+                index.mock(side_effect=httpx.ConnectError("down"))
+            with caplog.at_level("WARNING", logger="stams.sources"):
+                await later_source().fetch(later)
+    assert group.call_count == 1
+    assert "index" in caplog.text
+
+
+async def test_index_is_not_requested_without_a_stale_cache(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock(assert_all_called=False) as router:
+        index = router.get(INDEX).respond(200, json=[])
+        router.get(BASE).respond(200, text=CSV)
+        await make_source("amateur").fetch(make_fetcher(tmp_path, client))
+    assert index.call_count == 0

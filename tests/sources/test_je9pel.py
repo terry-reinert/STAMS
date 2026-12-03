@@ -158,3 +158,20 @@ def test_rejects_wrong_settings() -> None:
 
 def test_entry_point_registered() -> None:
     assert load_plugins(TRANSPONDER_SOURCES)["je9pel"] is Je9pelSource
+
+
+@pytest.mark.parametrize("cell", ["inf", "nan", "abc"])
+async def test_bad_frequency_cell_skips_row_and_logs_count(
+    tmp_path: Path, cell: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    good = "AO-7;7530;432.125-432.175;145.975-145.925;145.9775;SSB/CW;;active"
+    bad = f"BAD-1;99999;{cell};145.9;;FM;;active"
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).respond(200, text=f"{good}\n{bad}\n")
+        with caplog.at_level("WARNING", logger="stams.sources"):
+            records, report = await Je9pelSource(Je9pelSettings()).fetch(
+                make_fetcher(tmp_path, client)
+            )
+    assert [r.norad_id for r in records] == [7530]
+    assert len(report.skipped) == 1
+    assert "1 row" in caplog.text
