@@ -7,7 +7,7 @@ requires-python = ">=3.14"
 dependencies = [
     "aiosqlite==0.22.1",
     "anyio==4.16.0",
-    "fastapi==0.165.1",
+    "fastapi==0.165.0",
     "httpx==0.29.0",
     "pydantic==2.14.4",
     "rich==15.0.0",
@@ -15,7 +15,7 @@ dependencies = [
     "skyfield==1.55",
     "tomli-w==1.2.0",
     "typer==0.29.3",
-    "uvicorn==0.55.0",
+    "uvicorn==0.54.0",
     "websockets==17.4",
 ]
 
@@ -26,13 +26,13 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "httpx2==2.16.2",
-    "hypothesis==6.170.27",
-    "mutmut==3.10.0",
+    "hypothesis==6.170.17",
+    "mutmut==3.8.1",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "respx==0.23.1",
     "ruff==0.17.6",
-    "ty==1.1.0",
+    "ty==0.0.112",
 ]
 
 [tool.pytest.ini_options]
