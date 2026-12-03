@@ -1,11 +1,12 @@
 """Composition root: loads settings and wires the catalog, sources, station, and events."""
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import aiosqlite
 import httpx
@@ -100,6 +101,24 @@ def build_sources(
     return sources
 
 
+class FileStamp(NamedTuple):
+    """What the settings file looked like when the service last read or wrote it."""
+
+    mtime_ns: int
+    size: int
+    sha256: str
+
+
+def stamp_file(path: Path) -> FileStamp | None:
+    """Return the modification time, size, and SHA-256 of ``path``, or None if absent."""
+    try:
+        stat = path.stat()
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    return FileStamp(stat.st_mtime_ns, stat.st_size, digest)
+
+
 class Service:
     """Owns the database, catalog, sources, station, and event hub for one data directory.
 
@@ -149,6 +168,7 @@ class Service:
         self._owns_client = False
         self._update_lock = asyncio.Lock()
         self._started = False
+        self._file_stamp: FileStamp | None = None
 
     def _require_started(self) -> None:
         if not self._started:
@@ -189,9 +209,11 @@ class Service:
     def _load_settings(self) -> None:
         if self._settings_path.exists():
             self.settings = load_settings(self._settings_path)
+            self._file_stamp = stamp_file(self._settings_path)
             return
         self.settings = default_settings()
         save_settings(self.settings, self._settings_path)
+        self._file_stamp = stamp_file(self._settings_path)
         _LOG.warning(
             "no settings file at %s; wrote defaults with the station location unset",
             self._settings_path,
@@ -279,6 +301,9 @@ class Service:
         """Merge ``patch`` into the settings, validate, persist, and apply the change.
 
         Dicts merge recursively and every other value, lists included, replaces the old one.
+        If ``stams.toml`` changed on disk since the service last read or wrote it, the
+        file is reloaded first and the patch is merged into the reloaded document, so
+        hand edits survive. Changes from both are applied to the running service.
 
         Args:
             patch: Partial settings document.
@@ -287,15 +312,17 @@ class Service:
             The new settings.
 
         Raises:
-            ConfigError: The merged settings are invalid. Nothing is changed.
+            ConfigError: The merged settings or a hand-edited file are invalid. Nothing
+                is changed.
             RuntimeError: The service is not started.
         """
         async with self._update_lock:
             self._require_started()
             old = self.settings
-            new = self._validated_merge(old, patch)
+            new = self._validated_merge(self._settings_on_disk(), patch)
             changed = changed_keys(old, new)
             save_settings(new, self._settings_path)
+            self._file_stamp = stamp_file(self._settings_path)
             self.settings = new
             if "location" in changed:
                 self.observer = Observer.from_location(new.location)
@@ -304,6 +331,19 @@ class Service:
             if changed:
                 self.events.publish({"type": "settings.changed", "data": {"changed": changed}})
             return new
+
+    def _settings_on_disk(self) -> Settings:
+        """Return the file's settings if it was edited by hand, else the loaded ones."""
+        current = stamp_file(self._settings_path)
+        recorded = self._file_stamp
+        if current is None or recorded is None:
+            return self.settings
+        unchanged_stat = current[:2] == recorded[:2]
+        if unchanged_stat or current.sha256 == recorded.sha256:
+            return self.settings
+        reloaded = load_settings(self._settings_path)
+        _LOG.info("picked up external edits to %s before saving", self._settings_path)
+        return reloaded
 
     def _validated_merge(self, old: Settings, patch: dict[str, Any]) -> Settings:
         merged = deep_merge(old.model_dump(mode="json"), patch)

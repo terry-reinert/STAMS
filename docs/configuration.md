@@ -24,6 +24,15 @@ Settings can be edited in the file and picked up on restart, or changed while th
 server runs through `GET` and `PATCH /api/v1/settings`. A patch is merged into the
 current settings, validated, and saved to `stams.toml`.
 
+The server does not watch the file. If `stams.toml` was edited by hand while the
+server runs, the next change made through the API reloads the file first and merges
+into it, so the hand edits are kept and applied along with the change. If the edited
+file is invalid, the API change is refused with the error and the file is left as it
+is.
+
+Changes to `[[sources]]` and `[server]` are saved but take effect only after a
+restart. Every other setting takes effect immediately.
+
 Every table rejects keys it does not define, so a misspelled setting is an error
 rather than being ignored. The error names the offending setting by its dotted path.
 

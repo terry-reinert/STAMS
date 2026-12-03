@@ -10,7 +10,7 @@ import pytest
 
 from stams import __version__
 from stams.catalog.omm import parse_omm_csv
-from stams.config import ConfigError, default_settings, load_settings
+from stams.config import ConfigError, PttPolicy, default_settings, load_settings
 from stams.service import Service
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
@@ -188,6 +188,76 @@ async def test_update_settings_merges_saves_and_publishes(
         assert service.station is station
         event = queue.get_nowait()
         assert (event["type"], event["data"]) == ("settings.changed", {"changed": ["location"]})
+    finally:
+        await service.stop()
+
+
+async def test_update_settings_keeps_hand_edits_made_while_running(
+    tmp_path: Path, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        path.write_text('ptt_policy = "manual"\n' + LOCATED)
+        queue = service.events.subscribe()
+        with caplog.at_level(logging.INFO, logger="stams.service"):
+            updated = await service.update_settings({"location": {"latitude": 41.0}})
+        assert (updated.ptt_policy, updated.location.latitude) == (PttPolicy.MANUAL, 41.0)
+        assert load_settings(path) == updated
+        assert "picked up external edits" in caplog.text
+        assert queue.get_nowait()["data"] == {"changed": ["location", "ptt_policy"]}
+    finally:
+        await service.stop()
+
+
+async def test_update_settings_applies_hand_edited_devices(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        path.write_text(LOCATED + '\n[[devices]]\nname = "r1"\ndriver = "sim"\n')
+        await service.update_settings({"tick_rate_hz": 2.0})
+        assert [d.name for d in service.station.devices] == ["r1"]
+    finally:
+        await service.stop()
+
+
+async def test_update_settings_does_not_reload_its_own_writes(
+    tmp_path: Path, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "stams.toml").write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        with caplog.at_level(logging.INFO, logger="stams.service"):
+            await service.update_settings({"tick_rate_hz": 2.0})
+            await service.update_settings({"tick_rate_hz": 3.0})
+        assert "external edits" not in caplog.text
+    finally:
+        await service.stop()
+
+
+async def test_update_settings_refuses_invalid_hand_edit(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        original = service.settings
+        path.write_text(LOCATED.replace("40.015", "95"))
+        broken = path.read_bytes()
+        with pytest.raises(ConfigError) as info:
+            await service.update_settings({"tick_rate_hz": 2.0})
+        assert info.value.field == "location.latitude"
+        assert path.read_bytes() == broken
+        assert service.settings is original
     finally:
         await service.stop()
 
