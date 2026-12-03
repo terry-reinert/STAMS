@@ -66,6 +66,34 @@ async def test_delete_device(api: httpx.AsyncClient, service: Service) -> None:
     assert (await api.delete("/devices/rot")).status_code == 404
 
 
+async def test_delete_device_still_in_preference_is_422(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    await api.put("/roles", json={"preference": {"rotator": ["rot"]}})
+    response = await api.delete("/devices/rot")
+    assert response.status_code == 422
+    assert response.json()["detail"]["field"] == "roles.preference.rotator[0]"
+    assert [d.name for d in service.settings.devices] == ["radio", "rot"]
+
+
+async def test_override_naming_unknown_device_is_422_and_selection_still_works(
+    api: httpx.AsyncClient,
+) -> None:
+    satellites = [{"norad_id": 25544, "device_overrides": {"downlink": "gone"}}]
+    response = await api.patch("/settings", json={"satellites": satellites})
+    assert response.status_code == 422
+    assert response.json()["detail"]["field"] == "satellites[0].device_overrides.downlink"
+    assert (await api.get("/roles/selection/25544")).status_code == 200
+
+
+async def test_delete_device_named_by_override_is_422(api: httpx.AsyncClient) -> None:
+    satellites = [{"norad_id": 25544, "device_overrides": {"rotator": "rot"}}]
+    assert (await api.patch("/settings", json={"satellites": satellites})).status_code == 200
+    response = await api.delete("/devices/rot")
+    assert response.status_code == 422
+    assert (await api.get("/roles/selection/25544")).status_code == 200
+
+
 async def test_device_test_returns_health(api: httpx.AsyncClient, service: Service) -> None:
     queue = service.events.subscribe()
     response = await api.post("/devices/radio/test")

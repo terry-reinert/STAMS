@@ -96,7 +96,8 @@ Simulated rotator settings:
 Device names in order of preference for each role. Role selection tries the named
 devices first, then every other device that holds the role in the order they appear
 in the file. A half-duplex device that holds the uplink is never chosen for the
-downlink.
+downlink. Every name must be a configured device; removing a device that is still
+listed here is refused until the name is taken out.
 
 ```toml
 [roles.preference]
@@ -119,7 +120,7 @@ Operator settings for one satellite.
 | `transponders` | `[]` | Per-transponder overrides, below |
 | `cal_down_hz` | `0` | Downlink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
 | `cal_up_hz` | `0` | Uplink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
-| `device_overrides` | `{}` | Device name per role that wins over automatic selection |
+| `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device |
 
 A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
 `uplink_low_hz`, `uplink_high_hz`, `downlink_low_hz`, `downlink_high_hz`,

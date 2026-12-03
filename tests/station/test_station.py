@@ -11,6 +11,7 @@ from stams.config import (
     DeviceConfig,
     Location,
     PttPolicy,
+    RolesConfig,
     SatelliteConfig,
     Settings,
     validate_drivers,
@@ -100,6 +101,38 @@ def test_unknown_driver_rejected_at_load():
     with pytest.raises(ConfigError) as via_station:
         Station(lambda: settings, RADIOS, ROTATORS)
     assert via_station.value.field == "devices[0].driver"
+
+
+def test_preference_naming_unknown_device_rejected():
+    settings = make_settings().model_copy(
+        update={"roles": RolesConfig(preference={Role.DOWNLINK: ["ic9100", "gone"]})}
+    )
+    with pytest.raises(ConfigError) as info:
+        validate_drivers(settings, RADIOS, ROTATORS)
+    assert info.value.field == "roles.preference.downlink[1]"
+    assert "'gone'" in info.value.message
+
+
+def test_device_override_naming_unknown_device_rejected():
+    satellites = [
+        SatelliteConfig(norad_id=1),
+        SatelliteConfig(norad_id=25544, device_overrides={Role.UPLINK: "gone"}),
+    ]
+    settings = make_settings().model_copy(update={"satellites": satellites})
+    with pytest.raises(ConfigError) as info:
+        validate_drivers(settings, RADIOS, ROTATORS)
+    assert info.value.field == "satellites[1].device_overrides.uplink"
+    assert "'gone'" in info.value.message
+
+
+def test_references_to_configured_devices_accepted():
+    settings = make_settings().model_copy(
+        update={
+            "roles": RolesConfig(preference={Role.UPLINK: ["ic9100"], Role.ROTATOR: ["g5500"]}),
+            "satellites": [SatelliteConfig(norad_id=1, device_overrides={Role.ROTATOR: "g5500"})],
+        }
+    )
+    validate_drivers(settings, RADIOS, ROTATORS)
 
 
 async def test_station_selection_uses_capability_coverage_when_config_has_none():
