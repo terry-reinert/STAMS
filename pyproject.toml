@@ -24,6 +24,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "httpx2==2.17.1",
     "hypothesis==6.170.27",
     "mutmut==3.10.0",
     "pytest==9.2.0",

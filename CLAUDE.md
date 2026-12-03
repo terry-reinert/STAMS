@@ -45,6 +45,14 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/predict/propagate.py` skyfield propagation, look angles with range rate, and the Doppler sign convention
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues
+- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, static web mount
+- `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
+- `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
+- `src/stams/api/routes_catalog.py` satellite and pass routes
+- `src/stams/api/routes_station.py` device CRUD, manual control, PTT, and role routes
+- `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
+- `src/stams/api/routes_settings.py` settings get and patch routes
+- `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
 - `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings`, `passes`
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char

@@ -278,3 +278,11 @@ async def test_failing_on_status_callback_does_not_stop_refresh(
     loop = RefreshLoop(sources, store, fetcher, now=lambda: T0, on_status=boom)
     await loop.run_once(T0)
     assert (await status_of(store, "el")).last_ok == T0
+
+
+async def test_clear_halt_unknown_source_raises(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    with pytest.raises(KeyError):
+        await make_loop([], store, fetcher).clear_halt("nope")
+    assert await store.source_statuses() == []

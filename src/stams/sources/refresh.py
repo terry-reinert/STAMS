@@ -127,19 +127,28 @@ class RefreshLoop:
         for source in self._sources:
             await self._run_isolated(source, now, only_if_due=True)
 
+    def _source(self, name: str) -> ElementSource | TransponderSource:
+        source = next((s for s in self._sources if s.name == name), None)
+        if source is None:
+            raise KeyError(f"unknown source {name!r}")
+        return source
+
     async def refresh_now(self, name: str) -> None:
         """Run one source immediately, ignoring its interval but not a halt.
 
         Raises:
             KeyError: If no source has that name.
         """
-        source = next((s for s in self._sources if s.name == name), None)
-        if source is None:
-            raise KeyError(f"unknown source {name!r}")
+        source = self._source(name)
         await self._run_isolated(source, self._now(), only_if_due=False)
 
     async def clear_halt(self, name: str) -> None:
-        """Clear a source's halt so the next ``run_once`` tries it immediately."""
+        """Clear a source's halt so the next ``run_once`` tries it immediately.
+
+        Raises:
+            KeyError: If no source has that name.
+        """
+        self._source(name)
         async with self._lock(name):
             status = await self._status(name)
             await self._save(status.model_copy(update={"halted": False, "last_attempt": None}))

@@ -1,0 +1,89 @@
+"""FastAPI application exposing the service under ``/api/v1``."""
+
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+import stams
+from stams.api import routes_catalog, routes_events, routes_settings, routes_sources, routes_station
+from stams.config import ConfigError
+from stams.service import Service
+from stams.station.station import PttForbidden
+
+_LOG = logging.getLogger("stams.api")
+
+WEB_DIST = Path(stams.__file__).parent / "web" / "dist"
+API_PREFIX = "/api/v1"
+
+
+def _error(status: int, detail: object) -> JSONResponse:
+    return JSONResponse(status_code=status, content={"detail": detail})
+
+
+async def _config_error(request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, ConfigError)
+    return _error(422, {"field": exc.field, "message": exc.message})
+
+
+async def _ptt_forbidden(request: Request, exc: Exception) -> JSONResponse:
+    return _error(403, "ptt_policy is never")
+
+
+async def _not_ready(request: Request, exc: Exception) -> JSONResponse:
+    return _error(409, str(exc))
+
+
+def create_app(service: Service) -> FastAPI:
+    """Build the HTTP and WebSocket application around ``service``.
+
+    The lifespan starts the service unless it is already started, and stops it on
+    shutdown only when it started it.
+
+    Args:
+        service: The service every route reads from.
+
+    Returns:
+        The application; API docs are at ``/api/docs``.
+    """
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        owns = not service.started
+        if owns:
+            await service.start()
+        try:
+            yield
+        finally:
+            if owns:
+                await service.stop()
+
+    app = FastAPI(
+        title="STAMS",
+        version=stams.__version__,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
+    app.state.service = service
+    app.add_exception_handler(ConfigError, _config_error)
+    app.add_exception_handler(PttForbidden, _ptt_forbidden)
+    app.add_exception_handler(RuntimeError, _not_ready)
+    for module in (routes_catalog, routes_station, routes_sources, routes_settings, routes_events):
+        app.include_router(module.router, prefix=API_PREFIX)
+    _mount_root(app)
+    return app
+
+
+def _mount_root(app: FastAPI) -> None:
+    if WEB_DIST.is_dir():
+        app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
+        return
+
+    @app.get("/", include_in_schema=False)
+    async def root() -> dict[str, str]:
+        return {"api_docs": "/api/docs"}
