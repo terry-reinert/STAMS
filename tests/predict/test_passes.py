@@ -237,3 +237,50 @@ def test_pass_points_rejects_non_positive_step(iss: ElementSet, observer: Observ
     p = _first_pass(observer, iss)
     with pytest.raises(ValueError, match="step_s"):
         pass_points(observer, satellite_from_elements(iss), p, step_s=0.0)
+
+
+def test_in_progress_pass_long_lookback(iss: ElementSet, observer: Observer) -> None:
+    molniya = iss.model_copy(
+        update={
+            "mean_motion": 2.00574,
+            "eccentricity": 0.74,
+            "inclination": 63.4,
+            "arg_of_pericenter": 270.0,
+        }
+    )
+    sat = _satellite(molniya)
+    long_pass = next(
+        p
+        for p in find_passes(observer, sat, molniya.epoch, 3 * DAY, 0.0)
+        if p.duration_s > 3 * 3600
+    )
+    start = long_pass.aos + timedelta(hours=2)
+
+    passes = find_passes(observer, sat, start, timedelta(hours=1), 0.0)
+
+    assert _within_a_second(passes[0].aos, long_pass.aos)
+    assert _within_a_second(passes[0].los, long_pass.los)
+    assert passes[0].max_elevation_deg == pytest.approx(long_pass.max_elevation_deg, abs=0.01)
+
+
+def test_permanently_visible_satellite_reports_window_pass(
+    iss: ElementSet, observer: Observer
+) -> None:
+    geostationary = iss.model_copy(
+        update={
+            "mean_motion": 1.0027,
+            "eccentricity": 0.0001,
+            "inclination": 0.05,
+            "ra_of_asc_node": 0.0,
+            "arg_of_pericenter": 0.0,
+            "mean_anomaly": 151.5,
+        }
+    )
+    horizon = timedelta(hours=6)
+
+    passes = find_passes(observer, _satellite(geostationary), iss.epoch, horizon, 10.0)
+
+    assert len(passes) == 1
+    assert passes[0].aos == iss.epoch
+    assert passes[0].los == iss.epoch + horizon
+    assert passes[0].max_elevation_deg > 40.0

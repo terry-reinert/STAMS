@@ -10,7 +10,7 @@ from stams.predict.observer import Observer
 from stams.predict.propagate import Look, look_at, satellite_from_elements, timescale
 
 STALE_AFTER = timedelta(days=30)
-LOOKBACK = timedelta(minutes=30)
+SEARCH_SPAN = timedelta(hours=24)
 RISE, CULMINATE, SET = 0, 1, 2
 
 
@@ -80,29 +80,70 @@ def find_passes(
         return []
 
     sat = satellite_from_elements(satellite.elements)
-    in_progress = look_at(observer, sat, start).elevation_deg > 0
-    window_start = start - LOOKBACK if in_progress else start
+    end = start + horizon
+    if look_at(observer, sat, start).elevation_deg > 0:
+        wide_end = start + max(horizon, SEARCH_SPAN)
+        events = _events(observer, sat, start - SEARCH_SPAN, wide_end)
+        aos, los, peaks = _in_progress_extent(events, start, end)
+        max_look = _highest_look(observer, sat, peaks or [start])
+        bounds = [(aos, max_look, los)]
+    else:
+        events = _events(observer, sat, start, end)
+        bounds = []
+    bounds += _complete_passes(observer, sat, events, start, end)
+    return [
+        _build_pass(observer, satellite, sat, b)
+        for b in bounds
+        if b[1].elevation_deg >= min_elevation_deg
+    ]
+
+
+def _complete_passes(
+    observer: Observer,
+    sat: EarthSatellite,
+    events: list[tuple[datetime, int]],
+    start: datetime,
+    end: datetime,
+) -> list[tuple[datetime, Look, datetime]]:
+    """Group rise, culminate, set triples that begin after ``start`` and end by ``end``."""
+    found = []
+    for i in range(len(events) - 2):
+        if [event for _, event in events[i : i + 3]] != [RISE, CULMINATE, SET]:
+            continue
+        aos, peak, los = (when for when, _ in events[i : i + 3])
+        if start < aos and los <= end:
+            found.append((aos, look_at(observer, sat, peak), los))
+    return found
+
+
+def _events(
+    observer: Observer, sat: EarthSatellite, t0: datetime, t1: datetime
+) -> list[tuple[datetime, int]]:
+    """Rise, culminate and set events between two instants, as UTC datetimes."""
     ts = timescale()
     times, events = sat.find_events(
-        observer.topos,
-        ts.from_datetime(window_start),
-        ts.from_datetime(start + horizon),
-        altitude_degrees=0.0,
+        observer.topos, ts.from_datetime(t0), ts.from_datetime(t1), altitude_degrees=0.0
     )
-    instants = [t.utc_datetime().astimezone(UTC) for t in times]
+    return [(t.utc_datetime().astimezone(UTC), int(e)) for t, e in zip(times, events, strict=True)]
 
-    passes = []
-    for i in range(len(events) - 2):
-        if list(events[i : i + 3]) != [RISE, CULMINATE, SET]:
-            continue
-        aos, peak, los = instants[i : i + 3]
-        if los <= start:
-            continue
-        max_look = look_at(observer, sat, peak)
-        if max_look.elevation_deg < min_elevation_deg:
-            continue
-        passes.append(_build_pass(observer, satellite, sat, (aos, max_look, los)))
-    return passes
+
+def _in_progress_extent(
+    events: list[tuple[datetime, int]], start: datetime, end: datetime
+) -> tuple[datetime, datetime, list[datetime]]:
+    """Find AOS, LOS and culmination times of the pass under way at ``start``.
+
+    The AOS is the last rise before ``start``, else ``start``. The LOS is the first set
+    after ``start``, else ``end``, so a satellite that never sets still yields one pass
+    spanning the window.
+    """
+    aos = max((when for when, event in events if event == RISE and when <= start), default=start)
+    los = min((when for when, event in events if event == SET and when > start), default=end)
+    peaks = [when for when, event in events if event == CULMINATE and aos < when < los]
+    return aos, los, peaks
+
+
+def _highest_look(observer: Observer, sat: EarthSatellite, times: list[datetime]) -> Look:
+    return max((look_at(observer, sat, when) for when in times), key=lambda k: k.elevation_deg)
 
 
 def _build_pass(
