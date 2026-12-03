@@ -82,9 +82,9 @@ async def store(tmp_path: Path) -> AsyncIterator[CatalogStore]:
 
 
 @pytest.fixture
-def fetcher(tmp_path: Path) -> PoliteFetcher:
-    client = httpx.AsyncClient()
-    return PoliteFetcher(tmp_path / "cache", client, "stams-test/1.0", now=lambda: T0)
+async def fetcher(tmp_path: Path) -> AsyncIterator[PoliteFetcher]:
+    async with httpx.AsyncClient() as client:
+        yield PoliteFetcher(tmp_path / "cache", client, "stams-test/1.0", now=lambda: T0)
 
 
 def make_loop(sources: list, store: CatalogStore, fetcher: PoliteFetcher) -> RefreshLoop:  # type: ignore[type-arg]
@@ -287,14 +287,22 @@ async def test_refresh_now_unknown_source_raises(
         await make_loop([], store, fetcher).refresh_now("nope")
 
 
+async def let_pending_tasks_run() -> None:
+    """Yield to the event loop enough times for queued tasks to reach their next wait."""
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
 class BlockingSource(FakeElementSource):
     def __init__(self, name: str) -> None:
         super().__init__(name)
+        self.entered = asyncio.Event()
         self.gate = asyncio.Event()
         self.in_flight = 0
         self.max_in_flight = 0
 
     async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[ElementSet], ParseReport]:
+        self.entered.set()
         self.in_flight += 1
         self.max_in_flight = max(self.max_in_flight, self.in_flight)
         try:
@@ -310,9 +318,9 @@ async def test_concurrent_refreshes_of_one_source_are_serialised(
     source = BlockingSource("a")
     loop = make_loop([source], store, fetcher)
     first = asyncio.create_task(loop.refresh_now("a"))
-    await asyncio.sleep(0)
+    await source.entered.wait()
     second = asyncio.create_task(loop.refresh_now("a"))
-    await asyncio.sleep(0.01)
+    await let_pending_tasks_run()
     source.gate.set()
     await asyncio.gather(first, second)
     assert source.calls == 2
@@ -326,9 +334,9 @@ async def test_clear_halt_waits_for_running_fetch_and_is_not_clobbered(
     source.error = SourceHalted(429, "stop")
     loop = make_loop([source], store, fetcher)
     running = asyncio.create_task(loop.refresh_now("a"))
-    await asyncio.sleep(0)
+    await source.entered.wait()
     clearing = asyncio.create_task(loop.clear_halt("a"))
-    await asyncio.sleep(0.01)
+    await let_pending_tasks_run()
     source.gate.set()
     await asyncio.gather(running, clearing)
     assert not (await status_of(store, "a")).halted
