@@ -29,6 +29,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
 - `src/stams/sources/celestrak.py` Celestrak OMM CSV element source, one download per group per two hours
 - `src/stams/sources/satnogs.py` SatNOGS DB transmitter source and TLE element source, daily downloads
+- `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
+- `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source adding callsigns and modes, weekly downloads
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings

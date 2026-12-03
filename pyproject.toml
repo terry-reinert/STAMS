@@ -48,8 +48,10 @@ division-by-zero = "error"
 redundant-cast = "error"
 
 [project.entry-points."stams.element_sources"]
+amsat = "stams.sources.amsat:AmsatSource"
 celestrak = "stams.sources.celestrak:CelestrakSource"
 satnogs_tle = "stams.sources.satnogs:SatnogsTleSource"
 
 [project.entry-points."stams.transponder_sources"]
+je9pel = "stams.sources.je9pel:Je9pelSource"
 satnogs_transmitters = "stams.sources.satnogs:SatnogsTransmitterSource"

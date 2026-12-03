@@ -1,0 +1,147 @@
+"""JE9PEL amateur satellite frequency list: a semicolon-delimited CSV with callsigns and modes.
+
+Columns, without a header row: name, NORAD number, uplink, downlink, beacon, mode,
+callsign, status. Frequencies are in MHz.
+"""
+
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+
+from pydantic import BaseModel
+
+from stams.catalog.models import ParseReport, Transponder
+from stams.sources.base import PoliteFetcher
+
+JE9PEL_INTERVAL = timedelta(days=7)
+SOURCE_NAME = "je9pel"
+_COLUMNS = 8
+_HZ_PER_MHZ = 1_000_000
+
+
+class Je9pelSettings(BaseModel):
+    """Settings for the JE9PEL source.
+
+    Attributes:
+        url: Frequency list CSV URL.
+    """
+
+    url: str = "https://www.ne.jp/asahi/hamradio/je9pel/satslist.csv"
+
+
+def _parse_mhz(text: str) -> tuple[int, int, bool] | None:
+    """Return ``(low_hz, high_hz, descending)`` for a frequency column, or None if empty."""
+    first = text.split("/", maxsplit=1)[0].strip()
+    if not first:
+        return None
+    parts = [round(float(part) * _HZ_PER_MHZ) for part in first.split("-")]
+    low, high = min(parts), max(parts)
+    return low, high, parts[0] > parts[-1]
+
+
+def parse_je9pel_row(fields: list[str], fetched_at: datetime, *, index: int) -> Transponder | None:
+    """Map one JE9PEL CSV row to a ``Transponder``.
+
+    Args:
+        fields: Row columns. Rows shorter than eight columns are padded with empty strings.
+        fetched_at: Retrieval time. Transponder records carry no timestamp, so unused.
+        index: Line number of the row, used to keep identifiers unique.
+
+    Returns:
+        The transponder, or None when the NORAD number is missing or not an integer,
+        or when the row has no uplink, downlink, or beacon frequency.
+
+    Raises:
+        ValueError: If a frequency column holds text that is not a number.
+    """
+    del fetched_at
+    name, norad, uplink, downlink, beacon, mode, callsign, status = [
+        *(field.strip() for field in fields),
+        *[""] * _COLUMNS,
+    ][:_COLUMNS]
+    if not norad.isdecimal():
+        return None
+    up = _parse_mhz(uplink)
+    down = _parse_mhz(downlink or beacon)
+    if up is None and down is None:
+        return None
+    return Transponder(
+        uuid=f"{SOURCE_NAME}:{norad}:{index}",
+        norad_id=int(norad),
+        description=f"{name} {mode}".strip(),
+        kind="transponder" if up and down else "transmitter",
+        uplink_low_hz=up[0] if up else None,
+        uplink_high_hz=up[1] if up else None,
+        downlink_low_hz=down[0] if down else None,
+        downlink_high_hz=down[1] if down else None,
+        uplink_mode=mode or None,
+        downlink_mode=mode or None,
+        inverting=bool(down and down[2]),
+        baud=None,
+        subtone_hz=None,
+        callsign=callsign or None,
+        status="active" if not status or status.lower().startswith("active") else "inactive",
+        source=SOURCE_NAME,
+    )
+
+
+class Je9pelSource:
+    """Transponder source reading the JE9PEL frequency list.
+
+    Attributes:
+        name: Plugin name.
+        settings_model: Settings validation model.
+        interval: Minimum time between downloads.
+    """
+
+    name = SOURCE_NAME
+    settings_model = Je9pelSettings
+    interval = JE9PEL_INTERVAL
+
+    def __init__(
+        self,
+        settings: BaseModel,
+        *,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        """Create the source.
+
+        Args:
+            settings: A ``Je9pelSettings`` instance.
+            now: Clock returning the current UTC time.
+
+        Raises:
+            TypeError: If ``settings`` is not ``Je9pelSettings``.
+        """
+        if not isinstance(settings, Je9pelSettings):
+            msg = f"expected Je9pelSettings, got {type(settings).__name__}"
+            raise TypeError(msg)
+        self._settings = settings
+        self._now = now
+
+    async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[Transponder], ParseReport]:
+        """Download the CSV and map each usable row.
+
+        Args:
+            fetcher: Polite fetcher providing the cache and halt-on-error behaviour.
+
+        Returns:
+            The transponders and a report naming each row with an unreadable frequency.
+
+        Raises:
+            SourceHalted: On a non-200 response or transport failure.
+        """
+        text = await fetcher.get_text(self._settings.url, min_age=self.interval, key="je9pel")
+        fetched_at = self._now()
+        records: list[Transponder] = []
+        skipped: list[str] = []
+        for index, line in enumerate(text.splitlines()):
+            if not line.strip():
+                continue
+            try:
+                record = parse_je9pel_row(line.split(";"), fetched_at, index=index)
+            except ValueError as error:
+                skipped.append(f"line {index}: {error}")
+                continue
+            if record is not None:
+                records.append(record)
+        return records, ParseReport(records=len(records), skipped=skipped)
