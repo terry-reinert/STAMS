@@ -1,0 +1,48 @@
+[project]
+name = "stams"
+version = "0.1.0"
+description = "Satellite Tracking and Monitoring Station"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "aiosqlite==0.22.1",
+    "fastapi==0.165.1",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+    "rich==15.0.0",
+    "sgp4==2.27",
+    "skyfield==1.55",
+    "tomli-w==1.2.0",
+    "typer==0.29.3",
+    "uvicorn==0.55.0",
+    "websockets==17.4",
+]
+
+[build-system]
+requires = ["uv_build==0.13.12"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "hypothesis==6.170.27",
+    "mutmut==3.10.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "respx==0.23.1",
+    "ruff==0.17.6",
+    "ty==1.1.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+filterwarnings = ["error"]
+
+[tool.ty.rules]
+possibly-unresolved-reference = "error"
+unused-ignore-comment = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+division-by-zero = "error"
+redundant-cast = "error"

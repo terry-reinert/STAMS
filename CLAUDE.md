@@ -1,0 +1,34 @@
+# STAMS
+
+Satellite Tracking and Monitoring Station: predicts passes, points an az/el
+rotator, keeps radios and SDR applications Doppler-tuned, runs passes
+unattended, and ingests telemetry from external decoders.
+
+## Toolchain
+
+Python 3.14, managed with `uv`. Every dependency is pinned with `==`.
+
+```sh
+uv sync                    # install
+uv run pytest -q           # tests (asyncio_mode=auto, warnings are errors)
+uv run ruff check          # lint
+uv run ruff format --check # format check
+uv run ty check            # type check
+```
+
+Zero warnings from every tool is the bar before committing. Git hooks run
+through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
+
+## Layout
+
+- `src/stams/` package (src layout, `uv_build` backend)
+- `tests/` tests, mirroring the package structure
+- `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
+  lines, absolute imports only, Google-style docstrings
+- `.github/workflows/ci.yml` CI; actions are pinned to full commit SHAs
+
+## Documentation rule
+
+Docs, docstrings, and comments describe STAMS on its own terms. Never name
+other satellite tracking, rotator, or radio control software, and never refer
+to prior versions or earlier projects.
