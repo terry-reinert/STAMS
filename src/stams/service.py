@@ -1,12 +1,12 @@
 """Composition root: loads settings and wires the catalog, sources, station, and events."""
 
 import asyncio
-import hashlib
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 import aiosqlite
 import httpx
@@ -19,6 +19,7 @@ from stams.catalog.models import SourceStatus
 from stams.catalog.store import CatalogStore
 from stams.config import (
     DEFAULT_SOURCES,
+    Location,
     Settings,
     SourceConfig,
     default_settings,
@@ -30,6 +31,7 @@ from stams.drivers.health import DeviceHealth
 from stams.errors import ConfigError
 from stams.predict.observer import Observer
 from stams.predict.passes import Pass, find_passes
+from stams.settings_watch import FileStamp, same_content, stamp_file
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
 from stams.sources.refresh import RefreshLoop
 from stams.sources.registry import (
@@ -48,7 +50,15 @@ _LOG = logging.getLogger("stams.service")
 
 USER_AGENT = f"stams/{__version__} (+https://github.com/terry-reinert/stams)"
 HTTP_TIMEOUT_S = 30.0
-DEVICE_KEYS = ("devices", "roles")
+SETTINGS_POLL_S = 2.0
+
+
+class LocationUnset(RuntimeError):  # noqa: N818 - names the condition, like SourceHalted
+    """Pass prediction was requested before the station location was set."""
+
+    def __init__(self) -> None:
+        """Create the error."""
+        super().__init__("location is not set")
 
 
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -108,22 +118,35 @@ def build_sources(
     return sources
 
 
-class FileStamp(NamedTuple):
-    """What the settings file looked like when the service last read or wrote it."""
+@dataclass(frozen=True)
+class PreparedSettings:
+    """Validated settings with the station and sources built from them, none started.
 
-    mtime_ns: int
-    size: int
-    sha256: str
+    Attributes:
+        settings: The settings.
+        station: Supervisors for every configured device, not connected.
+        sources: Every enabled source, not running.
+    """
+
+    settings: Settings
+    station: Station
+    sources: list[ElementSource | TransponderSource]
 
 
-def stamp_file(path: Path) -> FileStamp | None:
-    """Return the modification time, size, and SHA-256 of ``path``, or None if absent."""
-    try:
-        stat = path.stat()
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    except FileNotFoundError:
-        return None
-    return FileStamp(stat.st_mtime_ns, stat.st_size, digest)
+def prepare_settings(settings: Settings, now: Callable[[], datetime]) -> PreparedSettings:
+    """Build what ``settings`` describe without connecting a device or fetching anything.
+
+    Raises:
+        ConfigError: A device or source is unknown, its settings fail validation, or a
+            device reference dangles.
+    """
+    station = Station(lambda: settings, load_plugins(RADIOS), load_plugins(ROTATORS))
+    return PreparedSettings(settings, station, build_sources(settings, now))
+
+
+def observer_for(location: Location | None) -> Observer | None:
+    """Return the observer at ``location``, or None while the location is unset."""
+    return None if location is None else Observer.from_location(location)
 
 
 class Service:
@@ -135,7 +158,7 @@ class Service:
         catalog: Merged satellite view.
         station: Devices and role selection.
         refresh: Source refresh loop.
-        observer: Ground observer for the configured location.
+        observer: Ground observer for the configured location; None while it is unset.
         events: Hub that delivers service events to subscribers.
         http_client: Shared HTTP client used by every source.
     """
@@ -144,7 +167,8 @@ class Service:
     store: CatalogStore
     catalog: Catalog
     refresh: RefreshLoop
-    observer: Observer
+    observer: Observer | None
+    _fetcher: PoliteFetcher
     http_client: httpx.AsyncClient
 
     def __init__(
@@ -172,17 +196,26 @@ class Service:
         self._db: aiosqlite.Connection | None = None
         self._station: Station | None = None
         self._refresh_task: asyncio.Task[None] | None = None
+        self._watch_task: asyncio.Task[None] | None = None
         self._owns_client = False
         self._update_lock = asyncio.Lock()
         self._started = False
         self._file_stamp: FileStamp | None = None
+        self._seen_stamp: FileStamp | None = None
+
+    @property
+    def settings_path(self) -> Path:
+        """The settings file this service reads, writes, and watches."""
+        return self._settings_path
 
     def _require_started(self) -> None:
         if not self._started:
             raise RuntimeError("service not started")
 
     async def start(self) -> None:
-        """Load settings, open the database, and start the station and refresh loop.
+        """Load settings, open the database, and start the station, refresh loop, and watcher.
+
+        A WARNING is logged when the station location is not set.
 
         Raises:
             ConfigError: The settings file is invalid or names an unknown source or driver.
@@ -196,35 +229,39 @@ class Service:
         try:
             self._load_settings()
             sources = build_sources(self.settings, self._now)
-            self.observer = Observer.from_location(self.settings.location)
+            self.observer = observer_for(self.settings.location)
             self._open_client()
             self._db = await open_db(self._data_dir / "stams.db")
             self.store = CatalogStore(self._db)
             self.catalog = Catalog(self.store, lambda: self.settings)
-            fetcher = PoliteFetcher(cache_dir, self.http_client, USER_AGENT, now=self._now)
-            self.refresh = RefreshLoop(
-                sources, self.store, fetcher, now=self._now, on_status=self._publish_status
-            )
+            self._fetcher = PoliteFetcher(cache_dir, self.http_client, USER_AGENT, now=self._now)
+            self._start_refresh(sources)
             self._station = self._build_station()
             await self._station.start()
-            self._refresh_task = asyncio.create_task(self.refresh.run_forever())
+            self._watch_task = asyncio.create_task(self._watch_forever())
             self._started = True
         except BaseException:
             await self.stop()
             raise
+        if self.settings.location is None:
+            _LOG.warning("station location is not set; pass predictions are refused until it is")
 
     def _load_settings(self) -> None:
         if self._settings_path.exists():
+            stamp = stamp_file(self._settings_path)
             self.settings = load_settings(self._settings_path)
-            self._file_stamp = stamp_file(self._settings_path)
-            return
-        self.settings = default_settings()
-        save_settings(self.settings, self._settings_path)
-        self._file_stamp = stamp_file(self._settings_path)
-        _LOG.warning(
-            "no settings file at %s; wrote defaults with the station location unset",
-            self._settings_path,
+        else:
+            self.settings = default_settings()
+            save_settings(self.settings, self._settings_path)
+            stamp = stamp_file(self._settings_path)
+            _LOG.info("no settings file at %s; wrote defaults", self._settings_path)
+        self._file_stamp = self._seen_stamp = stamp
+
+    def _start_refresh(self, sources: list[ElementSource | TransponderSource]) -> None:
+        self.refresh = RefreshLoop(
+            sources, self.store, self._fetcher, now=self._now, on_status=self._publish_status
         )
+        self._refresh_task = asyncio.create_task(self.refresh.run_forever())
 
     def _open_client(self) -> None:
         if self._injected_client is not None:
@@ -278,6 +315,7 @@ class Service:
         async with self._update_lock:
             self._started = False
             try:
+                await self._stop_watch()
                 await self._stop_refresh()
                 station, self._station = self._station, None
                 if station is not None:
@@ -293,6 +331,13 @@ class Service:
         await asyncio.gather(task, return_exceptions=True)
         if not task.cancelled() and task.exception() is not None:
             _LOG.error("refresh loop ended with an error", exc_info=task.exception())
+
+    async def _stop_watch(self) -> None:
+        task, self._watch_task = self._watch_task, None
+        if task is None:
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     async def _close_resources(self) -> None:
         db, self._db = self._db, None
@@ -310,7 +355,8 @@ class Service:
         Dicts merge recursively and every other value, lists included, replaces the old one.
         If ``stams.toml`` changed on disk since the service last read or wrote it, the
         file is reloaded first and the patch is merged into the reloaded document, so
-        hand edits survive. Changes from both are applied to the running service.
+        hand edits survive. Changes from both are applied to the running service, which
+        restarts only the sections that changed.
 
         Args:
             patch: Partial settings document.
@@ -319,47 +365,98 @@ class Service:
             The new settings.
 
         Raises:
-            ConfigError: The merged settings or a hand-edited file are invalid. Nothing
-                is changed.
+            ConfigError: The merged settings, a source or driver they name, or a
+                hand-edited file are invalid. Nothing is changed.
             RuntimeError: The service is not started.
         """
         async with self._update_lock:
             self._require_started()
-            old = self.settings
-            new = self._validated_merge(self._settings_on_disk(), patch)
-            changed = changed_keys(old, new)
-            save_settings(new, self._settings_path)
-            self._file_stamp = stamp_file(self._settings_path)
-            self.settings = new
-            if "location" in changed:
-                self.observer = Observer.from_location(new.location)
-            if any(key in changed for key in DEVICE_KEYS):
-                await self._replace_station()
-            if changed:
-                self.events.publish({"type": "settings.changed", "data": {"changed": changed}})
-            return new
+            prepared = prepare_settings(
+                self._validated_merge(self._settings_on_disk(), patch), self._now
+            )
+            save_settings(prepared.settings, self._settings_path)
+            self._file_stamp = self._seen_stamp = stamp_file(self._settings_path)
+            await self._apply_settings(prepared)
+            return prepared.settings
 
     def _settings_on_disk(self) -> Settings:
         """Return the file's settings if it was edited by hand, else the loaded ones."""
-        current = stamp_file(self._settings_path)
-        recorded = self._file_stamp
-        if current is None or recorded is None:
-            return self.settings
-        unchanged_stat = current[:2] == recorded[:2]
-        if unchanged_stat or current.sha256 == recorded.sha256:
+        current = stamp_file(self._settings_path, self._file_stamp)
+        if current is None or same_content(current, self._file_stamp):
             return self.settings
         reloaded = load_settings(self._settings_path)
         _LOG.info("picked up external edits to %s before saving", self._settings_path)
         return reloaded
 
-    def _validated_merge(self, old: Settings, patch: dict[str, Any]) -> Settings:
+    @staticmethod
+    def _validated_merge(old: Settings, patch: dict[str, Any]) -> Settings:
         merged = deep_merge(old.model_dump(mode="json"), patch)
         try:
-            new = Settings.model_validate(merged)
+            return Settings.model_validate(merged)
         except ValidationError as err:
             raise ConfigError.from_validation(err) from err
-        Station(lambda: new, load_plugins(RADIOS), load_plugins(ROTATORS))
-        return new
+
+    async def _watch_forever(self) -> None:
+        """Check the settings file every ``SETTINGS_POLL_S`` seconds until cancelled."""
+        while True:
+            await asyncio.sleep(SETTINGS_POLL_S)
+            try:
+                await self.check_settings_file()
+            except Exception:
+                _LOG.exception("checking %s for edits failed", self._settings_path)
+
+    async def check_settings_file(self) -> None:
+        """Reload and apply ``stams.toml`` if it was edited outside the service.
+
+        Each version of the file is examined once. A valid edit is applied like an API
+        change and announced with ``settings.changed``. An invalid edit, or a missing
+        file, is logged as an ERROR naming every refused field, and the running settings
+        are kept. Does nothing while the service is stopped.
+        """
+        async with self._update_lock:
+            if not self._started:
+                return
+            current = stamp_file(self._settings_path, self._seen_stamp)
+            if same_content(current, self._seen_stamp):
+                self._seen_stamp = current
+                return
+            self._seen_stamp = current
+            if same_content(current, self._file_stamp):
+                return
+            try:
+                prepared = prepare_settings(load_settings(self._settings_path), self._now)
+            except ConfigError as err:
+                _LOG.error(
+                    "ignoring edited %s and keeping the running settings: %s",
+                    self._settings_path,
+                    err,
+                )
+                return
+            self._file_stamp = current
+            _LOG.info("applying external edits to %s", self._settings_path)
+            await self._apply_settings(prepared)
+
+    async def _apply_settings(self, prepared: PreparedSettings) -> None:
+        """Switch to ``prepared`` settings, restarting only the parts whose section changed.
+
+        ``location`` rebuilds the observer, ``sources`` rebuilds the refresh loop, and
+        ``devices`` restarts only devices whose configuration differs. Every other
+        section, ``roles`` included, is read live and needs no restart.
+        """
+        new = prepared.settings
+        changed = changed_keys(self.settings, new)
+        self.settings = new
+        if "location" in changed:
+            self.observer = observer_for(new.location)
+        if "sources" in changed:
+            await self._stop_refresh()
+            self._start_refresh(prepared.sources)
+        if "devices" in changed:
+            for supervisor in prepared.station.devices:
+                supervisor.on_health(self._publish_health)
+            await self.station.replace_devices(prepared.station)
+        if changed:
+            self.events.publish({"type": "settings.changed", "data": {"changed": changed}})
 
     async def retest_device(self, name: str) -> DeviceHealth:
         """Disconnect and reconnect one device, serialized with settings updates.
@@ -381,11 +478,6 @@ class Service:
             await supervisor.start()
             return supervisor.health
 
-    async def _replace_station(self) -> None:
-        await self.station.stop()
-        self._station = self._build_station()
-        await self._station.start()
-
     async def passes(self, horizon: timedelta | None = None) -> list[Pass]:
         """Predict passes of every enabled satellite that has elements.
 
@@ -397,9 +489,13 @@ class Service:
             degrees; each satellite's ``min_elevation_deg`` is applied by the scheduler.
 
         Raises:
+            LocationUnset: The station location is not set.
             RuntimeError: The service is not started.
         """
         self._require_started()
+        observer = self.observer
+        if observer is None:
+            raise LocationUnset
         if horizon is None:
             horizon = timedelta(hours=self.settings.scheduler.horizon_hours)
         window = horizon
@@ -408,7 +504,5 @@ class Service:
         for satellite in await self.catalog.enabled():
             if satellite.elements is None:
                 continue
-            found += await asyncio.to_thread(
-                find_passes, self.observer, satellite, start, window, 0.0
-            )
+            found += await asyncio.to_thread(find_passes, observer, satellite, start, window, 0.0)
         return sorted(found, key=lambda p: p.aos)

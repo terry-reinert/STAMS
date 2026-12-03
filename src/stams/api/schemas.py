@@ -51,7 +51,8 @@ class ErrorOut(BaseModel):
     """Error body, documented in OpenAPI.
 
     ``detail`` is a message, except for status 422, where it lists one ``FieldError`` per
-    refused field.
+    refused field, and for the 409 from ``GET /passes`` before the location is set, which
+    lists one ``FieldError`` for ``location``.
     """
 
     detail: str | list[FieldError]

@@ -18,6 +18,7 @@ async def test_settings_patch_merges_and_returns_settings(
     assert response.status_code == 200
     assert response.json()["location"]["latitude"] == 41.0
     assert response.json()["location"]["name"] == "Boulder"
+    assert service.settings.location is not None
     assert service.settings.location.latitude == 41.0
 
 

@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from stams.api.deps import ServiceDep, supervisor_or_404
 from stams.api.schemas import DeviceOut, error_responses
-from stams.config import DeviceConfig, RolesConfig
+from stams.config import DeviceConfig, RolesConfig, Settings
 from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth
 from stams.drivers.radio import Mode, RadioCapabilities, Role, Vfo
@@ -51,6 +51,25 @@ def _device_out(supervisor: DeviceSupervisor) -> DeviceOut:
 
 def _device_dicts(service: Service) -> list[dict[str, Any]]:
     return [d.model_dump(mode="json") for d in service.settings.devices]
+
+
+def _renamed_references(settings: Settings, old: str, new: str) -> dict[str, Any]:
+    """Return a settings patch pointing every preference and override at ``new``."""
+
+    def swap(name: str) -> str:
+        return new if name == old else name
+
+    preference = {
+        role.value: [swap(n) for n in names] for role, names in settings.roles.preference.items()
+    }
+    satellites = []
+    for satellite in settings.satellites:
+        config = satellite.model_dump(mode="json")
+        config["device_overrides"] = {
+            role.value: swap(n) for role, n in satellite.device_overrides.items()
+        }
+        satellites.append(config)
+    return {"roles": {"preference": preference}, "satellites": satellites}
 
 
 @contextmanager
@@ -97,13 +116,21 @@ async def patch_device(
     name: str,
     patch: Annotated[dict[str, Any], Body(description="Partial DeviceConfig")],
 ) -> DeviceOut:
-    """Merge a partial ``DeviceConfig`` into the device and reconnect the station."""
+    """Merge a partial ``DeviceConfig`` into the device and reconnect it.
+
+    A new ``name`` also renames the device in ``roles.preference`` and in every
+    satellite's ``device_overrides``, in the same settings write.
+    """
     supervisor_or_404(service, name)
     devices = _device_dicts(service)
     index = next(i for i, d in enumerate(devices) if d["name"] == name)
     devices[index] = deep_merge(devices[index], patch)
-    await service.update_settings({"devices": devices})
-    return _device_out(service.station.supervisor(devices[index]["name"]))
+    new_name = devices[index]["name"]
+    update: dict[str, Any] = {"devices": devices}
+    if isinstance(new_name, str) and new_name != name:
+        update |= _renamed_references(service.settings, name, new_name)
+    await service.update_settings(update)
+    return _device_out(service.station.supervisor(new_name))
 
 
 @router.delete("/devices/{name}", status_code=204, responses=error_responses(404))

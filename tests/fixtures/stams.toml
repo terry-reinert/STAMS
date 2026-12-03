@@ -71,7 +71,6 @@ downlink = "ic9100"
 [[satellites.transponders]]
 uuid = "iss-fm"
 downlink_low_hz = 145800000
-downlink_high_hz = 145800000
 downlink_mode = "FM"
 status = "active"
 

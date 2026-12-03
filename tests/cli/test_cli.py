@@ -422,3 +422,12 @@ def test_error_list_that_is_not_field_errors_falls_back_to_json() -> None:
         result = runner.invoke(app, ["devices", "test", "radio"])
     assert result.exit_code == 1
     assert f"error: {json.dumps(detail)}" in result.stderr
+
+
+def test_passes_without_location_prints_the_field_error() -> None:
+    detail = [{"field": "location", "message": "location is not set"}]
+    with respx.mock:
+        respx.get(f"{BASE}/passes").respond(409, json={"detail": detail})
+        result = runner.invoke(app, ["passes"])
+    assert result.exit_code == 1
+    assert result.stderr == "error: location: location is not set\n"

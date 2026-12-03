@@ -16,7 +16,7 @@ from stams.api import routes_catalog, routes_events, routes_settings, routes_sou
 from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
-from stams.service import Service
+from stams.service import LocationUnset, Service
 from stams.station.station import PttForbidden
 from stams.station.supervisor import DeviceUnavailable
 
@@ -70,6 +70,10 @@ async def _unavailable(request: Request, exc: Exception) -> JSONResponse:
     return _error(409, str(exc))
 
 
+async def _location_unset(request: Request, exc: Exception) -> JSONResponse:
+    return _error(409, [FieldError(field="location", message=str(exc)).model_dump()])
+
+
 def create_app(service: Service) -> FastAPI:
     """Build the HTTP and WebSocket application around ``service``.
 
@@ -106,6 +110,7 @@ def create_app(service: Service) -> FastAPI:
     app.add_exception_handler(ConfigError, _config_error)
     app.add_exception_handler(PttForbidden, _ptt_forbidden)
     app.add_exception_handler(DeviceUnavailable, _unavailable)
+    app.add_exception_handler(LocationUnset, _location_unset)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(CommandRejected, _rejected)
     app.add_exception_handler(NotImplementedError, _unsupported)

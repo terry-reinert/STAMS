@@ -61,13 +61,15 @@ async def patch_satellite(
     return await _satellite_or_404(service, norad_id)
 
 
-@router.get("/passes")
+@router.get("/passes", responses=error_responses(409))
 async def list_passes(
     service: ServiceDep,
     hours: Annotated[float, Query(gt=0, le=MAX_PASS_HOURS)] = 24,
     min_elevation: float = 0,
 ) -> list[Pass]:
     """List predicted passes of enabled satellites, soonest first.
+
+    Answers 409 with the field ``location`` while the station location is not set.
 
     Args:
         service: The running service.

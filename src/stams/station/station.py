@@ -80,6 +80,30 @@ class Station:
         """Disconnect every device concurrently."""
         await asyncio.gather(*(d.stop() for d in self.devices))
 
+    async def replace_devices(self, candidate: Station) -> None:
+        """Switch to ``candidate``'s devices, restarting only those whose config changed.
+
+        A running supervisor whose ``DeviceConfig`` equals the candidate's by value is
+        kept connected. Every other running supervisor is stopped before the candidate's
+        new supervisors are started, so a changed device releases its port first.
+
+        Args:
+            candidate: A station built from the new settings and not started.
+        """
+        running = {s.name: s for s in self.devices}
+        devices: list[DeviceSupervisor] = []
+        fresh: list[DeviceSupervisor] = []
+        for supervisor in candidate.devices:
+            prior = running.get(supervisor.name)
+            if prior is not None and prior.config == supervisor.config:
+                devices.append(running.pop(supervisor.name))
+            else:
+                devices.append(supervisor)
+                fresh.append(supervisor)
+        await asyncio.gather(*(s.stop() for s in running.values()))
+        self.devices = devices
+        await asyncio.gather(*(s.start() for s in fresh))
+
     def supervisor(self, name: str) -> DeviceSupervisor:
         """Return the supervisor for a configured device.
 

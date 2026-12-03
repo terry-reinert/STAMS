@@ -9,7 +9,8 @@
 # The service listens on server.bind from /var/lib/stams/stams.toml, which is
 # 127.0.0.1:8730 by default. The control API has no authentication; see
 # docs/configuration.md before changing the bind address.
-# Edit stams.toml in /var/lib/stams and run `sudo systemctl restart stams`.
+# Edits to stams.toml in /var/lib/stams are applied within a few seconds; a change
+# to [server] needs `sudo systemctl restart stams`.
 
 [Unit]
 Description=STAMS satellite tracking and monitoring station
