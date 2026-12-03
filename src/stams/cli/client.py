@@ -41,9 +41,7 @@ def _describe(response: httpx.Response) -> str:
         return response.text.strip() or response.reason_phrase
     if isinstance(detail, str):
         return detail
-    if isinstance(detail, list) and all(
-        isinstance(i, dict) and {"field", "message"} <= i.keys() for i in detail
-    ):
+    if isinstance(detail, list) and all(_is_field_error(item) for item in detail):
         return "\n".join(f"{item['field']}: {item['message']}" for item in detail)
     return json.dumps(detail)
 

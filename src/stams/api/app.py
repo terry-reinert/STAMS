@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 import stams
 from stams.api import routes_catalog, routes_events, routes_settings, routes_sources, routes_station
+from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
 from stams.service import Service
@@ -102,7 +103,7 @@ def create_app(service: Service) -> FastAPI:
     app.add_exception_handler(CommandRejected, _rejected)
     app.add_exception_handler(NotImplementedError, _unsupported)
     for module in (routes_catalog, routes_station, routes_sources, routes_settings, routes_events):
-        app.include_router(module.router, prefix=API_PREFIX)
+        app.include_router(module.router, prefix=API_PREFIX, responses=error_responses(422))
     _mount_root(app)
     return app
 
