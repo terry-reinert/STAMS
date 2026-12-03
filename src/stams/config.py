@@ -178,7 +178,7 @@ def load_settings(path: Path) -> Settings:
         raise ConfigError.from_validation(err) from err
 
 
-def save_settings(settings: Settings, path: Path) -> None:
+def save_settings(settings: Settings, path: Path) -> bytes:
     """Write settings atomically: a temporary file is flushed to disk, then renamed.
 
     If any step fails the temporary file is removed, ``path`` is left as it was, and
@@ -187,12 +187,15 @@ def save_settings(settings: Settings, path: Path) -> None:
     Args:
         settings: Settings to persist.
         path: Destination ``stams.toml``.
+
+    Returns:
+        The exact bytes written to ``path``.
     """
-    data = settings.model_dump(mode="json", exclude_none=True)
+    data = tomli_w.dumps(settings.model_dump(mode="json", exclude_none=True)).encode()
     temp = path.with_suffix(".tmp")
     try:
         with temp.open("wb") as handle:
-            tomli_w.dump(data, handle)
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp, path)
@@ -200,6 +203,7 @@ def save_settings(settings: Settings, path: Path) -> None:
         with contextlib.suppress(OSError):
             temp.unlink(missing_ok=True)
         raise
+    return data
 
 
 def driver_registry_for(

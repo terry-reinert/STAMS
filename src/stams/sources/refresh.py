@@ -101,7 +101,7 @@ class RefreshLoop:
             raise EmptyFetch(f"{EMPTY_FETCH}{detail}")
         elements = [r for r in records if isinstance(r, ElementSet)]
         transponders = [r for r in records if isinstance(r, Transponder)]
-        await self._store.upsert_elements(elements)
+        await self._store.upsert_elements(elements, source=source.name)
         await self._store.upsert_transponders(transponders, source=source.name)
         return len(records), len(report.skipped)
 

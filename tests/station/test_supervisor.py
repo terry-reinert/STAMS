@@ -135,22 +135,34 @@ async def test_supervisor_call_failure_faults_and_reraises():
     await sup.stop()
 
 
-@pytest.mark.parametrize(
-    "error",
-    [CommandRejected("frequency out of coverage"), NotImplementedError("subtone not supported")],
-)
-async def test_supervisor_refused_command_keeps_device_connected(error: Exception):
+async def test_supervisor_refused_command_keeps_device_connected():
     async def refuse(_device) -> None:
-        raise error
+        raise CommandRejected("frequency out of coverage")
 
     sup = make()
     await sup.start()
-    with pytest.raises(type(error), match=str(error)):
+    with pytest.raises(CommandRejected, match="frequency out of coverage"):
         await sup.call(refuse)
     assert sup.health.state is DeviceState.CONNECTED
     assert driver_of(sup).closed == 0
     assert sup._reconnect_task is None
     assert await sup.call(lambda d: d.work("after")) == "after"
+    await sup.stop()
+
+
+async def test_supervisor_wraps_not_implemented_as_rejected_and_keeps_device_connected():
+    async def unsupported(_device) -> None:
+        raise NotImplementedError("subtone")
+
+    sup = make()
+    await sup.start()
+    with pytest.raises(CommandRejected, match="dev: not supported") as caught:
+        await sup.call(unsupported)
+    assert caught.value.field is None
+    assert isinstance(caught.value.__cause__, NotImplementedError)
+    assert sup.health.state is DeviceState.CONNECTED
+    assert driver_of(sup).closed == 0
+    assert sup._reconnect_task is None
     await sup.stop()
 
 

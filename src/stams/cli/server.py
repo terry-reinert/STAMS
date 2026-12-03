@@ -165,7 +165,7 @@ async def seed_demo_data(database: Path) -> list[int]:
     db = await open_db(database)
     try:
         store = CatalogStore(db)
-        await store.upsert_elements(records)
+        await store.upsert_elements(records, source="demo")
         await store.upsert_transponders(transponders, source="demo")
     finally:
         await db.close()

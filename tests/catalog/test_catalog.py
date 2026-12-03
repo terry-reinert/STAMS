@@ -53,7 +53,7 @@ def test_apply_override_replaces_only_set_fields() -> None:
 
 
 async def test_override_replaces_single_field(store: CatalogStore) -> None:
-    await store.upsert_elements([make_elements()])
+    await store.upsert_elements([make_elements()], source="alpha")
     await store_transponders(store, [transponder("t-1")])
     config = SatelliteConfig(
         norad_id=ISS, transponders=[TransponderOverride(uuid="t-1", status="inactive")]
@@ -65,7 +65,7 @@ async def test_override_replaces_single_field(store: CatalogStore) -> None:
 
 
 async def test_je9pel_merges_into_matching_satnogs_record(store: CatalogStore) -> None:
-    await store.upsert_elements([make_elements()])
+    await store.upsert_elements([make_elements()], source="alpha")
     await store_transponders(
         store,
         [
@@ -117,7 +117,7 @@ async def test_je9pel_unmatched_stays_separate(store: CatalogStore) -> None:
 async def test_enabled_satellite_without_active_transponder_is_not_trackable(
     store: CatalogStore,
 ) -> None:
-    await store.upsert_elements([make_elements()])
+    await store.upsert_elements([make_elements()], source="alpha")
     await store_transponders(store, [transponder("t-1", status="inactive")])
     [sat] = await make_catalog(store, SatelliteConfig(norad_id=ISS)).enabled()
     assert not sat.trackable
@@ -128,7 +128,7 @@ async def test_trackable_needs_elements_and_active_transponder(store: CatalogSto
     [sat] = await make_catalog(store, SatelliteConfig(norad_id=ISS)).enabled()
     assert sat.elements is None
     assert not sat.trackable
-    await store.upsert_elements([make_elements()])
+    await store.upsert_elements([make_elements()], source="alpha")
     [sat] = await make_catalog(store, SatelliteConfig(norad_id=ISS)).enabled()
     assert sat.trackable
 
@@ -190,7 +190,7 @@ async def test_satellite_unknown_is_none_and_known_unconfigured_is_disabled(
 ) -> None:
     catalog = make_catalog(store)
     assert await catalog.satellite(ISS) is None
-    await store.upsert_elements([make_elements()])
+    await store.upsert_elements([make_elements()], source="alpha")
     sat = await catalog.satellite(ISS)
     assert sat is not None
     assert (sat.name, sat.config.enabled) == ("ISS (ZARYA)", False)
@@ -198,7 +198,8 @@ async def test_satellite_unknown_is_none_and_known_unconfigured_is_disabled(
 
 async def test_search_matches_name_and_number(store: CatalogStore) -> None:
     await store.upsert_elements(
-        [make_elements(), make_elements(norad_id=7530, name="AO-7", source="alpha")]
+        [make_elements(), make_elements(norad_id=7530, name="AO-7", source="alpha")],
+        source="alpha",
     )
     catalog = make_catalog(store, SatelliteConfig(norad_id=7530), SatelliteConfig(norad_id=99999))
     assert [s.norad_id for s in await catalog.search("zarya", enabled_only=False)] == [ISS]
@@ -211,7 +212,9 @@ async def test_search_matches_name_and_number(store: CatalogStore) -> None:
 async def test_search_empty_query_uses_bulk_queries(
     store: CatalogStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await store.upsert_elements([make_elements(norad_id=1), make_elements(norad_id=2)])
+    await store.upsert_elements(
+        [make_elements(norad_id=1), make_elements(norad_id=2)], source="alpha"
+    )
     calls = {"latest_elements": 0, "all_latest_elements": 0, "transponders_for": 0}
     for name in calls:
         original: Callable[..., object] = getattr(store, name)
@@ -229,7 +232,9 @@ async def test_search_empty_query_uses_bulk_queries(
 
 
 async def test_search_result_matches_per_satellite_view(store: CatalogStore) -> None:
-    await store.upsert_elements([make_elements(norad_id=ISS), make_elements(norad_id=7, name="B")])
+    await store.upsert_elements(
+        [make_elements(norad_id=ISS), make_elements(norad_id=7, name="B")], source="alpha"
+    )
     await store_transponders(
         store,
         [

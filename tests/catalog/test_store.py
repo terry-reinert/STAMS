@@ -1,5 +1,6 @@
 """Tests for the catalog store against a real SQLite file."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -81,10 +82,12 @@ async def store(tmp_path: Path) -> AsyncIterator[CatalogStore]:
 
 async def test_latest_elements_prefers_newest_epoch_across_sources(store: CatalogStore) -> None:
     await store.upsert_elements(
-        [
-            make_elements(source="alpha", epoch=T0, fetched_at=T0 + timedelta(hours=5)),
-            make_elements(source="beta", epoch=T0 + timedelta(hours=1), fetched_at=T0),
-        ]
+        [make_elements(source="alpha", epoch=T0, fetched_at=T0 + timedelta(hours=5))],
+        source="alpha",
+    )
+    await store.upsert_elements(
+        [make_elements(source="beta", epoch=T0 + timedelta(hours=1), fetched_at=T0)],
+        source="beta",
     )
     latest = await store.latest_elements(25544)
     assert latest is not None
@@ -92,11 +95,9 @@ async def test_latest_elements_prefers_newest_epoch_across_sources(store: Catalo
 
 
 async def test_latest_elements_tie_prefers_newest_fetch(store: CatalogStore) -> None:
+    await store.upsert_elements([make_elements(source="alpha", fetched_at=T0)], source="alpha")
     await store.upsert_elements(
-        [
-            make_elements(source="alpha", fetched_at=T0),
-            make_elements(source="beta", fetched_at=T0 + timedelta(minutes=10)),
-        ]
+        [make_elements(source="beta", fetched_at=T0 + timedelta(minutes=10))], source="beta"
     )
     latest = await store.latest_elements(25544)
     assert latest is not None
@@ -108,9 +109,9 @@ async def test_latest_elements_unknown_satellite_is_none(store: CatalogStore) ->
 
 
 async def test_upsert_elements_replaces_same_source(store: CatalogStore) -> None:
-    assert await store.upsert_elements([make_elements()]) == 1
+    assert await store.upsert_elements([make_elements()], source="alpha") == 1
     changed = make_elements().model_copy(update={"inclination": 52.0})
-    await store.upsert_elements([changed])
+    await store.upsert_elements([changed], source="alpha")
     latest = await store.latest_elements(25544)
     assert latest is not None
     assert latest.inclination == 52.0
@@ -120,9 +121,95 @@ async def test_upsert_elements_replaces_same_source(store: CatalogStore) -> None
     assert row[0] == 1
 
 
+async def test_upsert_elements_removes_satellites_missing_from_the_fetch(
+    store: CatalogStore,
+) -> None:
+    await store.upsert_elements(
+        [make_elements(norad_id=1), make_elements(norad_id=2, name="TWO")], source="alpha"
+    )
+    await store.upsert_elements([make_elements(norad_id=2, name="TWO")], source="alpha")
+    assert await store.latest_elements(1) is None
+    assert await store.latest_elements(2) is not None
+    assert [n for n, _ in await store.known_satellites()] == [1, 2]
+
+
+async def test_upsert_elements_leaves_other_sources_alone(store: CatalogStore) -> None:
+    await store.upsert_elements([make_elements(norad_id=1, source="beta")], source="beta")
+    await store.upsert_elements([make_elements(norad_id=2)], source="alpha")
+    await store.upsert_elements([make_elements(norad_id=3)], source="alpha")
+    assert await store.latest_elements(1) is not None
+    assert await store.latest_elements(2) is None
+
+
+async def test_upsert_elements_drop_keeps_other_sources_row_for_the_same_satellite(
+    store: CatalogStore,
+) -> None:
+    await store.upsert_elements([make_elements(norad_id=1, source="alpha")], source="alpha")
+    await store.upsert_elements([make_elements(norad_id=1, source="beta")], source="beta")
+    await store.upsert_elements([make_elements(norad_id=2, source="alpha")], source="alpha")
+    latest = await store.latest_elements(1)
+    assert latest is not None
+    assert latest.source == "beta"
+    async with store.db.execute("SELECT source FROM elements WHERE norad_id = 1") as cursor:
+        assert await cursor.fetchall() == [("beta",)]
+
+
+async def test_upsert_elements_empty_fetch_removes_nothing(store: CatalogStore) -> None:
+    await store.upsert_elements([make_elements(norad_id=1)], source="alpha")
+    assert await store.upsert_elements([], source="alpha") == 0
+    assert await store.latest_elements(1) is not None
+
+
+async def test_upsert_elements_rejects_record_from_another_source(store: CatalogStore) -> None:
+    await store.upsert_elements([make_elements(norad_id=1)], source="alpha")
+    with pytest.raises(ValueError, match="'beta', not 'alpha'"):
+        await store.upsert_elements([make_elements(norad_id=2, source="beta")], source="alpha")
+    assert await store.latest_elements(2) is None
+    assert await store.latest_elements(1) is not None
+
+
+async def test_writes_are_serialized_so_a_status_commit_cannot_split_a_replace(
+    store: CatalogStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await store.upsert_transponders([make_transponder("t-1")], source="catalog-a")
+    real_executemany = store.db.executemany
+    inside_replace = asyncio.Event()
+    release = asyncio.Event()
+
+    async def paused_executemany(sql: str, params: object) -> object:
+        result = await real_executemany(sql, params)  # type: ignore[arg-type]
+        if "INSERT OR REPLACE INTO transponders" in sql:
+            inside_replace.set()
+            await release.wait()
+        return result
+
+    monkeypatch.setattr(store.db, "executemany", paused_executemany)
+    replace = asyncio.create_task(
+        store.upsert_transponders([make_transponder("t-2")], source="catalog-a")
+    )
+    await inside_replace.wait()
+    status = asyncio.create_task(
+        store.set_source_status(
+            SourceStatus(
+                name="other",
+                last_ok=None,
+                last_error=None,
+                last_attempt=None,
+                halted=False,
+                message="",
+            )
+        )
+    )
+    done, _ = await asyncio.wait({status}, timeout=0.05)
+    assert not done
+    release.set()
+    await asyncio.gather(replace, status)
+    assert [t.uuid for t in await store.transponders_for(25544)] == ["t-2"]
+
+
 async def test_elements_round_trip_preserves_aware_datetimes(store: CatalogStore) -> None:
     original = make_elements()
-    await store.upsert_elements([original])
+    await store.upsert_elements([original], source="alpha")
     assert await store.latest_elements(25544) == original
 
 
@@ -130,9 +217,12 @@ async def test_all_latest_elements_returns_newest_per_satellite(store: CatalogSt
     await store.upsert_elements(
         [
             make_elements(norad_id=1, source="alpha", epoch=T0),
-            make_elements(norad_id=1, source="beta", epoch=T0 + timedelta(hours=2)),
             make_elements(norad_id=2, source="alpha", epoch=T0),
-        ]
+        ],
+        source="alpha",
+    )
+    await store.upsert_elements(
+        [make_elements(norad_id=1, source="beta", epoch=T0 + timedelta(hours=2))], source="beta"
     )
     latest = await store.all_latest_elements()
     assert set(latest) == {1, 2}
@@ -145,14 +235,16 @@ async def test_all_latest_elements_empty(store: CatalogStore) -> None:
 
 
 async def test_upsert_with_empty_list_is_noop(store: CatalogStore) -> None:
-    assert await store.upsert_elements([]) == 0
+    assert await store.upsert_elements([], source="alpha") == 0
     assert await store.upsert_transponders([], source="catalog-a") == 0
 
 
 async def test_known_satellites_survive_and_last_writer_wins(store: CatalogStore) -> None:
-    await store.upsert_elements([make_elements(norad_id=7, name="OLD NAME")])
-    await store.upsert_elements([make_elements(norad_id=7, name="NEW NAME", source="beta")])
-    await store.upsert_elements([make_elements(norad_id=3, name="THREE")])
+    await store.upsert_elements([make_elements(norad_id=7, name="OLD NAME")], source="alpha")
+    await store.upsert_elements(
+        [make_elements(norad_id=7, name="NEW NAME", source="beta")], source="beta"
+    )
+    await store.upsert_elements([make_elements(norad_id=3, name="THREE")], source="alpha")
     assert await store.known_satellites() == [(3, "THREE"), (7, "NEW NAME")]
 
 
@@ -193,8 +285,14 @@ async def test_upsert_transponders_leaves_other_sources_alone(store: CatalogStor
     other = make_transponder("b-1").model_copy(update={"source": "catalog-b"})
     await store.upsert_transponders([other], source="catalog-b")
     await store.upsert_transponders([make_transponder("t-1")], source="catalog-a")
-    await store.upsert_transponders([], source="catalog-a")
-    assert [t.uuid for t in await store.transponders_for(25544)] == ["b-1"]
+    await store.upsert_transponders([make_transponder("t-2")], source="catalog-a")
+    assert sorted(t.uuid for t in await store.transponders_for(25544)) == ["b-1", "t-2"]
+
+
+async def test_upsert_transponders_empty_fetch_removes_nothing(store: CatalogStore) -> None:
+    await store.upsert_transponders([make_transponder("t-1")], source="catalog-a")
+    assert await store.upsert_transponders([], source="catalog-a") == 0
+    assert [t.uuid for t in await store.transponders_for(25544)] == ["t-1"]
 
 
 async def test_upsert_transponders_rejects_record_from_another_source(

@@ -30,9 +30,14 @@ class PttForbidden(PermissionError):  # noqa: N818 - name fixed by the station i
         self.policy = policy
 
 
-def _check_rotor_target(name: str, caps: object, target: AzEl) -> None:
+def _rotator_capabilities(name: str, caps: object) -> RotatorCapabilities:
     if not isinstance(caps, RotatorCapabilities):
         raise CommandRejected(f"{name}: not a rotator")
+    return caps
+
+
+def _check_rotor_target(name: str, caps: object, target: AzEl) -> None:
+    caps = _rotator_capabilities(name, caps)
     axes = (
         ("azimuth", target.azimuth_deg, caps.az_min_deg, caps.az_max_deg),
         ("elevation", target.elevation_deg, caps.el_min_deg, caps.el_max_deg),
@@ -180,8 +185,14 @@ class Station:
         await supervisor.call(lambda d: d.set_position(target))
 
     async def rotor_position(self, name: str) -> AzEl:
-        """Read a rotator's current pointing direction from the driver."""
-        return await self.supervisor(name).call(lambda d: d.get_position())
+        """Read a rotator's current pointing direction from the driver.
+
+        Raises:
+            CommandRejected: The device is not a rotator; the driver is not called.
+        """
+        supervisor = self.supervisor(name)
+        _rotator_capabilities(name, supervisor.device.capabilities)
+        return await supervisor.call(lambda d: d.get_position())
 
     async def manual_park(self, name: str) -> None:
         """Send a rotator to its home position."""

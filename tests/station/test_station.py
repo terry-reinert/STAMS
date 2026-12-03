@@ -225,6 +225,17 @@ async def test_station_manual_rotor_accepts_targets_on_the_limits():
     await station.stop()
 
 
+async def test_station_rotor_position_reads_a_rotator_and_refuses_a_radio():
+    station = await started(make_settings())
+    assert await station.rotor_position("g5500") == AzEl(azimuth_deg=0, elevation_deg=0)
+    radio = driver(station, "ic9100")
+    with pytest.raises(CommandRejected, match="ic9100: not a rotator"):
+        await station.rotor_position("ic9100")
+    assert radio.commands == []
+    assert station.supervisor("ic9100").health.state.value == "connected"
+    await station.stop()
+
+
 async def test_station_unknown_device_name_is_clear_key_error():
     station = Station(make_settings, RADIOS, ROTATORS)
     with pytest.raises(KeyError, match=r"unknown device 'nope'.*ic9100"):

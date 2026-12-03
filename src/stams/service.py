@@ -31,7 +31,7 @@ from stams.drivers.health import DeviceHealth
 from stams.errors import ConfigError
 from stams.predict.observer import Observer
 from stams.predict.passes import Pass, find_passes
-from stams.settings_watch import UNREADABLE, FileStamp, same_content, stamp_file
+from stams.settings_watch import UNREADABLE, FileStamp, same_content, stamp_file, stamp_written
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
 from stams.sources.refresh import RefreshLoop
 from stams.sources.registry import (
@@ -259,8 +259,8 @@ class Service:
             self.settings = load_settings(self._settings_path)
         else:
             self.settings = default_settings()
-            save_settings(self.settings, self._settings_path)
-            stamp = self._stamp()
+            written = save_settings(self.settings, self._settings_path)
+            stamp = stamp_written(self._settings_path, written)
             _LOG.info("no settings file at %s; wrote defaults", self._settings_path)
         self._file_stamp = self._seen_stamp = stamp
 
@@ -407,8 +407,8 @@ class Service:
             self._require_started()
             current = self._settings_on_disk()
             prepared = prepare_settings(self._validated_merge(current, build(current)), self._now)
-            save_settings(prepared.settings, self._settings_path)
-            self._file_stamp = self._seen_stamp = self._stamp()
+            written = save_settings(prepared.settings, self._settings_path)
+            self._file_stamp = self._seen_stamp = stamp_written(self._settings_path, written)
             await self._apply_settings(prepared)
             return prepared.settings
 

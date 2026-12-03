@@ -151,7 +151,11 @@ async def test_rotor_position_follows_goto(
 
 async def test_rotor_position_errors(api: httpx.AsyncClient, service: Service) -> None:
     assert (await api.get("/devices/nope/position")).status_code == 404
-    assert (await api.get("/devices/radio/position")).status_code == 422
+    wrong_kind = await api.get("/devices/radio/position")
+    assert wrong_kind.status_code == 422
+    assert wrong_kind.json() == {
+        "detail": [{"field": "path.name", "message": "device 'radio' is not a rotator"}]
+    }
     await service.station.supervisor("rot").stop()
     assert (await api.get("/devices/rot/position")).status_code == 409
 
@@ -159,7 +163,9 @@ async def test_rotor_position_errors(api: httpx.AsyncClient, service: Service) -
 async def test_manual_control_on_wrong_device_kind_is_422(api: httpx.AsyncClient) -> None:
     rotor = await api.post("/devices/radio/rotor", json={"azimuth_deg": 1, "elevation_deg": 1})
     assert rotor.status_code == 422
-    assert rotor.json()["detail"][0]["field"] == "path.name"
+    assert rotor.json()["detail"] == [
+        {"field": "path.name", "message": "device 'radio' is not a rotator"}
+    ]
     freq = await api.post("/devices/rot/frequency", json={"vfo": "main", "hz": 1})
     assert freq.status_code == 422
     assert freq.json()["detail"][0]["field"] == "path.name"
@@ -180,7 +186,7 @@ async def test_unsupported_command_is_422_and_device_stays_connected(service: Se
     app = create_app(service)
 
     async def unsupported(device: Any) -> None:
-        raise NotImplementedError("radio: subtone not supported")
+        raise NotImplementedError("subtone")
 
     @app.post("/probe/subtone")
     async def probe() -> None:
@@ -190,10 +196,21 @@ async def test_unsupported_command_is_422_and_device_stays_connected(service: Se
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post("/probe/subtone")
     assert response.status_code == 422
-    assert response.json() == {
-        "detail": [{"field": "body", "message": "radio: subtone not supported"}]
-    }
+    assert response.json() == {"detail": [{"field": "body", "message": "radio: not supported"}]}
     assert service.station.supervisor("radio").health.state is DeviceState.CONNECTED
+
+
+async def test_not_implemented_outside_a_device_call_is_a_server_error(service: Service) -> None:
+    app = create_app(service)
+
+    @app.post("/probe/unfinished")
+    async def probe() -> None:
+        raise NotImplementedError("not written yet")
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/probe/unfinished")
+    assert response.status_code == 500
 
 
 async def test_manual_control_unknown_device_404(api: httpx.AsyncClient) -> None:

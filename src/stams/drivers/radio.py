@@ -107,9 +107,10 @@ class Radio(Protocol):
       timeout can hang shutdown.
     - A method raises ``stams.drivers.errors.CommandRejected`` when the device
       refuses the input (frequency out of coverage, unsupported mode) and
-      ``NotImplementedError`` for an optional command the device lacks; both leave
-      the device connected. Let link faults (``OSError``, ``TimeoutError``)
-      propagate: the supervisor then marks the device faulted and reconnects.
+      ``NotImplementedError`` for an optional command the device lacks, which the
+      supervisor turns into ``CommandRejected``; both leave the device connected. Let
+      link faults (``OSError``, ``TimeoutError``) propagate: the supervisor then marks
+      the device faulted and reconnects.
     - ``health()`` is synchronous and returns cached state; it never touches the link.
     - ``capabilities`` may depend on the settings given to the constructor.
     - ``settings_model`` is a pydantic model; the UI renders its JSON schema.

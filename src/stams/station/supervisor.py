@@ -117,8 +117,10 @@ class DeviceSupervisor:
     async def call[T](self, fn: Callable[[Any], Awaitable[T]]) -> T:
         """Run ``fn(device)`` exclusively, faulting the device if the link fails.
 
-        A refused command (``CommandRejected`` or ``NotImplementedError``) is re-raised
-        and leaves the device connected. Any other exception marks the device faulted,
+        A refused command (``CommandRejected``) is re-raised and leaves the device
+        connected. A ``NotImplementedError`` from the driver is re-raised as
+        ``CommandRejected`` saying the device does not support the command, and also
+        leaves the device connected. Any other exception marks the device faulted,
         closes it, and starts reconnecting before it is re-raised.
 
         Args:
@@ -129,8 +131,7 @@ class DeviceSupervisor:
 
         Raises:
             DeviceUnavailable: The device is not connected; the driver is not touched.
-            CommandRejected: The device refused the input.
-            NotImplementedError: The device does not support the command.
+            CommandRejected: The device refused the input or does not support the command.
         """
         async with self._lock:
             state = self._health.state
@@ -138,8 +139,10 @@ class DeviceSupervisor:
                 raise DeviceUnavailable(f"{self.name}: device is {state.value}")
             try:
                 return await fn(self.device)
-            except CommandRejected, NotImplementedError:
+            except CommandRejected:
                 raise
+            except NotImplementedError as err:
+                raise CommandRejected(f"{self.name}: not supported") from err
             except Exception as err:
                 self._set_state(DeviceState.FAULTED, str(err))
                 await self._close_after_fault()

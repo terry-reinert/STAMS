@@ -1,6 +1,7 @@
 """Tests for service lifecycle, settings updates, and pass listing."""
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -69,6 +70,24 @@ async def test_start_creates_default_toml_when_missing(
         assert (data_dir / "stams.db").exists()
         assert (data_dir / "cache").is_dir()
         assert "location is not set" in caplog.text
+    finally:
+        await service.stop()
+
+
+async def test_default_settings_are_stamped_from_the_written_bytes(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(path: Path, previous: object = None) -> None:
+        raise OSError("stamping read refused")
+
+    monkeypatch.setattr(service_module, "stamp_file", refuse)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        written = service.settings_path.read_bytes()
+        assert service._file_stamp is not None
+        assert service._file_stamp.sha256 == hashlib.sha256(written).hexdigest()
+        assert service._seen_stamp == service._file_stamp
     finally:
         await service.stop()
 
@@ -146,7 +165,7 @@ async def test_passes_lists_enabled_satellites_sorted_by_aos(
     await service.start()
     try:
         elements, _ = parse_omm_csv(CSV.read_text(), "fixture", FETCHED)
-        await service.store.upsert_elements(elements)
+        await service.store.upsert_elements(elements, source="fixture")
 
         passes = await service.passes()
 
@@ -639,3 +658,42 @@ async def test_modify_settings_builds_on_hand_edits_not_seen_yet(two_devices: Se
     saved = load_settings(service.settings_path)
     assert [d.name for d in saved.devices] == ["a", "b", "hand", "api"]
     assert saved == service.settings
+
+
+def after_saving(monkeypatch: pytest.MonkeyPatch, action: Any) -> None:
+    real = service_module.save_settings
+
+    def save_then_act(settings: Settings, path: Path) -> bytes:
+        written = real(settings, path)
+        action()
+        return written
+
+    monkeypatch.setattr(service_module, "save_settings", save_then_act)
+
+
+async def test_unreadable_file_right_after_a_save_does_not_fail_the_write(
+    two_devices: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    after_saving(monkeypatch, lambda: refuse_reading(monkeypatch, service.settings_path))
+    updated = await service.update_settings({"tick_rate_hz": 2.0})
+    monkeypatch.undo()
+    assert updated.tick_rate_hz == 2.0
+    assert service.settings.tick_rate_hz == 2.0
+    assert load_settings(service.settings_path).tick_rate_hz == 2.0
+    queue = service.events.subscribe()
+    await service.check_settings_file()
+    assert queue.empty()
+
+
+async def test_external_write_right_after_a_save_is_not_recorded_as_the_services_own(
+    two_devices: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    edit = 'ptt_policy = "manual"\n' + TWO_DEVICES
+
+    after_saving(monkeypatch, lambda: service.settings_path.write_text(edit))
+    await service.update_settings({"tick_rate_hz": 2.0})
+    monkeypatch.undo()
+    await service.check_settings_file()
+    assert service.settings.ptt_policy is PttPolicy.MANUAL
