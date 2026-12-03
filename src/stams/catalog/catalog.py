@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from stams.catalog.models import Satellite, Transponder
+from stams.catalog.models import ElementSet, Satellite, Transponder
 from stams.catalog.store import CatalogStore
 from stams.config import SatelliteConfig, Settings, TransponderOverride
 
@@ -76,21 +76,36 @@ class Catalog:
     def _configs(self) -> dict[int, SatelliteConfig]:
         return {config.norad_id: config for config in self._settings_provider().satellites}
 
-    async def _build(
-        self, norad_id: int, names: dict[int, str], config: SatelliteConfig
+    def _view(
+        self,
+        norad_id: int,
+        name: str | None,
+        config: SatelliteConfig,
+        elements: ElementSet | None,
+        records: list[Transponder],
     ) -> Satellite:
-        elements = await self._store.latest_elements(norad_id)
-        merged = merge_transponders(await self._store.transponders_for(norad_id))
         overrides = {o.uuid: o for o in config.transponders}
         transponders = [
-            apply_override(t, overrides[t.uuid]) if t.uuid in overrides else t for t in merged
+            apply_override(t, overrides[t.uuid]) if t.uuid in overrides else t
+            for t in merge_transponders(records)
         ]
         return Satellite(
             norad_id=norad_id,
-            name=names.get(norad_id, f"NORAD {norad_id}"),
+            name=name if name is not None else f"NORAD {norad_id}",
             elements=elements,
             transponders=transponders,
             config=config,
+        )
+
+    async def _build(
+        self, norad_id: int, names: dict[int, str], config: SatelliteConfig
+    ) -> Satellite:
+        return self._view(
+            norad_id,
+            names.get(norad_id),
+            config,
+            await self._store.latest_elements(norad_id),
+            await self._store.transponders_for(norad_id),
         )
 
     async def _names(self) -> dict[int, str]:
@@ -127,6 +142,8 @@ class Catalog:
         """
         names = await self._names()
         configs = self._configs()
+        elements = await self._store.all_latest_elements()
+        transponders = await self._store.all_transponders()
         needle = query.casefold()
         found = []
         for norad_id in sorted(names.keys() | configs.keys()):
@@ -135,5 +152,13 @@ class Catalog:
                 continue
             name = names.get(norad_id, f"NORAD {norad_id}")
             if needle in name.casefold() or needle in str(norad_id):
-                found.append(await self._build(norad_id, names, config))
+                found.append(
+                    self._view(
+                        norad_id,
+                        names.get(norad_id),
+                        config,
+                        elements.get(norad_id),
+                        transponders.get(norad_id, []),
+                    )
+                )
         return found
