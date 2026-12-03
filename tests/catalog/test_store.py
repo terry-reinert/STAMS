@@ -141,6 +141,19 @@ async def test_upsert_elements_leaves_other_sources_alone(store: CatalogStore) -
     assert await store.latest_elements(2) is None
 
 
+async def test_upsert_elements_drop_keeps_other_sources_row_for_the_same_satellite(
+    store: CatalogStore,
+) -> None:
+    await store.upsert_elements([make_elements(norad_id=1, source="alpha")], source="alpha")
+    await store.upsert_elements([make_elements(norad_id=1, source="beta")], source="beta")
+    await store.upsert_elements([make_elements(norad_id=2, source="alpha")], source="alpha")
+    latest = await store.latest_elements(1)
+    assert latest is not None
+    assert latest.source == "beta"
+    async with store.db.execute("SELECT source FROM elements WHERE norad_id = 1") as cursor:
+        assert await cursor.fetchall() == [("beta",)]
+
+
 async def test_upsert_elements_empty_fetch_removes_nothing(store: CatalogStore) -> None:
     await store.upsert_elements([make_elements(norad_id=1)], source="alpha")
     assert await store.upsert_elements([], source="alpha") == 0
@@ -272,8 +285,14 @@ async def test_upsert_transponders_leaves_other_sources_alone(store: CatalogStor
     other = make_transponder("b-1").model_copy(update={"source": "catalog-b"})
     await store.upsert_transponders([other], source="catalog-b")
     await store.upsert_transponders([make_transponder("t-1")], source="catalog-a")
-    await store.upsert_transponders([], source="catalog-a")
-    assert [t.uuid for t in await store.transponders_for(25544)] == ["b-1"]
+    await store.upsert_transponders([make_transponder("t-2")], source="catalog-a")
+    assert sorted(t.uuid for t in await store.transponders_for(25544)) == ["b-1", "t-2"]
+
+
+async def test_upsert_transponders_empty_fetch_removes_nothing(store: CatalogStore) -> None:
+    await store.upsert_transponders([make_transponder("t-1")], source="catalog-a")
+    assert await store.upsert_transponders([], source="catalog-a") == 0
+    assert [t.uuid for t in await store.transponders_for(25544)] == ["t-1"]
 
 
 async def test_upsert_transponders_rejects_record_from_another_source(

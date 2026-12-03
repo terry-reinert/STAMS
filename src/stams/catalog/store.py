@@ -123,6 +123,8 @@ class CatalogStore:
 
         Records are inserted or replaced by UUID, then every stored record of ``source``
         whose UUID is not in ``records`` is deleted. Other sources' records are untouched.
+        An empty ``records`` writes and removes nothing, so a failed or empty fetch
+        cannot wipe a source.
 
         Args:
             records: The source's complete current set of transponders.
@@ -138,6 +140,8 @@ class CatalogStore:
             if record.source != source:
                 msg = f"transponder {record.uuid} is from {record.source!r}, not {source!r}"
                 raise ValueError(msg)
+        if not records:
+            return 0
         fetched_at = _encode_time(datetime.now(UTC))
         rows = [(r.uuid, r.norad_id, r.source, r.model_dump_json(), fetched_at) for r in records]
         async with self._write_lock:
