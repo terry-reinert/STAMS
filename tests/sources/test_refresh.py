@@ -352,10 +352,10 @@ async def test_store_failure_for_one_source_does_not_stop_others(
     healthy = FakeTransponderSource("b")
     real_upsert = store.upsert_elements
 
-    async def failing_upsert(records: list[ElementSet]) -> int:
-        if records and records[0].source == "a":
+    async def failing_upsert(records: list[ElementSet], *, source: str) -> int:
+        if source == "a":
             raise RuntimeError("disk full")
-        return await real_upsert(records)
+        return await real_upsert(records, source=source)
 
     monkeypatch.setattr(store, "upsert_elements", failing_upsert)
     with caplog.at_level(logging.ERROR, logger="stams.sources"):

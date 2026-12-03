@@ -183,7 +183,7 @@ async def point_rotor(service: ServiceDep, name: str, target: AzEl) -> Response:
 @router.get("/devices/{name}/position", responses=error_responses(404, 409, 422))
 async def rotor_position(service: ServiceDep, name: str) -> AzEl:
     """Read a rotator's current azimuth and elevation from the device."""
-    _require_rotator(supervisor_or_404(service, name))
+    supervisor_or_404(service, name)
     return await service.station.rotor_position(name)
 
 

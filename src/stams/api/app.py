@@ -58,10 +58,6 @@ async def _rejected(request: Request, exc: Exception) -> JSONResponse:
     return _field_errors(FieldError(field=field, message=str(exc)))
 
 
-async def _unsupported(request: Request, exc: Exception) -> JSONResponse:
-    return _field_errors(FieldError(field="body", message=str(exc)))
-
-
 async def _ptt_forbidden(request: Request, exc: Exception) -> JSONResponse:
     return _error(403, "ptt_policy is never")
 
@@ -113,7 +109,6 @@ def create_app(service: Service) -> FastAPI:
     app.add_exception_handler(LocationUnset, _location_unset)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(CommandRejected, _rejected)
-    app.add_exception_handler(NotImplementedError, _unsupported)
     for module in (routes_catalog, routes_station, routes_sources, routes_settings, routes_events):
         app.include_router(module.router, prefix=API_PREFIX, responses=error_responses(422))
     _mount_root(app)

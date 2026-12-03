@@ -1,5 +1,6 @@
 """Persistence for element sets, transponders, and source status."""
 
+import asyncio
 from datetime import UTC, datetime
 
 import aiosqlite
@@ -27,40 +28,77 @@ def _decode_time(value: str | None) -> datetime | None:
 
 
 class CatalogStore:
-    """Reads and writes catalog data on an open database connection."""
+    """Reads and writes catalog data on an open database connection.
+
+    Every write holds one lock, so a multi-statement replace on the shared connection
+    cannot interleave with another writer's commit or rollback.
+    """
 
     def __init__(self, db: aiosqlite.Connection) -> None:
         """Wrap a connection returned by ``stams.db.open_db``."""
         self.db = db
+        self._write_lock = asyncio.Lock()
 
-    async def upsert_elements(self, records: list[ElementSet]) -> int:
-        """Insert or replace element sets keyed by satellite and source.
+    async def upsert_elements(self, records: list[ElementSet], *, source: str) -> int:
+        """Replace one source's element sets with ``records`` in one transaction.
 
-        Also records each satellite's name, so names persist if a source drops it.
+        Records are inserted or replaced by satellite and source, then every stored
+        element set of ``source`` whose satellite is not in ``records`` is deleted.
+        Other sources' element sets are untouched. An empty ``records`` writes and
+        removes nothing, so a failed or empty fetch cannot wipe a source. Each
+        satellite's name is also recorded and kept even if a source drops the satellite.
 
         Args:
-            records: Element sets to store.
+            records: The source's complete current set of element sets.
+            source: Name of the source that produced ``records``.
 
         Returns:
             Number of records written.
+
+        Raises:
+            ValueError: A record belongs to a different source; nothing is written.
         """
         for record in records:
-            await self.db.execute(
-                "INSERT OR REPLACE INTO elements "
-                "(norad_id, source, epoch, fetched_at, omm_json) VALUES (?, ?, ?, ?, ?)",
-                (
-                    record.norad_id,
-                    record.source,
-                    _encode_time(record.epoch),
-                    _encode_time(record.fetched_at),
-                    record.model_dump_json(),
-                ),
+            if record.source != source:
+                msg = f"element set {record.norad_id} is from {record.source!r}, not {source!r}"
+                raise ValueError(msg)
+        if not records:
+            return 0
+        rows = [
+            (
+                r.norad_id,
+                r.source,
+                _encode_time(r.epoch),
+                _encode_time(r.fetched_at),
+                r.model_dump_json(),
             )
-            await self.db.execute(
-                "INSERT OR REPLACE INTO satellite_names (norad_id, name, source) VALUES (?, ?, ?)",
-                (record.norad_id, record.object_name, record.source),
-            )
-        await self.db.commit()
+            for r in records
+        ]
+        names = [(r.norad_id, r.object_name, r.source) for r in records]
+        kept = {r.norad_id for r in records}
+        async with self._write_lock:
+            async with self.db.execute(
+                "SELECT norad_id FROM elements WHERE source = ?", (source,)
+            ) as cursor:
+                stale = [(n, source) for (n,) in await cursor.fetchall() if n not in kept]
+            try:
+                await self.db.executemany(
+                    "INSERT OR REPLACE INTO elements "
+                    "(norad_id, source, epoch, fetched_at, omm_json) VALUES (?, ?, ?, ?, ?)",
+                    rows,
+                )
+                await self.db.executemany(
+                    "INSERT OR REPLACE INTO satellite_names (norad_id, name, source) "
+                    "VALUES (?, ?, ?)",
+                    names,
+                )
+                await self.db.executemany(
+                    "DELETE FROM elements WHERE norad_id = ? AND source = ?", stale
+                )
+            except BaseException:
+                await self.db.rollback()
+                raise
+            await self.db.commit()
         return len(records)
 
     async def latest_elements(self, norad_id: int) -> ElementSet | None:
@@ -102,22 +140,23 @@ class CatalogStore:
                 raise ValueError(msg)
         fetched_at = _encode_time(datetime.now(UTC))
         rows = [(r.uuid, r.norad_id, r.source, r.model_dump_json(), fetched_at) for r in records]
-        async with self.db.execute(
-            "SELECT uuid FROM transponders WHERE source = ?", (source,)
-        ) as cursor:
-            stored = {row[0] for row in await cursor.fetchall()}
-        stale = [(uuid,) for uuid in stored - {r.uuid for r in records}]
-        try:
-            await self.db.executemany(
-                "INSERT OR REPLACE INTO transponders "
-                "(uuid, norad_id, source, record_json, fetched_at) VALUES (?, ?, ?, ?, ?)",
-                rows,
-            )
-            await self.db.executemany("DELETE FROM transponders WHERE uuid = ?", stale)
-        except BaseException:
-            await self.db.rollback()
-            raise
-        await self.db.commit()
+        async with self._write_lock:
+            async with self.db.execute(
+                "SELECT uuid FROM transponders WHERE source = ?", (source,)
+            ) as cursor:
+                stored = {row[0] for row in await cursor.fetchall()}
+            stale = [(uuid,) for uuid in stored - {r.uuid for r in records}]
+            try:
+                await self.db.executemany(
+                    "INSERT OR REPLACE INTO transponders "
+                    "(uuid, norad_id, source, record_json, fetched_at) VALUES (?, ?, ?, ?, ?)",
+                    rows,
+                )
+                await self.db.executemany("DELETE FROM transponders WHERE uuid = ?", stale)
+            except BaseException:
+                await self.db.rollback()
+                raise
+            await self.db.commit()
         return len(records)
 
     async def transponders_for(self, norad_id: int) -> list[Transponder]:
@@ -141,20 +180,21 @@ class CatalogStore:
 
     async def set_source_status(self, status: SourceStatus) -> None:
         """Insert or replace the status row for one source."""
-        await self.db.execute(
-            "INSERT OR REPLACE INTO source_status "
-            "(name, last_ok, last_error, last_attempt, halted, message) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                status.name,
-                _encode_time(status.last_ok),
-                status.last_error,
-                _encode_time(status.last_attempt),
-                int(status.halted),
-                status.message,
-            ),
-        )
-        await self.db.commit()
+        async with self._write_lock:
+            await self.db.execute(
+                "INSERT OR REPLACE INTO source_status "
+                "(name, last_ok, last_error, last_attempt, halted, message) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    status.name,
+                    _encode_time(status.last_ok),
+                    status.last_error,
+                    _encode_time(status.last_attempt),
+                    int(status.halted),
+                    status.message,
+                ),
+            )
+            await self.db.commit()
 
     async def source_statuses(self) -> list[SourceStatus]:
         """Return the status of every known source, ordered by name."""

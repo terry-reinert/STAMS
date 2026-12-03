@@ -146,7 +146,7 @@ async def test_passes_lists_enabled_satellites_sorted_by_aos(
     await service.start()
     try:
         elements, _ = parse_omm_csv(CSV.read_text(), "fixture", FETCHED)
-        await service.store.upsert_elements(elements)
+        await service.store.upsert_elements(elements, source="fixture")
 
         passes = await service.passes()
 
@@ -639,3 +639,42 @@ async def test_modify_settings_builds_on_hand_edits_not_seen_yet(two_devices: Se
     saved = load_settings(service.settings_path)
     assert [d.name for d in saved.devices] == ["a", "b", "hand", "api"]
     assert saved == service.settings
+
+
+def after_saving(monkeypatch: pytest.MonkeyPatch, action: Any) -> None:
+    real = service_module.save_settings
+
+    def save_then_act(settings: Settings, path: Path) -> bytes:
+        written = real(settings, path)
+        action()
+        return written
+
+    monkeypatch.setattr(service_module, "save_settings", save_then_act)
+
+
+async def test_unreadable_file_right_after_a_save_does_not_fail_the_write(
+    two_devices: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    after_saving(monkeypatch, lambda: refuse_reading(monkeypatch, service.settings_path))
+    updated = await service.update_settings({"tick_rate_hz": 2.0})
+    monkeypatch.undo()
+    assert updated.tick_rate_hz == 2.0
+    assert service.settings.tick_rate_hz == 2.0
+    assert load_settings(service.settings_path).tick_rate_hz == 2.0
+    queue = service.events.subscribe()
+    await service.check_settings_file()
+    assert queue.empty()
+
+
+async def test_external_write_right_after_a_save_is_not_recorded_as_the_services_own(
+    two_devices: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    edit = 'ptt_policy = "manual"\n' + TWO_DEVICES
+
+    after_saving(monkeypatch, lambda: service.settings_path.write_text(edit))
+    await service.update_settings({"tick_rate_hz": 2.0})
+    monkeypatch.undo()
+    await service.check_settings_file()
+    assert service.settings.ptt_policy is PttPolicy.MANUAL

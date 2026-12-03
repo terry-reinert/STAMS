@@ -30,7 +30,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/config.py` settings models, `stams.toml` load and atomic save, driver and device-reference validation
 - `src/stams/errors.py` `field_path`, `FieldError`, and `ConfigError`: the one field-path format behind every 422 body
 - `src/stams/db.py` SQLite connection setup and schema
-- `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
+- `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status; writes serialized by one lock, and each source's records replaced wholesale
 - `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL callsign fill-in, operator overrides, search
 - `src/stams/sources/base.py` source protocols, `SourceHalted`, `SourceUnavailable`, and the cached polite HTTP fetcher
 - `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
@@ -60,7 +60,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
 - `src/stams/api/routes_settings.py` settings get and patch routes
 - `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
-- `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits
+- `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits, taken from the written bytes after a save
 - `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections, `passes` and `LocationUnset`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
 - `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands

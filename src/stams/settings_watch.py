@@ -41,6 +41,24 @@ def stamp_file(path: Path, previous: FileStamp | None = None) -> FileStamp | Non
     return FileStamp(stat.st_mtime_ns, stat.st_size, digest)
 
 
+def stamp_written(path: Path, data: bytes) -> FileStamp:
+    """Return the stamp of ``path`` just after ``data`` was written to it.
+
+    Size and SHA-256 come from ``data``, so a later write by another process cannot be
+    mistaken for this one. The modification time is read from the file; if that fails
+    it is recorded as ``-1``, which never matches, so the next check reads the file.
+
+    Args:
+        path: File that was written.
+        data: The bytes written to it.
+    """
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+    except OSError:
+        mtime_ns = -1
+    return FileStamp(mtime_ns, len(data), hashlib.sha256(data).hexdigest())
+
+
 def same_content(first: FileStamp | None, second: FileStamp | None) -> bool:
     """Return True when both stamps describe the same bytes, or both files are absent."""
     if first is None or second is None:

@@ -45,18 +45,28 @@ missing callsign and is then dropped. A JE9PEL transponder with no such match is
 kept as a transponder of its own. Operator overrides in `stams.toml` take precedence
 over every source.
 
-Each successful download replaces that source's transponders: a transponder the
-source no longer lists is removed from the database. A download that yields no
-records at all replaces nothing: the stored records stay, the status message starts
+Each successful download replaces that source's records: a transponder or element
+set the source no longer lists is removed from the database, while records from other
+sources are kept. A satellite's name stays known after its last element set is
+removed. All database writes are serialized, so one source's replace cannot be split
+by another source's commit. A download that yields no records at all replaces nothing: the stored records stay, the status message starts
 with `empty:` (and says how many records were skipped, if any), and the source is
 retried at its next interval without halting. A response whose body is empty or only
 whitespace is treated the same way as an unreachable server: it is never cached, and
 the status message starts with `unavailable:`. A SatNOGS response that is not a JSON
 list is likewise not cached. A cache file dated in the future is treated as stale.
 JE9PEL lines carry no
-identifier, so STAMS builds one from the catalog number, the low edges of the uplink
-and downlink, and the mode. It stays the same when lines are added or removed, so an
-override keyed by it keeps its target.
+identifier, so STAMS builds one from the catalog number, the low and high edges of the
+uplink and downlink, the mode, and the first 8 hex characters of the SHA-256 of the
+description (the name and mode). A missing frequency counts as 0 and a missing mode
+as `none`. It has the form
+`je9pel:{norad}:{up_low}:{up_high}:{down_low}:{down_high}:{mode}:{hash}`, for example
+`je9pel:7530:432125000:432175000:145925000:145975000:ssb-cw:1a2b3c4d`. It stays the
+same when lines are added, removed, or reordered, or when a callsign or status
+changes, so an override keyed by it keeps its target. Renaming a satellite in the
+list changes its ids. Ids in any other form are replaced on the next download, because
+each download replaces the source's transponders, so an override keyed by an old id
+must be updated.
 
 ## Politeness
 

@@ -4,6 +4,7 @@ Columns, without a header row: name, NORAD number, uplink, downlink, beacon, mod
 callsign, status. Frequencies are in MHz.
 """
 
+import hashlib
 import logging
 import math
 import re
@@ -50,15 +51,29 @@ def _mode_slug(mode: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", mode.lower()).strip("-") or "none"
 
 
+def _row_id(
+    norad: str,
+    up: tuple[int, int, bool] | None,
+    down: tuple[int, int, bool] | None,
+    mode: str,
+    description: str,
+) -> str:
+    edges = [str(edge) for band in (up, down) for edge in (band[:2] if band else (0, 0))]
+    digest = hashlib.sha256(description.encode()).hexdigest()[:8]
+    return ":".join((SOURCE_NAME, norad, *edges, _mode_slug(mode), digest))
+
+
 def parse_je9pel_row(fields: list[str], fetched_at: datetime) -> Transponder | None:
     """Map one JE9PEL CSV row to a ``Transponder``.
 
-    The UUID is ``je9pel:{norad}:{uplink_low_hz}:{downlink_low_hz}:{mode}``, with 0 for
-    a missing frequency and ``none`` for a missing mode. The downlink falls back to the
-    beacon. The mode is lowercased with each run of other characters replaced by ``-``.
-    These fields identify the radio channel, so the UUID survives lines being added,
-    removed, or reordered, and edits to the name, callsign, or status. Operator
-    overrides keyed by it keep their target across weekly downloads.
+    The UUID is ``je9pel:{norad}:{uplink_low_hz}:{uplink_high_hz}:{downlink_low_hz}:
+    {downlink_high_hz}:{mode}:{hash}`` (one string, no space), with 0 for a missing
+    frequency and ``none`` for a missing mode. The downlink falls back to the beacon.
+    The mode is lowercased with each run of other characters replaced by ``-``. The
+    hash is the first 8 hex characters of the SHA-256 of the description, so rows that
+    share every frequency edge and the mode still get distinct ids. The UUID survives
+    lines being added, removed, or reordered, and edits to the callsign or status.
+    Operator overrides keyed by it keep their target across weekly downloads.
 
     Args:
         fields: Row columns. Rows shorter than eight columns are padded with empty strings.
@@ -82,18 +97,11 @@ def parse_je9pel_row(fields: list[str], fetched_at: datetime) -> Transponder | N
     down = _parse_mhz(downlink or beacon)
     if up is None and down is None:
         return None
+    description = f"{name} {mode}".strip()
     return Transponder(
-        uuid=":".join(
-            (
-                SOURCE_NAME,
-                norad,
-                str(up[0] if up else 0),
-                str(down[0] if down else 0),
-                _mode_slug(mode),
-            )
-        ),
+        uuid=_row_id(norad, up, down, mode, description),
         norad_id=int(norad),
-        description=f"{name} {mode}".strip(),
+        description=description,
         kind="transponder" if up and down else "transmitter",
         uplink_low_hz=up[0] if up else None,
         uplink_high_hz=up[1] if up else None,

@@ -65,7 +65,7 @@ async def service(tmp_path: Path, settings_toml: str) -> AsyncIterator[Service]:
         await svc.start()
         try:
             elements, _ = parse_omm_csv(CSV.read_text(), "fixture", FETCHED)
-            await svc.store.upsert_elements(elements)
+            await svc.store.upsert_elements(elements, source="fixture")
             await svc.store.upsert_transponders([make_transponder()], source="catalog-a")
             yield svc
         finally:

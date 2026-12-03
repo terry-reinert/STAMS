@@ -24,7 +24,8 @@ FIXTURE = Path(__file__).parent / "fixtures" / "stams.toml"
 def test_round_trip_preserves_all_fields(tmp_path: Path) -> None:
     original = load_settings(FIXTURE)
     target = tmp_path / "stams.toml"
-    save_settings(original, target)
+    written = save_settings(original, target)
+    assert written == target.read_bytes()
     assert load_settings(target) == original
     assert not target.with_suffix(".tmp").exists()
 

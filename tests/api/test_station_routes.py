@@ -180,7 +180,7 @@ async def test_unsupported_command_is_422_and_device_stays_connected(service: Se
     app = create_app(service)
 
     async def unsupported(device: Any) -> None:
-        raise NotImplementedError("radio: subtone not supported")
+        raise NotImplementedError("subtone")
 
     @app.post("/probe/subtone")
     async def probe() -> None:
@@ -190,10 +190,21 @@ async def test_unsupported_command_is_422_and_device_stays_connected(service: Se
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.post("/probe/subtone")
     assert response.status_code == 422
-    assert response.json() == {
-        "detail": [{"field": "body", "message": "radio: subtone not supported"}]
-    }
+    assert response.json() == {"detail": [{"field": "body", "message": "radio: not supported"}]}
     assert service.station.supervisor("radio").health.state is DeviceState.CONNECTED
+
+
+async def test_not_implemented_outside_a_device_call_is_a_server_error(service: Service) -> None:
+    app = create_app(service)
+
+    @app.post("/probe/unfinished")
+    async def probe() -> None:
+        raise NotImplementedError("not written yet")
+
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post("/probe/unfinished")
+    assert response.status_code == 500
 
 
 async def test_manual_control_unknown_device_404(api: httpx.AsyncClient) -> None:

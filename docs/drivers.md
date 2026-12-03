@@ -41,7 +41,8 @@ downlink role.
    - Raise `stams.drivers.errors.CommandRejected` when the device refuses the input:
      frequency out of coverage, unsupported mode, position out of range.
    - Raise `NotImplementedError` for an optional capability the device lacks, such
-     as `set_subtone` on a radio without CTCSS.
+     as `set_subtone` on a radio without CTCSS. The supervisor turns it into a
+     `CommandRejected` reading `<name>: not supported`.
    - Let I/O errors propagate (`OSError`, `TimeoutError`) for link faults. Do not
      catch them to return a default.
 4. **`health()` is synchronous and returns cached state.** Update the cached
@@ -61,7 +62,7 @@ and classifies what they raise.
 | Raised | Result |
 | --- | --- |
 | `CommandRejected` | Re-raised to the caller. The device stays connected. |
-| `NotImplementedError` | Re-raised to the caller. The device stays connected. |
+| `NotImplementedError` | Re-raised as `CommandRejected("<name>: not supported")`. The device stays connected. |
 | Anything else | The device is marked faulted, closed, and reconnected with backoff. |
 
 Anything else includes bugs in your driver, so a stray `KeyError` reconnects the
