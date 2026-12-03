@@ -9,8 +9,9 @@ import pytest
 from stams.catalog.models import ElementSet, Satellite, Transponder
 from stams.catalog.omm import parse_omm_csv
 from stams.config import Location, SatelliteConfig
+from stams.predict import passes as passes_module
 from stams.predict.observer import Observer
-from stams.predict.passes import Pass, find_passes, pass_points
+from stams.predict.passes import CULMINATE, RISE, SET, Pass, find_passes, pass_points
 from stams.predict.propagate import look_at, satellite_from_elements
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "celestrak_amateur_sample.csv"
@@ -284,3 +285,31 @@ def test_permanently_visible_satellite_reports_window_pass(
     assert passes[0].aos == iss.epoch
     assert passes[0].los == iss.epoch + horizon
     assert passes[0].max_elevation_deg > 40.0
+
+
+@pytest.mark.parametrize("lower_first", [True, False])
+def test_pass_with_two_culminations_is_kept(
+    iss: ElementSet, observer: Observer, monkeypatch: pytest.MonkeyPatch, lower_first: bool
+) -> None:
+    sat = _satellite(iss)
+    original = _first_pass(observer, iss)
+    lower = original.aos + (original.max_time - original.aos) / 4
+    if lower_first:
+        culminations = [lower, original.max_time]
+    else:
+        culminations = [
+            original.max_time,
+            original.max_time + (original.los - original.max_time) / 2,
+        ]
+    events = [(original.aos, RISE)]
+    events += [(when, CULMINATE) for when in culminations]
+    events.append((original.los, SET))
+    monkeypatch.setattr(passes_module, "_events", lambda *_args: events)
+
+    found = find_passes(observer, sat, original.aos - timedelta(minutes=5), DAY, 0.0)
+
+    assert len(found) == 1
+    assert _within_a_second(found[0].aos, original.aos)
+    assert _within_a_second(found[0].los, original.los)
+    assert _within_a_second(found[0].max_time, original.max_time)
+    assert found[0].max_elevation_deg == pytest.approx(original.max_elevation_deg, abs=0.01)
