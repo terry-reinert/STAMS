@@ -25,25 +25,28 @@ _IMPLIED_DECIMAL = re.compile(r"([+-]?)(\d+)([+-]\d)")
 
 
 def decode_catalog_number(field: str) -> int:
-    """Decode a five-character catalog field, classic or Alpha-5.
+    """Decode a catalog field, classic or Alpha-5.
 
     Args:
-        field: Catalog field from a TLE line; surrounding whitespace is ignored.
+        field: Catalog field from a TLE line. Surrounding whitespace is ignored, so
+            a space-padded classic field such as ``" 7530"`` is accepted. The Alpha-5
+            form must be exactly five characters.
 
     Returns:
         The catalog number.
 
     Raises:
-        ValueError: If the field is not five characters, uses a letter outside
-            the Alpha-5 alphabet, or has non-digits after the first character.
+        ValueError: If the field is empty or longer than five characters, uses a
+            letter outside the Alpha-5 alphabet, or has non-digits after the first
+            character of an Alpha-5 field.
     """
     text = field.strip()
+    if text.isascii() and text.isdigit() and len(text) <= CATALOG_FIELD_LENGTH:
+        return int(text)
     digits = text[1:]
     if len(text) != CATALOG_FIELD_LENGTH or not (digits.isascii() and digits.isdigit()):
-        msg = f"invalid catalog number field {field!r}: expected five characters"
+        msg = f"invalid catalog number field {field!r}: expected 1-5 digits or Alpha-5"
         raise ValueError(msg)
-    if text[0].isascii() and text[0].isdigit():
-        return int(text)
     letter_index = ALPHA5_LETTERS.find(text[0])
     if letter_index < 0:
         msg = f"invalid catalog number field {field!r}: {text[0]!r} is not an Alpha-5 letter"
@@ -238,7 +241,7 @@ class _TleSplitter:
         self._flush_pending()
 
     def _on_line1(self, number: int, line: str) -> None:
-        name = self._name[1].strip() if self._name is not None else ""
+        name = self._name[1].strip().removeprefix("0 ").strip() if self._name else ""
         self._name = None
         self._flush_pending()
         self._line1 = (number, line, name)

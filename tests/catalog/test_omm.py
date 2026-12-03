@@ -170,15 +170,22 @@ def test_tle_empty_text_yields_nothing() -> None:
 
 @pytest.mark.parametrize(
     ("field", "expected"),
-    [("25544", 25544), ("00000", 0), ("A0465", 100465), (" A0465 ", 100465), ("Z9999", 339999)],
+    [
+        ("25544", 25544),
+        ("00000", 0),
+        (" 7530", 7530),
+        ("7530", 7530),
+        ("1", 1),
+        ("A0465", 100465),
+        (" A0465 ", 100465),
+        ("Z9999", 339999),
+    ],
 )
 def test_decode_catalog_number(field: str, expected: int) -> None:
     assert decode_catalog_number(field) == expected
 
 
-@pytest.mark.parametrize(
-    "field", ["I0001", "O0001", "a0465", "", "1234", "123456", "A04x5", "AB465"]
-)
+@pytest.mark.parametrize("field", ["I0001", "O0001", "a0465", "", "123456", "A04x5", "AB465"])
 def test_decode_catalog_number_rejects_invalid(field: str) -> None:
     with pytest.raises(ValueError, match="catalog"):
         decode_catalog_number(field)
@@ -213,3 +220,57 @@ def test_to_omm_dict_initializes_satrec() -> None:
     satrec = Satrec()
     omm.initialize(satrec, fields)
     assert satrec.satnum == 100465
+
+
+def _make_tle_lines(catalog_field: str) -> tuple[str, str]:
+    """Return ISS-like element lines with the catalog field swapped and checksums fixed."""
+    base1, base2 = _tle_lines()[1], _tle_lines()[2]
+    body1 = base1[:2] + catalog_field + base1[7:68]
+    body2 = base2[:2] + catalog_field + base2[7:68]
+    return body1 + str(_checksum(body1)), body2 + str(_checksum(body2))
+
+
+def test_tle_space_padded_catalog_number() -> None:
+    line1, line2 = _make_tle_lines(" 7530")
+    assert line1.startswith("1  7530U")
+    records, report = parse_tle_text(f"AO-7\n{line1}\n{line2}\n", "nasabare", FETCHED_AT)
+    assert report.skipped == []
+    assert records[0].norad_id == 7530
+
+
+def test_tle_zero_prefixed_name_is_stripped() -> None:
+    lines = _tle_lines()
+    text = "\n".join(["0 ISS (ZARYA)", *lines[1:3]])
+    records, _ = parse_tle_text(text, "nasabare", FETCHED_AT)
+    assert records[0].object_name == "ISS (ZARYA)"
+
+
+def test_tle_crlf_line_endings() -> None:
+    text = "\r\n".join(_tle_lines()) + "\r\n"
+    records, report = parse_tle_text(text, "nasabare", FETCHED_AT)
+    assert report.skipped == []
+    assert [r.norad_id for r in records] == [25544, 27607, 100465]
+    assert records[0].object_name == "ISS (ZARYA)"
+
+
+def test_tle_name_trailing_whitespace_is_trimmed() -> None:
+    lines = _tle_lines()
+    lines[0] = "ISS (ZARYA)      "
+    records, _ = parse_tle_text("\n".join(lines), "nasabare", FETCHED_AT)
+    assert records[0].object_name == "ISS (ZARYA)"
+
+
+def test_tle_line_1_without_line_2_is_skipped_and_reported() -> None:
+    lines = _tle_lines()
+    del lines[2]
+    records, report = parse_tle_text("\n".join(lines), "nasabare", FETCHED_AT)
+    assert {r.norad_id for r in records} == {27607, 100465}
+    assert len(report.skipped) == 1
+    assert "no line 2" in report.skipped[0]
+
+
+def test_tle_trailing_line_1_at_end_of_text_is_reported() -> None:
+    lines = _tle_lines()[:2]
+    records, report = parse_tle_text("\n".join(lines), "nasabare", FETCHED_AT)
+    assert records == []
+    assert len(report.skipped) == 1
