@@ -5,12 +5,13 @@ import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 from pydantic import BaseModel
 
-from stams.catalog.models import ElementSet, ParseReport, Transponder
+from stams.catalog.models import ElementSet, ParseReport, SourceStatus, Transponder
 from stams.catalog.store import CatalogStore
 from stams.db import open_db
 from stams.sources.base import PoliteFetcher, SourceHalted
@@ -248,3 +249,32 @@ async def test_store_failure_for_one_source_does_not_stop_others(
     assert len(await store.transponders_for(25544)) == 1
     assert "a" in caplog.text
     assert (await status_of(store, "a")).last_error == "disk full"
+
+
+async def test_on_status_reports_each_save_with_stored_count(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    seen: list[tuple[str, str, int]] = []
+    sources: list[Any] = [FakeElementSource("el")]
+    loop = RefreshLoop(
+        sources,
+        store,
+        fetcher,
+        now=lambda: T0,
+        on_status=lambda status, stored: seen.append((status.name, status.message, stored)),
+    )
+    await loop.run_once(T0)
+    assert seen[0][2] == 0
+    assert seen[-1] == ("el", "1 records, 1 skipped", 1)
+
+
+async def test_failing_on_status_callback_does_not_stop_refresh(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    def boom(status: SourceStatus, stored: int) -> None:
+        raise RuntimeError("listener broke")
+
+    sources: list[Any] = [FakeElementSource("el")]
+    loop = RefreshLoop(sources, store, fetcher, now=lambda: T0, on_status=boom)
+    await loop.run_once(T0)
+    assert (await status_of(store, "el")).last_ok == T0

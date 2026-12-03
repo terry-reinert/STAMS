@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 _LOG = logging.getLogger("stams.api")
@@ -27,10 +28,17 @@ class EventHub:
         self._queues.discard(queue)
 
     def publish(self, event: dict[str, Any]) -> None:
-        """Put ``event`` on every subscriber queue.
+        """Put a timestamped copy of ``event`` on every subscriber queue.
 
-        A subscriber whose queue is full misses the event and a warning is logged.
+        A ``time`` key (UTC ISO 8601) is added when missing. A subscriber whose queue
+        is full misses the event and a warning is logged.
+
+        Raises:
+            ValueError: The event has no ``type``.
         """
+        if "type" not in event:
+            raise ValueError(f"event has no 'type': {event!r}")
+        event = {"time": datetime.now(UTC).isoformat(), **event}
         for queue in self._queues:
             try:
                 queue.put_nowait(event)

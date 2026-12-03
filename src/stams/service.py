@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from stams import __version__
 from stams.api.events import EventHub
 from stams.catalog.catalog import Catalog
+from stams.catalog.models import SourceStatus
 from stams.catalog.store import CatalogStore
 from stams.config import (
     DEFAULT_SOURCES,
@@ -25,6 +26,7 @@ from stams.config import (
     save_settings,
 )
 from stams.db import open_db
+from stams.drivers.health import DeviceHealth
 from stams.predict.observer import Observer
 from stams.predict.passes import Pass, find_passes
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
@@ -173,7 +175,9 @@ class Service:
             self.store = CatalogStore(self._db)
             self.catalog = Catalog(self.store, lambda: self.settings)
             fetcher = PoliteFetcher(cache_dir, self.http_client, USER_AGENT, now=self._now)
-            self.refresh = RefreshLoop(sources, self.store, fetcher, now=self._now)
+            self.refresh = RefreshLoop(
+                sources, self.store, fetcher, now=self._now, on_status=self._publish_status
+            )
             self._station = self._build_station()
             await self._station.start()
             self._refresh_task = asyncio.create_task(self.refresh.run_forever())
@@ -215,8 +219,27 @@ class Service:
             raise RuntimeError("service is not started; call start() first")
         return self._station
 
+    @property
+    def started(self) -> bool:
+        """True between a successful ``start`` and the next ``stop``."""
+        return self._started
+
     def _build_station(self) -> Station:
-        return Station(lambda: self.settings, load_plugins(RADIOS), load_plugins(ROTATORS))
+        station = Station(lambda: self.settings, load_plugins(RADIOS), load_plugins(ROTATORS))
+        for supervisor in station.devices:
+            supervisor.on_health(self._publish_health)
+        return station
+
+    def _publish_health(self, name: str, health: DeviceHealth) -> None:
+        data = {"name": name, **health.model_dump(mode="json")}
+        self.events.publish({"type": "device.health", "data": data})
+
+    def _publish_status(self, status: SourceStatus, stored: int) -> None:
+        self.events.publish({"type": "source.status", "data": status.model_dump(mode="json")})
+        if stored > 0:
+            self.events.publish(
+                {"type": "catalog.updated", "data": {"source": status.name, "records": stored}}
+            )
 
     async def stop(self) -> None:
         """Stop the refresh loop and station, then close the database and an owned client.

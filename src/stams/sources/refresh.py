@@ -22,6 +22,7 @@ class RefreshLoop:
         fetcher: PoliteFetcher,
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        on_status: Callable[[SourceStatus, int], None] | None = None,
     ) -> None:
         """Create a loop.
 
@@ -30,7 +31,10 @@ class RefreshLoop:
             store: Where records and statuses are written.
             fetcher: Polite fetcher handed to every source.
             now: Clock returning the current UTC time.
+            on_status: Called as ``(status, records_stored)`` after each status is saved;
+                the count is zero except after a successful fetch.
         """
+        self._on_status = on_status
         self._sources = sources
         self._store = store
         self._fetcher = fetcher
@@ -57,9 +61,15 @@ class RefreshLoop:
             ),
         )
 
-    async def _save(self, status: SourceStatus) -> None:
+    async def _save(self, status: SourceStatus, stored: int = 0) -> None:
         (await self._load())[status.name] = status
         await self._store.set_source_status(status)
+        if self._on_status is None:
+            return
+        try:
+            self._on_status(status, stored)
+        except Exception:
+            _LOG.exception("status callback failed for source %s", status.name)
 
     def _due(
         self, source: ElementSource | TransponderSource, status: SourceStatus, now: datetime
@@ -82,6 +92,7 @@ class RefreshLoop:
     async def _run_source(self, source: ElementSource | TransponderSource, now: datetime) -> None:
         attempted = (await self._status(source.name)).model_copy(update={"last_attempt": now})
         await self._save(attempted)
+        stored = 0
         try:
             stored, skipped = await self._fetch_and_store(source)
         except SourceHalted as exc:
@@ -96,7 +107,7 @@ class RefreshLoop:
                 "halted": False,
                 "message": f"{stored} records, {skipped} skipped",
             }
-        await self._save((await self._status(source.name)).model_copy(update=update))
+        await self._save((await self._status(source.name)).model_copy(update=update), stored)
 
     async def _run_isolated(
         self, source: ElementSource | TransponderSource, now: datetime, *, only_if_due: bool

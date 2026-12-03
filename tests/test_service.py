@@ -186,7 +186,8 @@ async def test_update_settings_merges_saves_and_publishes(
         assert load_settings(tmp_path / "stams.toml") == updated
         assert service.observer.topos.latitude.degrees == 41.0
         assert service.station is station
-        assert queue.get_nowait() == {"type": "settings.changed", "data": {"changed": ["location"]}}
+        event = queue.get_nowait()
+        assert (event["type"], event["data"]) == ("settings.changed", {"changed": ["location"]})
     finally:
         await service.stop()
 
@@ -205,7 +206,9 @@ async def test_update_settings_rebuilds_station_when_devices_change(
         )
         assert service.station is not before
         assert [d.name for d in service.station.devices] == ["r1"]
-        assert queue.get_nowait()["data"] == {"changed": ["devices"]}
+        events = [queue.get_nowait() for _ in range(queue.qsize())]
+        changed = [e["data"] for e in events if e["type"] == "settings.changed"]
+        assert changed == [{"changed": ["devices"]}]
     finally:
         await service.stop()
 
@@ -243,3 +246,21 @@ async def test_update_settings_after_stop_leaves_file_untouched(
         await service.update_settings({"tick_rate_hz": 2.0})
     assert (tmp_path / "stams.toml").read_bytes() == before
     assert service.settings is original
+
+
+async def test_device_health_changes_are_published(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        await service.update_settings({"devices": [{"name": "sim", "driver": "sim"}]})
+        queue = service.events.subscribe()
+        await service.station.supervisor("sim").stop()
+        event = queue.get_nowait()
+        assert event["type"] == "device.health"
+        assert event["data"]["name"] == "sim"
+        assert event["data"]["state"] == "disconnected"
+    finally:
+        await service.stop()
