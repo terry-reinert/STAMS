@@ -39,6 +39,11 @@ def _describe(response: httpx.Response) -> str:
         return detail
     if isinstance(detail, dict) and {"field", "message"} <= detail.keys():
         return f"{detail['field']}: {detail['message']}"
+    if isinstance(detail, list) and all(isinstance(i, dict) and "msg" in i for i in detail):
+        return "\n".join(
+            ".".join(str(part) for part in item.get("loc", [])) + f": {item['msg']}"
+            for item in detail
+        )
     return json.dumps(detail)
 
 
@@ -79,7 +84,10 @@ class ApiClient:
             raise ApiError(response.status_code, _describe(response))
         if response.status_code == httpx.codes.NO_CONTENT:
             return None
-        return response.json()
+        try:
+            return response.json()
+        except ValueError as err:
+            raise ApiError(response.status_code, "response was not JSON") from err
 
     def get(self, path: str, **params: Any) -> Any:
         """GET ``path`` with query parameters."""
@@ -92,11 +100,3 @@ class ApiClient:
     def patch(self, path: str, json: Any) -> Any:
         """PATCH a JSON body."""
         return self._send("PATCH", path, json=json)
-
-    def put(self, path: str, json: Any) -> Any:
-        """PUT a JSON body."""
-        return self._send("PUT", path, json=json)
-
-    def delete(self, path: str) -> Any:
-        """DELETE ``path``."""
-        return self._send("DELETE", path)

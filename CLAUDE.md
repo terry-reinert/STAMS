@@ -56,6 +56,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings`, `passes`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
 - `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
+- `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
 - `tests/` tests, mirroring the package structure
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char

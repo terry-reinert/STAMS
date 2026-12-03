@@ -10,11 +10,11 @@ from typing import Any
 import httpx
 import pytest
 import respx
+import uvicorn
 from typer.testing import CliRunner
 
 from stams.catalog.models import ElementSet
 from stams.catalog.store import CatalogStore
-from stams.cli import main as cli_main
 from stams.cli.main import app
 from stams.db import open_db
 
@@ -236,7 +236,7 @@ class _FakeUvicorn:
 @pytest.fixture
 def fake_uvicorn(monkeypatch: pytest.MonkeyPatch) -> _FakeUvicorn:
     fake = _FakeUvicorn()
-    monkeypatch.setattr(cli_main.uvicorn, "run", fake)
+    monkeypatch.setattr(uvicorn, "run", fake)
     return fake
 
 
@@ -289,3 +289,55 @@ def test_demo_writes_config_and_seeds_elements(tmp_path: Path, fake_uvicorn: _Fa
     elements = asyncio.run(stored())
     assert 25544 in elements
     assert {s["norad_id"] for s in config["satellites"]} == set(elements)
+
+
+def test_demo_refuses_to_overwrite_existing_config(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn
+) -> None:
+    config = tmp_path / "stams.toml"
+    config.write_bytes(b"# mine\n")
+    result = runner.invoke(app, ["demo", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 1
+    assert f"error: {config} exists; demo will not overwrite it" in result.stderr
+    assert config.read_bytes() == b"# mine\n"
+    assert not fake_uvicorn.calls
+
+
+def test_passes_empty_prints_friendly_line() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/passes").respond(json=[])
+        result = runner.invoke(app, ["passes", "--hours", "6", "--min-el", "30"])
+    assert result.exit_code == 0, result.output
+    assert "No passes in the next 6 hours above 30 degrees." in result.stdout
+    assert "Satellite" not in result.stdout
+
+
+def test_error_detail_list_body_renders() -> None:
+    detail = [{"loc": ["body", "hz"], "msg": "Input should be a valid integer", "type": "x"}]
+    with respx.mock:
+        respx.post(f"{BASE}/devices/vhf/frequency").respond(422, json={"detail": detail})
+        result = runner.invoke(app, ["radio", "freq", "vhf", "main", "1"])
+    assert result.exit_code == 1
+    assert "error: body.hz: Input should be a valid integer" in result.stderr
+
+
+def test_non_json_success_body_exits_1() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/passes").respond(200, text="<html>")
+        result = runner.invoke(app, ["passes"])
+    assert result.exit_code == 1
+    assert "error: response was not JSON" in result.stderr
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "localhost", "[::1]"])
+def test_loopback_hosts_do_not_warn(tmp_path: Path, fake_uvicorn: _FakeUvicorn, host: str) -> None:
+    result = runner.invoke(app, ["serve", "--bind", f"{host}:8730", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "Warning" not in result.stderr
+
+
+@pytest.mark.parametrize("bind", ["::1", "127.0.0.1:0", "127.0.0.1:70000"])
+def test_serve_rejects_bad_bind(tmp_path: Path, fake_uvicorn: _FakeUvicorn, bind: str) -> None:
+    result = runner.invoke(app, ["serve", "--bind", bind, "--data-dir", str(tmp_path)])
+    assert result.exit_code != 0
+    assert not fake_uvicorn.calls

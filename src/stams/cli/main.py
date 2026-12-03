@@ -12,34 +12,23 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import typer
-import uvicorn
 from rich.console import Console
 from rich.table import Table
 
-from stams.api.app import create_app
-from stams.catalog.omm import parse_omm_csv
-from stams.catalog.store import CatalogStore
 from stams.cli.client import ApiClient, ApiError
-from stams.config import (
-    DEFAULT_SOURCES,
-    ConfigError,
-    DeviceConfig,
-    Location,
-    RolesConfig,
-    SatelliteConfig,
-    Settings,
-    SourceConfig,
-    default_data_dir,
-    load_settings,
-    save_settings,
+from stams.cli.server import (
+    DEFAULT_BIND,
+    demo_settings,
+    fail,
+    run_server,
+    saved_bind,
+    seed_elements,
 )
-from stams.db import open_db
-from stams.drivers.radio import Mode, Role, Vfo
+from stams.config import default_data_dir, save_settings
+from stams.drivers.radio import Mode, Vfo
 from stams.service import Service
 
 DEFAULT_URL = "http://127.0.0.1:8730"
-DEFAULT_BIND = "127.0.0.1:8730"
-LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 STALE_FOOTNOTE = "* elements older than 30 days"
 
 app = typer.Typer(no_args_is_help=True, help="Control a STAMS satellite ground station.")
@@ -146,10 +135,13 @@ def passes(
     """Show upcoming passes of enabled satellites."""
     with _api(ctx) as api:
         data = api.get("/passes", hours=hours, min_elevation=min_el)
-    _emit(ctx, data, _render_passes)
+    _emit(ctx, data, lambda d: _render_passes(d, hours, min_el))
 
 
-def _render_passes(data: list[dict[str, Any]]) -> None:
+def _render_passes(data: list[dict[str, Any]], hours: float, min_el: float) -> None:
+    if not data:
+        typer.echo(f"No passes in the next {hours:g} hours above {min_el:g} degrees.")
+        return
     rows = []
     for p in data:
         aos = datetime.fromisoformat(p["aos"])
@@ -343,39 +335,6 @@ def radio_mode(
     _confirm(ctx, f"{name}: {vfo.value} set to {mode.value}")
 
 
-def _fail(message: str) -> typer.Exit:
-    typer.echo(f"error: {message}", err=True)
-    return typer.Exit(1)
-
-
-def _split_bind(bind: str) -> tuple[str, int]:
-    host, _, port = bind.rpartition(":")
-    if not host or not port.isdigit():
-        raise typer.BadParameter(f"expected HOST:PORT, got {bind!r}", param_hint="--bind")
-    return host.strip("[]"), int(port)
-
-
-def _saved_bind(data_dir: Path) -> str:
-    path = data_dir / "stams.toml"
-    if not path.exists():
-        return DEFAULT_BIND
-    try:
-        return load_settings(path).server.bind
-    except ConfigError as err:
-        raise _fail(str(err)) from err
-
-
-def _run_server(service: Service, bind: str) -> None:
-    host, port = _split_bind(bind)
-    if host not in LOOPBACK_HOSTS:
-        typer.echo(
-            f"Warning: STAMS has no authentication; binding to {host} exposes "
-            "control of your station to the network.",
-            err=True,
-        )
-    uvicorn.run(create_app(service), host=host, port=port, log_level="info")
-
-
 @app.command()
 def serve(
     data_dir: DataDirOption = None,
@@ -385,48 +344,7 @@ def serve(
 ) -> None:
     """Run the STAMS server."""
     directory = data_dir or default_data_dir()
-    _run_server(Service(directory), bind or _saved_bind(directory))
-
-
-def _demo_settings(norad_ids: list[int]) -> Settings:
-    both = [Role.UPLINK, Role.DOWNLINK]
-    return Settings(
-        location=Location(name="Demo site", latitude=39.0, longitude=-98.0, elevation_m=400),
-        devices=[
-            DeviceConfig(
-                name="hf",
-                driver="sim",
-                roles=both,
-                settings={"coverage_mhz": [(1.8, 54)], "full_duplex": False},
-            ),
-            DeviceConfig(
-                name="vhf",
-                driver="sim",
-                roles=both,
-                settings={"coverage_mhz": [(144, 148), (430, 450)]},
-            ),
-            DeviceConfig(name="rotor", driver="sim", roles=[Role.ROTATOR]),
-        ],
-        roles=RolesConfig(
-            preference={
-                Role.UPLINK: ["vhf", "hf"],
-                Role.DOWNLINK: ["vhf", "hf"],
-                Role.ROTATOR: ["rotor"],
-            }
-        ),
-        sources=[SourceConfig(name=name, enabled=False) for name in DEFAULT_SOURCES],
-        satellites=[SatelliteConfig(norad_id=n) for n in norad_ids],
-    )
-
-
-async def _seed_elements(database: Path, csv_text: str) -> list[int]:
-    records, _ = parse_omm_csv(csv_text, "demo", datetime.now(UTC))
-    db = await open_db(database)
-    try:
-        await CatalogStore(db).upsert_elements(records)
-    finally:
-        await db.close()
-    return sorted({r.norad_id for r in records})
+    run_server(Service(directory), bind or saved_bind(directory))
 
 
 @app.command()
@@ -436,9 +354,12 @@ def demo(
 ) -> None:
     """Run a self-contained demo: simulated radios and rotator, no network access."""
     directory = data_dir or Path(tempfile.mkdtemp(prefix="stams-demo-"))
+    config_path = directory / "stams.toml"
+    if config_path.exists():
+        raise fail(f"{config_path} exists; demo will not overwrite it")
     directory.mkdir(parents=True, exist_ok=True)
     csv_text = (resources.files("stams") / "demo_elements.csv").read_text(encoding="utf-8")
-    norad_ids = asyncio.run(_seed_elements(directory / "stams.db", csv_text))
-    save_settings(_demo_settings(norad_ids), directory / "stams.toml")
+    norad_ids = asyncio.run(seed_elements(directory / "stams.db", csv_text))
+    save_settings(demo_settings(norad_ids), config_path)
     typer.echo(f"Demo data directory: {directory}", err=True)
-    _run_server(Service(directory), bind)
+    run_server(Service(directory), bind)
