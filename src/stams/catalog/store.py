@@ -129,6 +129,16 @@ class CatalogStore:
             rows = await cursor.fetchall()
         return [Transponder.model_validate_json(row[0]) for row in rows]
 
+    async def all_transponders(self) -> dict[int, list[Transponder]]:
+        """Return every stored transponder grouped by catalog number, each group by UUID."""
+        async with self.db.execute("SELECT record_json FROM transponders ORDER BY uuid") as cursor:
+            rows = await cursor.fetchall()
+        grouped: dict[int, list[Transponder]] = {}
+        for row in rows:
+            record = Transponder.model_validate_json(row[0])
+            grouped.setdefault(record.norad_id, []).append(record)
+        return grouped
+
     async def set_source_status(self, status: SourceStatus) -> None:
         """Insert or replace the status row for one source."""
         await self.db.execute(

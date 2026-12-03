@@ -7,7 +7,6 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from importlib import resources
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -22,7 +21,7 @@ from stams.cli.server import (
     demo_settings,
     fail,
     run_server,
-    seed_elements,
+    seed_demo_data,
 )
 from stams.config import default_data_dir, save_settings
 from stams.drivers.radio import Mode, Vfo
@@ -359,8 +358,7 @@ def demo(
     if config_path.exists():
         raise fail(f"{config_path} exists; demo will not overwrite it")
     directory.mkdir(parents=True, exist_ok=True)
-    csv_text = (resources.files("stams") / "demo_elements.csv").read_text(encoding="utf-8")
-    norad_ids = asyncio.run(seed_elements(directory / "stams.db", csv_text))
+    norad_ids = asyncio.run(seed_demo_data(directory / "stams.db"))
     save_settings(demo_settings(norad_ids), config_path)
     typer.echo(f"Demo data directory: {directory}", err=True)
     check_settings(directory)
