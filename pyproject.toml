@@ -37,7 +37,11 @@ dev = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-filterwarnings = ["error"]
+filterwarnings = [
+  "error",
+  # skyfield's find_events sets ndarray.dtype, deprecated in NumPy 2.5; remove once skyfield fixes it.
+  "ignore:Setting the dtype on a NumPy array has been deprecated:DeprecationWarning",
+]
 
 [tool.ty.rules]
 possibly-unresolved-reference = "error"
