@@ -53,6 +53,9 @@ possibly-missing-import = "error"
 division-by-zero = "error"
 redundant-cast = "error"
 
+[project.scripts]
+stams = "stams.cli.main:app"
+
 [project.entry-points."stams.radios"]
 sim = "stams.drivers.sim_radio:SimRadio"
 

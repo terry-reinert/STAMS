@@ -29,7 +29,18 @@ uv sync
 uv run pytest -q
 ```
 
-Usage documentation will be added as features land.
+## Running
+
+```sh
+uv run stams demo      # simulated radios and rotator, bundled elements, no network
+uv run stams serve     # run against your own data directory and stams.toml
+uv run stams passes    # upcoming passes from a running server
+```
+
+`stams demo` uses a small set of Celestrak element sets bundled with the package,
+so its passes drift out of date; elements older than 30 days are marked stale.
+Run `stams --help` for the satellite, source, device, rotator, and radio commands.
+STAMS has no authentication, so it listens on `127.0.0.1` unless you pass `--bind`.
 
 ## Data sources
 
