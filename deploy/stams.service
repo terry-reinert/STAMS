@@ -1,13 +1,14 @@
 # Install on a systemd host:
 #
 #   sudo useradd --system --create-home --home-dir /var/lib/stams --shell /usr/sbin/nologin stams
-#   sudo -H -u stams uv tool install stams
+#   sudo -H -u stams uv tool install git+https://github.com/terry-reinert/stams
 #   sudo cp deploy/stams.service /etc/systemd/system/stams.service
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now stams
 #
-# The service listens on 127.0.0.1:8730 only. The control API has no
-# authentication; see docs/configuration.md before changing the bind address.
+# The service listens on server.bind from /var/lib/stams/stams.toml, which is
+# 127.0.0.1:8730 by default. The control API has no authentication; see
+# docs/configuration.md before changing the bind address.
 # Edit stams.toml in /var/lib/stams and run `sudo systemctl restart stams`.
 
 [Unit]

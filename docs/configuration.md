@@ -124,8 +124,8 @@ Operator settings for one satellite.
 | `norad_id` | required | Catalog number |
 | `enabled` | `true` | Whether the satellite is tracked |
 | `priority` | `0` | Accepted and saved; nothing uses it yet |
-| `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking |
-| `default_transponder` | unset | UUID of the transponder to use; the first active one otherwise |
+| `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking. Accepted and saved for the scheduler, which is not built yet. Pass listings use their own minimum: `stams passes --min-el`, 0 by default. |
+| `default_transponder` | unset | UUID of the transponder to use. Otherwise the first active one with an uplink, then the first active one |
 | `transponders` | `[]` | Per-transponder overrides, below |
 | `cal_down_hz` | `0` | Downlink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
 | `cal_up_hz` | `0` | Uplink calibration offset in hertz. Accepted and saved; nothing uses it yet. |

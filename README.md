@@ -1,20 +1,34 @@
 # STAMS
 
-Satellite Tracking and Monitoring Station. STAMS runs an amateur radio
-satellite ground station: it predicts passes, points an azimuth/elevation
-rotator, keeps radios and SDR applications Doppler-tuned, runs passes
-unattended, and ingests telemetry from external decoders.
+Satellite Tracking and Monitoring Station, a service for amateur radio satellite
+ground stations. This is phase 1: pass prediction, the satellite catalog, device
+selection, and the HTTP API and command line, with simulated radios and rotators.
+Control of real hardware comes in later phases.
 
-## What it does
+## What it does today
 
-- Predicts satellite passes for your location from up-to-date orbital elements.
-- Points an az/el rotator along the predicted track during a pass.
-- Keeps radios and SDR applications Doppler-corrected on uplink and downlink.
-- Runs scheduled passes unattended.
-- Ingests telemetry frames from external decoders.
+- Predicts passes for your location from orbital elements and transponder data
+  downloaded from four public sources that need no login: Celestrak, SatNOGS DB,
+  AMSAT, and JE9PEL.
+- Keeps a satellite catalog in SQLite and applies your overrides from `stams.toml`,
+  such as a corrected frequency or a chosen default transponder.
+- Drives a simulated radio and a simulated rotator, so the API, command line, and
+  device handling can be used without hardware.
+- Chooses which radio takes the uplink and which takes the downlink for a transponder,
+  from each device's frequency coverage and your preference order.
+- Serves an HTTP API with a WebSocket stream of live events, and a `stams` command
+  line client for it.
+- Runs a self-contained demo with `stams demo`.
 
 ## Supported hardware
 
+Phase 1 ships simulated devices only: the `sim` radio and `sim` rotator drivers.
+
+## Planned
+
+- Doppler control of radios and SDR applications on uplink and downlink
+- Rotator tracking during a pass and unattended, scheduled passes
+- Telemetry ingest from external decoders
 - Icom radios over CI-V
 - Hamlib-compatible rigs and rotators
 - Rotators with a GS-232 interface
@@ -25,7 +39,7 @@ unattended, and ingests telemetry from external decoders.
 Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-uv tool install stams
+uv tool install git+https://github.com/terry-reinert/stams
 stams demo     # simulated radios and rotator, bundled elements, no network
 ```
 
@@ -44,8 +58,9 @@ location and devices as described in [docs/configuration.md](docs/configuration.
 then restart. Run `stams --help` for the satellite, source, device, rotator, and radio
 commands.
 
-`stams demo` uses a small set of Celestrak element sets bundled with the package,
-so its passes drift out of date; elements older than 30 days are marked stale.
+`stams demo` uses a small file bundled with the package that holds Celestrak element
+sets plus one synthetic object used for tests. Its passes drift out of date;
+elements older than 30 days are marked stale.
 STAMS has no authentication, so it listens on `127.0.0.1` unless you pass `--bind`.
 
 ## Documentation

@@ -12,7 +12,7 @@ header, keeps a copy on disk, and stops at the first sign of trouble.
 | `satnogs_tle` | Element sets | `https://db.satnogs.org/api/tle/?format=json` | 24 hours | `satnogs-tle.txt` |
 | `satnogs_transmitters` | Transponders | `https://db.satnogs.org/api/transmitters/?format=json&service=Amateur` | 24 hours | `satnogs-transmitters.txt` |
 | `amsat` | Element sets, bare TLE bulletin | `https://www.amsat.org/tle/current/nasabare.txt` | 24 hours | `amsat-tle.txt`, and `amsat-omm.txt` when `omm_url` is set |
-| `je9pel` | Callsigns and modes for transponders | `https://www.ne.jp/asahi/hamradio/je9pel/satslist.csv` | 7 days | `je9pel.txt` |
+| `je9pel` | Transponders, and callsigns for transponders other sources report | `https://www.ne.jp/asahi/hamradio/je9pel/satslist.csv` | 7 days | `je9pel.txt` |
 
 The URLs are the defaults; each can be changed in the source's `settings` table
 (see [configuration.md](configuration.md)). Celestrak downloads the groups
@@ -23,9 +23,17 @@ above. A cache file younger than the source's interval is used instead of a new
 request, so restarting the server does not trigger a download. The database holds
 the parsed records.
 
-JE9PEL data does not create satellites. It fills in callsigns and modes on
-transponders that other sources already report, and operator overrides in
-`stams.toml` take precedence over it.
+JE9PEL data does not create satellites. A JE9PEL transponder whose downlink center
+is within 5 kHz of a transponder from another source fills in that transponder's
+missing callsign and is then dropped. A JE9PEL transponder with no such match is
+kept as a transponder of its own. Operator overrides in `stams.toml` take precedence
+over every source.
+
+Each successful download replaces that source's transponders: a transponder the
+source no longer lists is removed from the database. JE9PEL lines carry no
+identifier, so STAMS builds one from the catalog number, the low edges of the uplink
+and downlink, and the mode. It stays the same when lines are added or removed, so an
+override keyed by it keeps its target.
 
 ## Politeness
 

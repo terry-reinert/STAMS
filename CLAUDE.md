@@ -25,22 +25,24 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 
 - `src/stams/` package (src layout, `uv_build` backend)
 - `src/stams/catalog/` element-set models and OMM/TLE parsers (Alpha-5 catalog numbers)
+- `src/stams/config.py` settings models, `stams.toml` load and atomic save, `ConfigError`, driver and device-reference validation
 - `src/stams/db.py` SQLite connection setup and schema
 - `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
-- `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL fill-in, operator overrides, search
+- `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL callsign fill-in, operator overrides, search
 - `src/stams/sources/base.py` source protocols, `SourceHalted`, `SourceUnavailable`, and the cached polite HTTP fetcher
 - `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
 - `src/stams/sources/celestrak.py` Celestrak OMM CSV element source, one download per group per two hours
 - `src/stams/sources/satnogs.py` SatNOGS DB transmitter source and TLE element source, daily downloads
 - `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
-- `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source adding callsigns and modes, weekly downloads
+- `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source with content-derived ids, weekly downloads
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
 - `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator
 - `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
-- `src/stams/station/station.py` `Station` holding all devices, role selection, and the PTT policy guard
+- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, and the manual rotator limit check
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
 - `src/stams/drivers/health.py` device connection state and health snapshot
+- `src/stams/drivers/errors.py` `CommandRejected`, raised for refused input; the supervisor does not fault the device
 - `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
 - `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
 - `src/stams/predict/observer.py` ground observer built from a configured location
@@ -51,7 +53,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
 - `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
 - `src/stams/api/routes_catalog.py` satellite and pass routes
-- `src/stams/api/routes_station.py` device CRUD, manual control, PTT, and role routes
+- `src/stams/api/routes_station.py` device CRUD, manual control, rotator position, PTT, and role routes
 - `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
 - `src/stams/api/routes_settings.py` settings get and patch routes
 - `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
