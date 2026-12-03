@@ -54,11 +54,13 @@ class RefreshLoop:
         self._now = now
         self._statuses: dict[str, SourceStatus] | None = None
         self._locks: dict[str, asyncio.Lock] = {}
+        self._load_lock = asyncio.Lock()
 
     async def _load(self) -> dict[str, SourceStatus]:
-        if self._statuses is None:
-            self._statuses = {s.name: s for s in await self._store.source_statuses()}
-        return self._statuses
+        async with self._load_lock:
+            if self._statuses is None:
+                self._statuses = {s.name: s for s in await self._store.source_statuses()}
+            return self._statuses
 
     async def _status(self, name: str) -> SourceStatus:
         statuses = await self._load()
@@ -75,8 +77,9 @@ class RefreshLoop:
         )
 
     async def _save(self, status: SourceStatus, stored: int = 0) -> None:
-        (await self._load())[status.name] = status
+        statuses = await self._load()
         await self._store.set_source_status(status)
+        statuses[status.name] = status
         if self._on_status is None:
             return
         try:
@@ -94,7 +97,8 @@ class RefreshLoop:
     async def _fetch_and_store(self, source: ElementSource | TransponderSource) -> tuple[int, int]:
         records, report = await source.fetch(self._fetcher)
         if not records:
-            raise EmptyFetch(EMPTY_FETCH)
+            detail = f"; {len(report.skipped)} skipped" if report.skipped else ""
+            raise EmptyFetch(f"{EMPTY_FETCH}{detail}")
         elements = [r for r in records if isinstance(r, ElementSet)]
         transponders = [r for r in records if isinstance(r, Transponder)]
         await self._store.upsert_elements(elements)

@@ -37,7 +37,10 @@ from stams.sources.registry import (
     RADIOS,
     ROTATORS,
     TRANSPONDER_SOURCES,
+    PluginNotFound,
+    get_plugin,
     load_plugins,
+    plugin_names,
 )
 from stams.station.station import Station
 
@@ -76,6 +79,19 @@ def validate_source_settings(index: int, model: type[BaseModel], raw: dict[str, 
         raise ConfigError(field, first["msg"]) from err
 
 
+def _resolve_source(index: int, name: str) -> type:
+    """Load the source plugin called ``name`` from either source group."""
+    for group in (ELEMENT_SOURCES, TRANSPONDER_SOURCES):
+        if name not in plugin_names(group):
+            continue
+        try:
+            return get_plugin(group, name)
+        except PluginNotFound as err:
+            raise ConfigError(f"sources[{index}].name", str(err.args[0])) from err
+    known = sorted({*plugin_names(ELEMENT_SOURCES), *plugin_names(TRANSPONDER_SOURCES)})
+    raise ConfigError(f"sources[{index}].name", f"unknown source {name!r}; known: {known}")
+
+
 def build_sources(
     settings: Settings, now: Callable[[], datetime]
 ) -> list[ElementSource | TransponderSource]:
@@ -84,18 +100,12 @@ def build_sources(
     Raises:
         ConfigError: A source name is unknown or its settings fail validation.
     """
-    known = {**load_plugins(ELEMENT_SOURCES), **load_plugins(TRANSPONDER_SOURCES)}
     configs = settings.sources or [SourceConfig(name=name) for name in DEFAULT_SOURCES]
     sources: list[ElementSource | TransponderSource] = []
     for index, config in enumerate(configs):
         if not config.enabled:
             continue
-        cls: Any = known.get(config.name)
-        if cls is None:
-            raise ConfigError(
-                f"sources[{index}].name",
-                f"unknown source {config.name!r}; known: {sorted(known)}",
-            )
+        cls: Any = _resolve_source(index, config.name)
         parsed = validate_source_settings(index, cls.settings_model, config.settings)
         sources.append(cls(parsed, now=now))
     return sources

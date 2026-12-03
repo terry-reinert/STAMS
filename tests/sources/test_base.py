@@ -136,3 +136,41 @@ async def test_cache_file_vanishing_after_age_check_triggers_fetch(
         )
     assert text == "new"
     assert route.call_count == 1
+
+
+async def test_empty_body_is_not_cached(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).respond(200, text="  \n")
+        fetcher = make_fetcher(tmp_path, client)
+        with pytest.raises(SourceUnavailable, match="empty body"):
+            await fetcher.get_text(URL, min_age=timedelta(hours=1), key="k")
+        assert fetcher.cache_age("k") is None
+
+
+async def test_future_cache_mtime_is_stale(tmp_path: Path) -> None:
+    write_cache(tmp_path, "future", timedelta(hours=-3))
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).respond(200, text="new")
+        text = await make_fetcher(tmp_path, client).get_text(
+            URL, min_age=timedelta(hours=1), key="k"
+        )
+    assert text == "new"
+
+
+async def test_discard_removes_cache_file(tmp_path: Path) -> None:
+    path = write_cache(tmp_path, "body", timedelta(minutes=1))
+    async with httpx.AsyncClient() as client:
+        fetcher = make_fetcher(tmp_path, client)
+        fetcher.discard("k")
+        fetcher.discard("k")
+    assert not path.exists()
+
+
+async def test_reuse_cache_returns_stale_body_and_renews_it(tmp_path: Path) -> None:
+    write_cache(tmp_path, "old", timedelta(hours=5))
+    async with httpx.AsyncClient() as client:
+        fetcher = make_fetcher(tmp_path, client)
+        checked = NOW - timedelta(minutes=30)
+        assert fetcher.reuse_cache("k", verified_at=checked) == "old"
+        assert fetcher.cache_age("k") == timedelta(minutes=30)
+        assert fetcher.reuse_cache("missing", verified_at=checked) is None

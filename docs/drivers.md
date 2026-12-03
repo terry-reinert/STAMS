@@ -18,7 +18,8 @@ my_radio = "my_package.radio:MyRadio"
 my_rotator = "my_package.rotator:MyRotator"
 ```
 
-Install the package into the same environment as STAMS and restart the service.
+Install the package into the same environment as STAMS and restart the service. A plugin that fails to import stops start-up with an error
+naming the plugin and its group, and the original error is chained.
 STAMS also loads source plugins from `stams.element_sources`,
 `stams.transponder_sources`, and `stams.telemetry_sources`; those are not covered here.
 

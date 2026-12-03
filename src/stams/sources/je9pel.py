@@ -4,6 +4,8 @@ Columns, without a header row: name, NORAD number, uplink, downlink, beacon, mod
 callsign, status. Frequencies are in MHz.
 """
 
+import logging
+import math
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -13,6 +15,7 @@ from pydantic import BaseModel
 from stams.catalog.models import ParseReport, Transponder
 from stams.sources.base import PoliteFetcher
 
+_LOG = logging.getLogger("stams.sources")
 JE9PEL_INTERVAL = timedelta(days=7)
 SOURCE_NAME = "je9pel"
 _COLUMNS = 8
@@ -34,7 +37,11 @@ def _parse_mhz(text: str) -> tuple[int, int, bool] | None:
     first = text.split("/", maxsplit=1)[0].strip()
     if not first:
         return None
-    parts = [round(float(part) * _HZ_PER_MHZ) for part in first.split("-")]
+    mhz = [float(part) for part in first.split("-")]
+    if not all(math.isfinite(value) for value in mhz):
+        msg = f"non-finite frequency {first!r}"
+        raise ValueError(msg)
+    parts = [round(value * _HZ_PER_MHZ) for value in mhz]
     low, high = min(parts), max(parts)
     return low, high, parts[0] > parts[-1]
 
@@ -164,4 +171,6 @@ class Je9pelSource:
                 continue
             if record is not None:
                 records.append(record)
+        if skipped:
+            _LOG.warning("je9pel: skipped %d unparseable row(s)", len(skipped))
         return records, ParseReport(records=len(records), skipped=skipped)

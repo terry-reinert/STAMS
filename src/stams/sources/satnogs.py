@@ -47,11 +47,16 @@ def _require_settings(settings: BaseModel) -> SatnogsSettings:
     return settings
 
 
-def _json_list(text: str, url: str) -> list[dict[str, Any]]:
-    body = json.loads(text)
-    if not isinstance(body, list):
-        msg = f"expected a JSON list from {url}, got {type(body).__name__}"
-        raise ValueError(msg)
+def _json_list(text: str, url: str, fetcher: PoliteFetcher, key: str) -> list[dict[str, Any]]:
+    """Parse a JSON list body, discarding the cached copy when it is not one."""
+    try:
+        body = json.loads(text)
+        if not isinstance(body, list):
+            msg = f"expected a JSON list from {url}, got {type(body).__name__}"
+            raise ValueError(msg)
+    except ValueError:
+        fetcher.discard(key)
+        raise
     return body
 
 
@@ -111,6 +116,19 @@ def _describe(error: ValueError) -> str:
     return str(error)
 
 
+def _parse_one_tle(raw: dict[str, Any], fetched_at: datetime) -> tuple[list[ElementSet], list[str]]:
+    """Parse one record's three lines on their own, never joining them with other records."""
+    lines = [raw[line] for line in _TLE_LINES]
+    if any(not isinstance(line, str) or "\n" in line or "\r" in line for line in lines):
+        return [], ["a line is not a single line of text"]
+    if lines[0].startswith(("1 ", "2 ")):
+        return [], ["name line looks like an element line"]
+    records, report = parse_tle_text("\n".join(lines), SOURCE_NAME, fetched_at)
+    if len(records) != 1 or report.skipped:
+        return [], report.skipped or ["did not parse as one element set"]
+    return records, []
+
+
 class SatnogsTransmitterSource:
     """Transponder source reading the SatNOGS DB transmitters endpoint.
 
@@ -162,7 +180,10 @@ class SatnogsTransmitterSource:
         fetched_at = self._now()
         records: list[Transponder] = []
         skipped: list[str] = []
-        for raw in _json_list(text, url):
+        for raw in _json_list(text, url, fetcher, "satnogs-transmitters"):
+            if not isinstance(raw, dict):
+                skipped.append(f"transmitter record is not an object: {raw!r:.60}")
+                continue
             if raw.get("status") == "invalid":
                 continue
             try:
@@ -219,14 +240,19 @@ class SatnogsTleSource:
         """
         url = f"{self._settings.base_url}/tle/?format=json"
         text = await fetcher.get_text(url, min_age=self.interval, key="satnogs-tle")
-        blocks: list[str] = []
+        fetched_at = self._now()
+        records: list[ElementSet] = []
         skipped: list[str] = []
-        for raw in _json_list(text, url):
+        for raw in _json_list(text, url, fetcher, "satnogs-tle"):
+            if not isinstance(raw, dict):
+                skipped.append(f"tle record is not an object: {raw!r:.60}")
+                continue
+            label = raw.get("norad_cat_id", "?")
             missing = [line for line in _TLE_LINES if not raw.get(line)]
             if missing:
-                label = raw.get("norad_cat_id", "?")
                 skipped.append(f"tle {label}: missing {', '.join(missing)}")
                 continue
-            blocks.append("\n".join(raw[line] for line in _TLE_LINES))
-        records, report = parse_tle_text("\n".join(blocks), SOURCE_NAME, self._now())
-        return records, ParseReport(records=len(records), skipped=skipped + report.skipped)
+            parsed, problems = _parse_one_tle(raw, fetched_at)
+            records.extend(parsed)
+            skipped.extend(f"tle {label}: {problem}" for problem in problems)
+        return records, ParseReport(records=len(records), skipped=skipped)

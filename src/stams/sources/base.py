@@ -39,8 +39,9 @@ class PoliteFetcher:
     """HTTP GET with a disk cache that stops at the first sign of trouble.
 
     A cache file younger than the requested minimum age is returned without
-    any request. Any non-200 response raises ``SourceHalted`` and a transport
-    failure raises ``SourceUnavailable``; both leave the cache untouched.
+    any request. A cache file dated in the future counts as stale. Any non-200
+    response raises ``SourceHalted`` and a transport failure raises
+    ``SourceUnavailable``; both leave the cache untouched.
     """
 
     def __init__(
@@ -88,7 +89,8 @@ class PoliteFetcher:
 
         Raises:
             SourceHalted: On a non-200 status.
-            SourceUnavailable: On a transport error, including timeouts.
+            SourceUnavailable: On a transport error, including timeouts, or when the
+                response body is empty or whitespace-only (nothing is cached).
         """
         cached = self._read_fresh(key, min_age)
         if cached is not None:
@@ -102,12 +104,41 @@ class PoliteFetcher:
         if response.status_code != httpx.codes.OK:
             code = response.status_code
             raise SourceHalted(code, f"{url} returned HTTP {code}")
+        if not response.text.strip():
+            raise SourceUnavailable(f"{url}: empty body")
         self._write_cache(key, response.text)
         return response.text
 
+    def discard(self, key: str) -> None:
+        """Delete the cache file for ``key``, if any.
+
+        Sources call this when a cached body turns out to be unparseable, so the
+        next attempt requests it again instead of reusing the bad copy.
+        """
+        self._path(key).unlink(missing_ok=True)
+
+    def reuse_cache(self, key: str, *, verified_at: datetime) -> str | None:
+        """Return the cached body for ``key`` regardless of age and re-date it.
+
+        Used when a cheaper check shows the upstream data has not changed. The file
+        is stamped ``verified_at``, the time of that check, so it never looks newer
+        than the evidence for it. Returns None when there is no cache file.
+
+        Args:
+            key: Cache file stem.
+            verified_at: When the body was last confirmed current.
+        """
+        try:
+            body = self._path(key).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        stamp = verified_at.timestamp()
+        os.utime(self._path(key), (stamp, stamp))
+        return body
+
     def _read_fresh(self, key: str, min_age: timedelta) -> str | None:
         age = self.cache_age(key)
-        if age is None or age >= min_age:
+        if age is None or age < timedelta(0) or age >= min_age:
             return None
         try:
             return self._path(key).read_text(encoding="utf-8")

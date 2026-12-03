@@ -8,7 +8,7 @@ header, keeps a copy on disk, and stops at the first sign of trouble.
 
 | Source | Provides | URL | Interval | Cache files in `<data_dir>/cache/` |
 | --- | --- | --- | --- | --- |
-| `celestrak` | Element sets, OMM CSV | `https://celestrak.org/NORAD/elements/gp.php?GROUP=<group>&FORMAT=CSV` | 2 hours per group | `celestrak-<group>.txt` for each group |
+| `celestrak` | Element sets, OMM CSV | `https://celestrak.org/NORAD/elements/gp.php?GROUP=<group>&FORMAT=CSV` | 2 hours per group | `celestrak-<group>.txt` for each group, and `celestrak-index.txt` |
 | `satnogs_tle` | Element sets | `https://db.satnogs.org/api/tle/?format=json` | 24 hours | `satnogs-tle.txt` |
 | `satnogs_transmitters` | Transponders | `https://db.satnogs.org/api/transmitters/?format=json&service=Amateur` | 24 hours | `satnogs-transmitters.txt` |
 | `amsat` | Element sets, bare TLE bulletin | `https://www.amsat.org/tle/current/nasabare.txt` | 24 hours | `amsat-tle.txt`, and `amsat-omm.txt` when `omm_url` is set |
@@ -16,7 +16,23 @@ header, keeps a copy on disk, and stops at the first sign of trouble.
 
 The URLs are the defaults; each can be changed in the source's `settings` table
 (see [configuration.md](configuration.md)). Celestrak downloads the groups
-`amateur`, `cubesat`, `satnogs`, and `stations` by default.
+`amateur`, `cubesat`, `satnogs`, and `stations` by default. Group names may contain
+only letters, digits, `-` and `_`; other names are rejected when settings load.
+
+### Celestrak change check
+
+Celestrak serves every group from one master file, `gp-data.csv`. Before downloading
+a group whose cache file has passed the two-hour interval, STAMS reads Celestrak's
+file index, `jsonDir.php`, in the same directory as `base_url`. The index is a JSON
+list of objects with `FILE_NAME`, `FILE_SIZE`, and `FILE_MTIME` (formatted
+`YYYY-MM-DD HH:MM:SS UTC`). If the `gp-data.csv` entry is no newer than the cache
+file's own timestamp, STAMS keeps the cached copy, marks it fresh, and skips the
+download. One timestamp governs every group. The index is fetched at most once per
+refresh and cached as `celestrak-index.txt` for the same two hours.
+
+The check only saves a download. If the index cannot be reached, cannot be read, or
+has no `gp-data.csv` entry, STAMS logs a warning and downloads the group as usual. A
+non-200 response from the index still halts the source, like any other request.
 
 STAMS caches the raw text of each response, exactly as received, in the file named
 above. A cache file younger than the source's interval is used instead of a new
@@ -32,7 +48,12 @@ over every source.
 Each successful download replaces that source's transponders: a transponder the
 source no longer lists is removed from the database. A download that yields no
 records at all replaces nothing: the stored records stay, the status message starts
-with `empty:`, and the source is retried at its next interval without halting. JE9PEL lines carry no
+with `empty:` (and says how many records were skipped, if any), and the source is
+retried at its next interval without halting. A response whose body is empty or only
+whitespace is treated the same way as an unreachable server: it is never cached, and
+the status message starts with `unavailable:`. A SatNOGS response that is not a JSON
+list is likewise not cached. A cache file dated in the future is treated as stale.
+JE9PEL lines carry no
 identifier, so STAMS builds one from the catalog number, the low edges of the uplink
 and downlink, and the mode. It stays the same when lines are added or removed, so an
 override keyed by it keeps its target.
@@ -58,7 +79,10 @@ boots before its network is up recovers on its own.
 
 Other failures, such as a response that cannot be parsed, are recorded in the
 source's status and retried at the next interval. Individual records that cannot be
-parsed are skipped and counted in the status message.
+parsed are skipped and counted in the status message. This covers JE9PEL rows with a
+non-numeric or infinite frequency and SatNOGS element records whose three lines do not
+parse on their own; each SatNOGS record is parsed separately, so one bad record never
+affects its neighbours.
 
 A halt is meant to make a person look at the problem before the service sends more
 traffic, for example after a rate-limit response. Check the error, then clear the
