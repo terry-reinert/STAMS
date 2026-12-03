@@ -413,3 +413,12 @@ def test_serve_rejects_bad_bind(tmp_path: Path, fake_uvicorn: _FakeUvicorn, bind
     result = runner.invoke(app, ["serve", "--bind", bind, "--data-dir", str(tmp_path)])
     assert result.exit_code != 0
     assert not fake_uvicorn.calls
+
+
+def test_error_list_that_is_not_field_errors_falls_back_to_json() -> None:
+    detail = [{"loc": ["body"], "msg": "x"}]
+    with respx.mock:
+        respx.post(f"{BASE}/devices/radio/test").respond(422, json={"detail": detail})
+        result = runner.invoke(app, ["devices", "test", "radio"])
+    assert result.exit_code == 1
+    assert f"error: {json.dumps(detail)}" in result.stderr

@@ -2,7 +2,7 @@ import pytest
 
 from stams.catalog.models import Transponder
 from stams.drivers.radio import FrequencyRange, Role
-from stams.station.roles import DeviceSummary, Selection, select_devices
+from stams.station.roles import DeviceSummary, Reason, Selection, select_devices
 
 VHF = [FrequencyRange(low_hz=144_000_000, high_hz=148_000_000)]
 UHF = [FrequencyRange(low_hz=430_000_000, high_hz=450_000_000)]
@@ -320,3 +320,9 @@ def test_device_named_like_a_role_does_not_collide_with_the_role() -> None:
         (None, Role.DOWNLINK),
         (None, Role.ROTATOR),
     }
+
+
+@pytest.mark.parametrize("subject", [{}, {"device": "a", "role": Role.UPLINK}])
+def test_reason_names_exactly_one_of_device_and_role(subject: dict) -> None:
+    with pytest.raises(ValueError, match="exactly one"):
+        Reason(text="x", **subject)

@@ -1,6 +1,8 @@
 """Band-aware choice of which device performs each role for a transponder."""
 
-from pydantic import BaseModel, ConfigDict
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from stams.catalog.models import Transponder
 from stams.drivers.radio import FrequencyRange, Role
@@ -39,6 +41,13 @@ class Reason(BaseModel):
     device: str | None = None
     role: Role | None = None
     text: str
+
+    @model_validator(mode="after")
+    def _exactly_one_subject(self) -> Self:
+        if (self.device is None) == (self.role is None):
+            msg = "a Reason names exactly one of device and role"
+            raise ValueError(msg)
+        return self
 
 
 class Selection(BaseModel):

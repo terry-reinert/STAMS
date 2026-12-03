@@ -63,3 +63,8 @@ def test_from_validation_with_indexed_root_joins_without_dot() -> None:
 
 def test_of_builds_one_field_error() -> None:
     assert ConfigError.of("a.b", "bad").errors == [FieldError(field="a.b", message="bad")]
+
+
+def test_config_error_rejects_an_empty_list() -> None:
+    with pytest.raises(ValueError, match="at least one"):
+        ConfigError([])

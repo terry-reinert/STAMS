@@ -4,7 +4,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -39,10 +39,17 @@ def _field_errors(*errors: FieldError) -> JSONResponse:
     return _error(422, [e.model_dump() for e in errors])
 
 
+def _request_field(error: Any) -> str:
+    """Name the field of a request error; a malformed JSON body is located by character offset."""
+    if error["type"] == "json_invalid":
+        return "body"
+    return field_path(error["loc"])
+
+
 async def _invalid_request(request: Request, exc: Exception) -> JSONResponse:
     error = cast(RequestValidationError, exc)
     return _field_errors(
-        *(FieldError(field=field_path(e["loc"]), message=e["msg"]) for e in error.errors())
+        *(FieldError(field=_request_field(e), message=e["msg"]) for e in error.errors())
     )
 
 

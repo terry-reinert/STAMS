@@ -24,6 +24,14 @@ def field_path(loc: tuple[str | int, ...]) -> str:
     return path
 
 
+def _join(prefix: str, path: str) -> str:
+    if not prefix:
+        return path
+    if not path:
+        return prefix
+    return prefix + path if path.startswith("[") else f"{prefix}.{path}"
+
+
 class FieldError(BaseModel):
     """One problem with one field.
 
@@ -49,6 +57,9 @@ class ConfigError(Exception):
         Args:
             errors: At least one problem.
         """
+        if not errors:
+            msg = "ConfigError needs at least one FieldError"
+            raise ValueError(msg)
         super().__init__("; ".join(f"{e.field}: {e.message}" for e in errors))
         self.errors = errors
 
@@ -68,8 +79,7 @@ class ConfigError(Exception):
         errors = []
         for item in err.errors():
             path = field_path(item["loc"])
-            joined = prefix + path if path.startswith("[") or not path else f"{prefix}.{path}"
-            errors.append(FieldError(field=joined.lstrip("."), message=item["msg"]))
+            errors.append(FieldError(field=_join(prefix, path), message=item["msg"]))
         return cls(errors)
 
     @property

@@ -287,3 +287,13 @@ async def test_selection_reasons_are_a_list_of_device_or_role_reasons(
     assert isinstance(reasons, list)
     assert all(set(r) == {"device", "role", "text"} for r in reasons)
     assert all((r["device"] is None) != (r["role"] is None) for r in reasons)
+
+
+async def test_malformed_json_body_is_field_body(api: httpx.AsyncClient) -> None:
+    response = await api.post(
+        "/devices/radio/frequency",
+        content=b'{"vfo": ',
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 422
+    assert [e["field"] for e in response.json()["detail"]] == ["body"]
