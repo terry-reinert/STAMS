@@ -106,6 +106,9 @@ async def test_stop_is_idempotent_and_leaves_injected_client_open(
 
 
 async def test_service_builds_and_closes_its_own_client(tmp_path: Path) -> None:
+    (tmp_path / "stams.toml").write_text(
+        LOCATED + '\n[[sources]]\nname = "celestrak"\nenabled = false\n'
+    )
     service = Service(tmp_path)
     await service.start()
     http = service.http_client
@@ -205,3 +208,38 @@ async def test_update_settings_rebuilds_station_when_devices_change(
         assert queue.get_nowait()["data"] == {"changed": ["devices"]}
     finally:
         await service.stop()
+
+
+async def test_start_twice_raises(tmp_path: Path, client: httpx.AsyncClient) -> None:
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        with pytest.raises(RuntimeError, match="already started"):
+            await service.start()
+    finally:
+        await service.stop()
+
+
+async def test_update_settings_before_start_raises(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service = make_service(tmp_path, client)
+    with pytest.raises(RuntimeError, match="not started"):
+        await service.update_settings({"tick_rate_hz": 2.0})
+    with pytest.raises(RuntimeError, match="not started"):
+        await service.passes()
+
+
+async def test_update_settings_after_stop_leaves_file_untouched(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    await service.stop()
+    before = (tmp_path / "stams.toml").read_bytes()
+    original = service.settings
+    with pytest.raises(RuntimeError, match="not started"):
+        await service.update_settings({"tick_rate_hz": 2.0})
+    assert (tmp_path / "stams.toml").read_bytes() == before
+    assert service.settings is original

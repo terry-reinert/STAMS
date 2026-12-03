@@ -1,7 +1,6 @@
 """Composition root: loads settings and wires the catalog, sources, station, and events."""
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -24,7 +23,6 @@ from stams.config import (
     default_settings,
     load_settings,
     save_settings,
-    validate_drivers,
 )
 from stams.db import open_db
 from stams.predict.observer import Observer
@@ -148,13 +146,21 @@ class Service:
         self._refresh_task: asyncio.Task[None] | None = None
         self._owns_client = False
         self._update_lock = asyncio.Lock()
+        self._started = False
+
+    def _require_started(self) -> None:
+        if not self._started:
+            raise RuntimeError("service not started")
 
     async def start(self) -> None:
         """Load settings, open the database, and start the station and refresh loop.
 
         Raises:
             ConfigError: The settings file is invalid or names an unknown source or driver.
+            RuntimeError: The service is already started.
         """
+        if self._started:
+            raise RuntimeError("service already started")
         self._data_dir.mkdir(parents=True, exist_ok=True)
         cache_dir = self._data_dir / "cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -171,6 +177,7 @@ class Service:
             self._station = self._build_station()
             await self._station.start()
             self._refresh_task = asyncio.create_task(self.refresh.run_forever())
+            self._started = True
         except BaseException:
             await self.stop()
             raise
@@ -212,21 +219,38 @@ class Service:
         return Station(lambda: self.settings, load_plugins(RADIOS), load_plugins(ROTATORS))
 
     async def stop(self) -> None:
-        """Stop the refresh loop and station, then close the database and an owned client."""
+        """Stop the refresh loop and station, then close the database and an owned client.
+
+        Safe to call more than once. Waits for a settings update in progress to finish.
+        """
+        async with self._update_lock:
+            self._started = False
+            try:
+                await self._stop_refresh()
+                station, self._station = self._station, None
+                if station is not None:
+                    await station.stop()
+            finally:
+                await self._close_resources()
+
+    async def _stop_refresh(self) -> None:
         task, self._refresh_task = self._refresh_task, None
-        if task is not None:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        station, self._station = self._station, None
-        if station is not None:
-            await station.stop()
+        if task is None:
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        if not task.cancelled() and task.exception() is not None:
+            _LOG.error("refresh loop ended with an error", exc_info=task.exception())
+
+    async def _close_resources(self) -> None:
         db, self._db = self._db, None
-        if db is not None:
-            await db.close()
-        if self._owns_client:
-            self._owns_client = False
-            await self.http_client.aclose()
+        try:
+            if db is not None:
+                await db.close()
+        finally:
+            if self._owns_client:
+                self._owns_client = False
+                await self.http_client.aclose()
 
     async def update_settings(self, patch: dict[str, Any]) -> Settings:
         """Merge ``patch`` into the settings, validate, persist, and apply the change.
@@ -241,13 +265,13 @@ class Service:
 
         Raises:
             ConfigError: The merged settings are invalid. Nothing is changed.
+            RuntimeError: The service is not started.
         """
         async with self._update_lock:
+            self._require_started()
             old = self.settings
             new = self._validated_merge(old, patch)
-            changed = [
-                key for key in Settings.model_fields if getattr(old, key) != getattr(new, key)
-            ]
+            changed = changed_keys(old, new)
             save_settings(new, self._settings_path)
             self.settings = new
             if "location" in changed:
@@ -266,9 +290,7 @@ class Service:
             first = err.errors()[0]
             field = ".".join(str(part) for part in first["loc"])
             raise ConfigError(field, first["msg"]) from err
-        radios, rotators = load_plugins(RADIOS), load_plugins(ROTATORS)
-        validate_drivers(new, radios, rotators)
-        Station(lambda: new, radios, rotators)
+        Station(lambda: new, load_plugins(RADIOS), load_plugins(ROTATORS))
         return new
 
     async def _replace_station(self) -> None:
@@ -283,9 +305,16 @@ class Service:
             horizon: Window length from now; defaults to the scheduler horizon setting.
 
         Returns:
-            Passes sorted by acquisition of signal.
+            Passes sorted by acquisition of signal. The minimum elevation here is 0
+            degrees; each satellite's ``min_elevation_deg`` is applied by the scheduler.
+
+        Raises:
+            RuntimeError: The service is not started.
         """
-        window = horizon or timedelta(hours=self.settings.scheduler.horizon_hours)
+        self._require_started()
+        if horizon is None:
+            horizon = timedelta(hours=self.settings.scheduler.horizon_hours)
+        window = horizon
         start = self._now()
         found: list[Pass] = []
         for satellite in await self.catalog.enabled():
