@@ -62,6 +62,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
+- `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads
 - `tests/` tests, mirroring the package structure; `tests/conftest.py` installs a session-wide guard that makes any socket connect to a non-loopback address raise `RuntimeError`, so tests must use `MockTransport` or `respx`, never the network
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings
@@ -69,6 +70,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `deploy/stams.service` systemd unit running `stams serve --data-dir /var/lib/stams` as the `stams` user
 - `docs/configuration.md` every `stams.toml` setting and its default
 - `docs/data-sources.md` source URLs, intervals, cache files, attribution, and halt handling
+- `docs/drivers.md` driver contract for plugin authors: entry points, timeouts, error classes, testing
 
 ## Plugins
 

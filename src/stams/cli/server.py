@@ -1,13 +1,16 @@
 """Server startup for ``stams serve`` and ``stams demo``."""
 
 import ipaddress
+import json
 from datetime import UTC, datetime
+from importlib import resources
 from pathlib import Path
 
 import typer
 import uvicorn
 
 from stams.api.app import create_app
+from stams.catalog.models import Transponder
 from stams.catalog.omm import parse_omm_csv
 from stams.catalog.store import CatalogStore
 from stams.config import (
@@ -130,12 +133,24 @@ def demo_settings(norad_ids: list[int]) -> Settings:
     )
 
 
-async def seed_elements(database: Path, csv_text: str) -> list[int]:
-    """Store the demo element sets in ``database`` and return their catalog numbers."""
+async def seed_demo_data(database: Path) -> list[int]:
+    """Store the bundled demo element sets and transponders in ``database``.
+
+    Returns:
+        The catalog numbers of the seeded element sets, sorted.
+    """
+    package = resources.files("stams")
+    csv_text = (package / "demo_elements.csv").read_text(encoding="utf-8")
+    transponders = [
+        Transponder.model_validate(item)
+        for item in json.loads((package / "demo_transponders.json").read_text(encoding="utf-8"))
+    ]
     records, _ = parse_omm_csv(csv_text, "demo", datetime.now(UTC))
     db = await open_db(database)
     try:
-        await CatalogStore(db).upsert_elements(records)
+        store = CatalogStore(db)
+        await store.upsert_elements(records)
+        await store.upsert_transponders(transponders, source="demo")
     finally:
         await db.close()
     return sorted({r.norad_id for r in records})
