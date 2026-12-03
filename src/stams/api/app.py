@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import cast
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -28,8 +29,8 @@ def _error(status: int, detail: object) -> JSONResponse:
 
 
 async def _config_error(request: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, ConfigError)
-    return _error(422, {"field": exc.field, "message": exc.message})
+    error = cast(ConfigError, exc)
+    return _error(422, {"field": error.field, "message": error.message})
 
 
 async def _refused(request: Request, exc: Exception) -> JSONResponse:
