@@ -3,7 +3,7 @@
 import time
 from collections.abc import Callable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.rotator import AzEl, RotatorCapabilities
@@ -18,9 +18,9 @@ class SimRotatorSettings(BaseModel):
         el_max_deg: Highest reachable elevation.
     """
 
-    slew_deg_s: float = 6.0
-    az_max_deg: float = 450
-    el_max_deg: float = 180
+    slew_deg_s: float = Field(default=6.0, gt=0)
+    az_max_deg: float = Field(default=450, gt=0)
+    el_max_deg: float = Field(default=180, gt=0)
 
 
 def _step(current: float, target: float, limit: float) -> float:
@@ -76,7 +76,9 @@ class SimRotator:
 
     def _advance(self) -> None:
         now = self._clock()
-        elapsed = max(0.0, now - self._last_time)
+        elapsed = now - self._last_time
+        if elapsed <= 0:
+            return
         self._last_time = now
         if self._jammed:
             return

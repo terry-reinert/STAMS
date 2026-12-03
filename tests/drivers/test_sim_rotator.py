@@ -100,3 +100,17 @@ async def test_sim_rotator_not_connected(clock):
     assert sim.health().state is DeviceState.DISCONNECTED
     with pytest.raises(RuntimeError, match="not connected"):
         await sim.get_position()
+
+
+def test_sim_rotator_settings_reject_zero_slew():
+    with pytest.raises(ValueError, match="slew_deg_s"):
+        SimRotatorSettings(slew_deg_s=0)
+
+
+async def test_sim_rotator_backward_clock_does_not_double_count(rotator, clock):
+    await rotator.set_position(AzEl(azimuth_deg=90, elevation_deg=0))
+    clock.now = 1000.0
+    clock.now = 990.0
+    assert (await rotator.get_position()).azimuth_deg == pytest.approx(0)
+    clock.now = 1000.0
+    assert (await rotator.get_position()).azimuth_deg == pytest.approx(0)

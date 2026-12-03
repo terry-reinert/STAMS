@@ -61,7 +61,7 @@ class SimRadio:
             subtone=True,
             modes=list(Mode),
             min_step_hz=1,
-            coverage={Role.UPLINK: self._ranges, Role.DOWNLINK: self._ranges},
+            coverage={Role.UPLINK: list(self._ranges), Role.DOWNLINK: list(self._ranges)},
         )
         self.commands: list[str] = []
         self._frequency = {Vfo.MAIN: 145_800_000, Vfo.SUB: 435_000_000}
@@ -122,8 +122,14 @@ class SimRadio:
         self.commands.append(f"ptt {'on' if on else 'off'}")
 
     async def set_subtone(self, hz: float | None) -> None:
-        """Record a subtone change."""
+        """Record a subtone change.
+
+        Raises:
+            NotImplementedError: If the capabilities do not include subtone.
+        """
         self._require_connected()
+        if not self.capabilities.subtone:
+            raise NotImplementedError(f"{self.name}: subtone not supported")
         self.commands.append(f"set_subtone {hz}")
 
     async def configure(self, assignment: RoleAssignment) -> None:
@@ -137,5 +143,9 @@ class SimRadio:
         return self._health
 
     def turn_dial(self, vfo: Vfo, delta_hz: int) -> None:
-        """Shift a VFO as an operator turning the dial; logs no command."""
+        """Shift a VFO as an operator turning the dial; logs no command.
+
+        Bypasses the coverage and connection checks because it models the
+        operator's hand on the dial, not a driver call.
+        """
         self._frequency[self._resolve(vfo)] += delta_hz

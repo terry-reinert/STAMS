@@ -79,3 +79,20 @@ async def test_sim_radio_health_and_not_connected():
     assert sim.health().state is DeviceState.DISCONNECTED
     with pytest.raises(RuntimeError, match="not connected"):
         await sim.set_ptt(True)
+
+
+async def test_sim_radio_subtone_requires_capability(radio):
+    radio.capabilities = radio.capabilities.model_copy(update={"subtone": False})
+    with pytest.raises(NotImplementedError, match="subtone not supported"):
+        await radio.set_subtone(67.0)
+    assert radio.commands == []
+
+
+async def test_sim_radio_turn_dial_bypasses_coverage(radio):
+    radio.turn_dial(Vfo.MAIN, 50_000_000)
+    assert await radio.get_frequency(Vfo.MAIN) == 195_800_000
+
+
+def test_sim_radio_coverage_lists_are_independent():
+    caps = SimRadio("sim", SimRadioSettings()).capabilities
+    assert caps.coverage[Role.UPLINK] is not caps.coverage[Role.DOWNLINK]
