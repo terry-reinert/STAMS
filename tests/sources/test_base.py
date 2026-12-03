@@ -1,0 +1,98 @@
+import os
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from stams.sources.base import PoliteFetcher, SourceHalted
+
+URL = "https://example.test/data.txt"
+NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
+
+
+def make_fetcher(tmp_path: Path, client: httpx.AsyncClient) -> PoliteFetcher:
+    return PoliteFetcher(tmp_path, client, "stams-test/1.0", now=lambda: NOW)
+
+
+def write_cache(tmp_path: Path, body: str, age: timedelta) -> Path:
+    path = tmp_path / "k.txt"
+    path.write_text(body)
+    stamp = (NOW - age).timestamp()
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+async def test_get_text_uses_cache_when_fresh(tmp_path: Path) -> None:
+    write_cache(tmp_path, "cached", timedelta(minutes=5))
+    async with httpx.AsyncClient() as client, respx.mock(assert_all_called=False) as router:
+        route = router.get(URL).respond(200, text="new")
+        text = await make_fetcher(tmp_path, client).get_text(
+            URL, min_age=timedelta(hours=1), key="k"
+        )
+    assert text == "cached"
+    assert route.call_count == 0
+
+
+async def test_get_text_fetches_when_stale(tmp_path: Path) -> None:
+    path = write_cache(tmp_path, "old", timedelta(hours=2))
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).respond(200, text="new")
+        fetcher = make_fetcher(tmp_path, client)
+        text = await fetcher.get_text(URL, min_age=timedelta(hours=1), key="k")
+        assert fetcher.cache_age("k") == timedelta(0)
+    assert text == "new"
+    assert path.read_text() == "new"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+async def test_get_text_fetches_when_no_cache(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).respond(200, text="fresh")
+        fetcher = make_fetcher(tmp_path, client)
+        assert fetcher.cache_age("k") is None
+        text = await fetcher.get_text(URL, min_age=timedelta(hours=1), key="k")
+    assert text == "fresh"
+
+
+async def test_age_equal_to_min_age_is_stale(tmp_path: Path) -> None:
+    write_cache(tmp_path, "old", timedelta(hours=1))
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).respond(200, text="new")
+        text = await make_fetcher(tmp_path, client).get_text(
+            URL, min_age=timedelta(hours=1), key="k"
+        )
+    assert text == "new"
+
+
+@pytest.mark.parametrize("status", [403, 404, 429, 500])
+async def test_non_200_raises_source_halted_and_keeps_cache(tmp_path: Path, status: int) -> None:
+    path = write_cache(tmp_path, "old", timedelta(hours=2))
+    before = path.stat().st_mtime
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).respond(status)
+        with pytest.raises(SourceHalted) as info:
+            await make_fetcher(tmp_path, client).get_text(URL, min_age=timedelta(hours=1), key="k")
+    assert info.value.status_code == status
+    assert str(info.value) == f"{URL} returned HTTP {status}"
+    assert path.read_text() == "old"
+    assert path.stat().st_mtime == before
+
+
+async def test_transport_error_raises_source_halted(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        router.get(URL).mock(side_effect=httpx.ConnectError("refused"))
+        with pytest.raises(SourceHalted) as info:
+            await make_fetcher(tmp_path, client).get_text(URL, min_age=timedelta(hours=1), key="k")
+    assert info.value.status_code is None
+    assert str(info.value) == f"{URL}: refused"
+
+
+async def test_user_agent_and_gzip_headers_sent(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client, respx.mock() as router:
+        route = router.get(URL).respond(200, text="x")
+        await make_fetcher(tmp_path, client).get_text(URL, min_age=timedelta(hours=1), key="k")
+    request = route.calls.last.request
+    assert request.headers["User-Agent"] == "stams-test/1.0"
+    assert "gzip" in request.headers["Accept-Encoding"]
