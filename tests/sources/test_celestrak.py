@@ -1,3 +1,4 @@
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -203,3 +204,18 @@ async def test_index_is_not_requested_without_a_stale_cache(tmp_path: Path) -> N
         router.get(BASE).respond(200, text=CSV)
         await make_source("amateur").fetch(make_fetcher(tmp_path, client))
     assert index.call_count == 0
+
+
+async def test_future_dated_cache_is_downloaded_not_reused(tmp_path: Path) -> None:
+    async with httpx.AsyncClient() as client:
+        fetcher = make_fetcher(tmp_path, client)
+        with respx.mock() as router:
+            router.get(BASE).respond(200, text=CSV)
+            await make_source("amateur").fetch(fetcher)
+        future = (NOW + timedelta(hours=5)).timestamp()
+        os.utime(tmp_path / "celestrak-amateur.txt", (future, future))
+        with respx.mock(assert_all_called=False) as router:
+            group = router.get(BASE).respond(200, text=CSV)
+            router.get(INDEX).respond(200, json=index_body(NOW - timedelta(minutes=5)))
+            await make_source("amateur").fetch(fetcher)
+    assert group.call_count == 1

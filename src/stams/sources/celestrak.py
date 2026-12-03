@@ -104,7 +104,7 @@ class CelestrakSource:
     ) -> str | None:
         """Return the stale cached group when the master file is no newer than it, else None."""
         age = fetcher.cache_age(key)
-        if age is None or timedelta(0) <= age < self.interval:
+        if age is None or age < timedelta(0) or age < self.interval:
             return None
         modified = await index.modified()
         if modified is None or modified > self._now() - age:

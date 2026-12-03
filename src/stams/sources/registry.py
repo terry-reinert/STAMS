@@ -1,6 +1,6 @@
 """Plugin discovery through entry points."""
 
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoint, entry_points
 
 RADIOS = "stams.radios"
 ROTATORS = "stams.rotators"
@@ -13,6 +13,19 @@ class PluginNotFound(KeyError):  # noqa: N818 - name fixed by the plugin interfa
     """No plugin with the requested name is registered in the group."""
 
 
+def _load(entry: EntryPoint, group: str) -> type:
+    try:
+        return entry.load()
+    except Exception as exc:
+        msg = f"plugin {entry.name!r} in group {group!r} failed to load: {exc}"
+        raise PluginNotFound(msg) from exc
+
+
+def plugin_names(group: str) -> list[str]:
+    """Return the sorted names registered under an entry-point group, loading none."""
+    return sorted(entry.name for entry in entry_points(group=group))
+
+
 def load_plugins(group: str) -> dict[str, type]:
     """Load every plugin registered under an entry-point group.
 
@@ -21,12 +34,16 @@ def load_plugins(group: str) -> dict[str, type]:
 
     Returns:
         Mapping of entry-point name to the loaded object.
+
+    Raises:
+        PluginNotFound: If any plugin fails to load; the message names it and its
+            group, and the original error is the cause.
     """
-    return {ep.name: ep.load() for ep in entry_points(group=group)}
+    return {entry.name: _load(entry, group) for entry in entry_points(group=group)}
 
 
 def get_plugin(group: str, name: str) -> type:
-    """Load one plugin by name.
+    """Load one plugin by name, leaving the rest of the group unloaded.
 
     Args:
         group: Entry-point group name.
@@ -37,17 +54,11 @@ def get_plugin(group: str, name: str) -> type:
 
     Raises:
         PluginNotFound: If the group has no plugin with that name, or that plugin
-            fails to load. Other plugins in the group are never loaded.
+            fails to load.
     """
-    entries = list(entry_points(group=group))
-    for entry in entries:
-        if entry.name != name:
-            continue
-        try:
-            return entry.load()
-        except Exception as exc:
-            raise PluginNotFound(
-                f"plugin {name!r} in group {group!r} failed to load: {exc}"
-            ) from exc
-    available = sorted(entry.name for entry in entries)
-    raise PluginNotFound(f"no plugin named {name!r} in group {group!r}; available: {available}")
+    for entry in entry_points(group=group):
+        if entry.name == name:
+            return _load(entry, group)
+    raise PluginNotFound(
+        f"no plugin named {name!r} in group {group!r}; available: {plugin_names(group)}"
+    )

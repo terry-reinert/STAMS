@@ -72,3 +72,23 @@ def test_get_plugin_wraps_load_failure_naming_plugin_and_group(
     assert "'broken'" in message
     assert "'stams.element_sources'" in message
     assert isinstance(info.value.__cause__, ModuleNotFoundError)
+
+
+def test_load_plugins_wraps_broken_entry_point(monkeypatch: pytest.MonkeyPatch) -> None:
+    eps = [
+        EntryPoint("dummy", f"{__name__}:DummySource", ELEMENT_SOURCES),
+        EntryPoint("broken", "no_such_module_xyz:Thing", ELEMENT_SOURCES),
+    ]
+    monkeypatch.setattr(registry, "entry_points", lambda *, group: eps)
+    with pytest.raises(PluginNotFound) as info:
+        load_plugins(ELEMENT_SOURCES)
+    message = str(info.value.args[0])
+    assert "'broken'" in message
+    assert "'stams.element_sources'" in message
+    assert isinstance(info.value.__cause__, ModuleNotFoundError)
+
+
+def test_plugin_names_loads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    eps = [EntryPoint("broken", "no_such_module_xyz:Thing", ELEMENT_SOURCES)]
+    monkeypatch.setattr(registry, "entry_points", lambda *, group: eps)
+    assert registry.plugin_names(ELEMENT_SOURCES) == ["broken"]

@@ -3,6 +3,7 @@
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import httpx
@@ -12,6 +13,8 @@ from stams import __version__
 from stams.catalog.omm import parse_omm_csv
 from stams.config import ConfigError, PttPolicy, default_settings, load_settings
 from stams.service import Service
+from stams.sources import registry
+from stams.sources.registry import ELEMENT_SOURCES
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -82,6 +85,19 @@ async def test_start_rejects_unknown_source_name(tmp_path: Path, client: httpx.A
     with pytest.raises(ConfigError) as excinfo:
         await make_service(tmp_path, client).start()
     assert excinfo.value.field == "sources[0].name"
+
+
+async def test_start_names_a_source_plugin_that_fails_to_load(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = EntryPoint("shaky", "no_such_module_xyz:Thing", ELEMENT_SOURCES)
+    monkeypatch.setattr(registry, "entry_points", lambda *, group: [broken])
+    (tmp_path / "stams.toml").write_text(LOCATED + '\n[[sources]]\nname = "shaky"\n')
+    with pytest.raises(ConfigError) as excinfo:
+        await make_service(tmp_path, client).start()
+    assert excinfo.value.field == "sources[0].name"
+    assert "'shaky'" in str(excinfo.value)
+    assert "failed to load" in str(excinfo.value)
 
 
 async def test_start_rejects_invalid_source_settings(
