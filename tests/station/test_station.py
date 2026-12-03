@@ -1,0 +1,152 @@
+"""Tests for the station."""
+
+import logging
+from typing import Any
+
+import pytest
+
+from stams.catalog.models import Satellite
+from stams.config import (
+    ConfigError,
+    DeviceConfig,
+    Location,
+    PttPolicy,
+    SatelliteConfig,
+    Settings,
+    validate_drivers,
+)
+from stams.drivers.radio import Mode, Role, Vfo
+from stams.drivers.rotator import AzEl
+from stams.drivers.sim_radio import SimRadio
+from stams.drivers.sim_rotator import SimRotator
+from stams.station.station import PttForbidden, Station
+from tests.station.test_roles import make_transponder
+
+
+def driver(station: Station, name: str) -> Any:
+    return station.supervisor(name).device
+
+
+RADIOS: dict[str, type] = {"sim_radio": SimRadio}
+ROTATORS: dict[str, type] = {"sim_rotator": SimRotator}
+
+
+def make_settings(
+    policy: PttPolicy = PttPolicy.NEVER, radio_cfg: DeviceConfig | None = None
+) -> Settings:
+    radio = radio_cfg or DeviceConfig(
+        name="ic9100", driver="sim_radio", roles=[Role.UPLINK, Role.DOWNLINK]
+    )
+    return Settings(
+        location=Location(name="Home", latitude=40.0, longitude=-105.0, elevation_m=1600),
+        devices=[radio, DeviceConfig(name="g5500", driver="sim_rotator", roles=[Role.ROTATOR])],
+        ptt_policy=policy,
+    )
+
+
+async def started(settings: Settings) -> Station:
+    station = Station(lambda: settings, RADIOS, ROTATORS)
+    await station.start()
+    return station
+
+
+async def test_station_ptt_forbidden_by_default(caplog):
+    station = await started(make_settings())
+    caplog.set_level(logging.INFO, logger="stams.station")
+    with pytest.raises(PttForbidden):
+        await station.set_ptt("ic9100", True)
+    assert "ptt True requested on ic9100 (policy never)" in caplog.text
+    assert driver(station, "ic9100").commands == []
+    await station.stop()
+
+
+async def test_station_ptt_allowed_when_manual():
+    station = await started(make_settings(PttPolicy.MANUAL))
+    await station.set_ptt("ic9100", True)
+    assert driver(station, "ic9100").commands[-1] == "ptt on"
+    await station.stop()
+
+
+async def test_station_ptt_policy_is_read_live():
+    settings = make_settings()
+    station = await started(settings)
+    settings.ptt_policy = PttPolicy.MANUAL
+    await station.set_ptt("ic9100", False)
+    await station.stop()
+
+
+def test_unknown_driver_rejected_at_load():
+    settings = make_settings(radio_cfg=DeviceConfig(name="x", driver="nope"))
+    with pytest.raises(ConfigError) as direct:
+        validate_drivers(settings, {**RADIOS, **ROTATORS})
+    assert direct.value.field == "devices[0].driver"
+    with pytest.raises(ConfigError) as via_station:
+        Station(lambda: settings, RADIOS, ROTATORS)
+    assert via_station.value.field == "devices[0].driver"
+
+
+async def test_station_selection_uses_capability_coverage_when_config_has_none():
+    settings = make_settings()
+    station = await started(settings)
+    summaries = {s.name: s for s in station.summaries()}
+    assert summaries["ic9100"].coverage[Role.UPLINK][0].low_hz == 144_000_000
+    assert summaries["ic9100"].full_duplex is True
+    assert summaries["g5500"].coverage == {}
+    assert summaries["g5500"].full_duplex is False
+    satellite = Satellite(
+        norad_id=25544,
+        name="ISS",
+        elements=None,
+        transponders=[],
+        config=SatelliteConfig(norad_id=25544),
+    )
+    selection = station.selection_for(satellite, make_transponder())
+    assert selection.uplink == "ic9100"
+    assert selection.downlink_primary == "ic9100"
+    assert selection.rotator == "g5500"
+    await station.stop()
+
+
+async def test_station_config_coverage_wins_over_capabilities():
+    cfg = DeviceConfig(
+        name="ic9100",
+        driver="sim_radio",
+        roles=[Role.UPLINK, Role.DOWNLINK],
+        coverage={Role.UPLINK: [{"low_hz": 1_000_000, "high_hz": 2_000_000}]},
+    )
+    station = Station(lambda: make_settings(radio_cfg=cfg), RADIOS, ROTATORS)
+    coverage = {s.name: s for s in station.summaries()}["ic9100"].coverage
+    assert list(coverage) == [Role.UPLINK]
+    assert coverage[Role.UPLINK][0].high_hz == 2_000_000
+
+
+async def test_station_selection_applies_satellite_overrides():
+    station = await started(make_settings())
+    satellite = Satellite(
+        norad_id=1,
+        name="X",
+        elements=None,
+        transponders=[],
+        config=SatelliteConfig(norad_id=1, device_overrides={Role.ROTATOR: "g5500"}),
+    )
+    selection = station.selection_for(satellite, make_transponder())
+    assert selection.reasons["g5500"] == "operator override"
+    await station.stop()
+
+
+async def test_station_manual_operations_reach_drivers():
+    station = await started(make_settings())
+    await station.manual_frequency("ic9100", Vfo.MAIN, 145_900_000)
+    await station.manual_mode("ic9100", Vfo.MAIN, Mode.USB)
+    await station.manual_rotor("g5500", AzEl(azimuth_deg=10, elevation_deg=20))
+    await station.manual_park("g5500")
+    radio = driver(station, "ic9100")
+    assert "set_frequency MAIN 145900000" in radio.commands
+    assert any(c.startswith("set_mode MAIN") for c in radio.commands)
+    await station.stop()
+
+
+async def test_station_unknown_device_name_is_clear_key_error():
+    station = Station(make_settings, RADIOS, ROTATORS)
+    with pytest.raises(KeyError, match=r"unknown device 'nope'.*ic9100"):
+        await station.manual_park("nope")

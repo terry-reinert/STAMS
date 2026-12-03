@@ -1,0 +1,174 @@
+"""Tests for the device supervisor."""
+
+import asyncio
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from stams.config import ConfigError, DeviceConfig
+from stams.drivers.health import DeviceHealth, DeviceState
+from stams.drivers.sim_radio import SimRadio
+from stams.station.supervisor import DeviceSupervisor
+
+
+class FakeSettings(BaseModel):
+    failures: int = 0
+
+
+class FakeDriver:
+    settings_model = FakeSettings
+
+    def __init__(self, name: str, settings: BaseModel) -> None:
+        assert isinstance(settings, FakeSettings)
+        self.name = name
+        self.failures_left = settings.failures
+        self.events: list[str] = []
+        self.closed = 0
+
+    async def connect(self) -> None:
+        if self.failures_left > 0:
+            self.failures_left -= 1
+            raise OSError("link down")
+
+    async def close(self) -> None:
+        self.closed += 1
+
+    async def work(self, tag: str) -> str:
+        self.events.append(f"enter {tag}")
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.events.append(f"exit {tag}")
+        return tag
+
+
+def driver_of(sup: DeviceSupervisor) -> Any:
+    return sup.device
+
+
+def make(failures: int = 0, **kwargs) -> DeviceSupervisor:
+    config = DeviceConfig(name="dev", driver="fake", settings={"failures": failures})
+    return DeviceSupervisor(config, FakeDriver, **kwargs)
+
+
+@pytest.fixture
+async def supervisor():
+    sup = make()
+    yield sup
+    await sup.stop()
+
+
+async def test_supervisor_connects_and_reports_connected(supervisor):
+    assert supervisor.health.state is DeviceState.DISCONNECTED
+    await supervisor.start()
+    assert supervisor.health.state is DeviceState.CONNECTED
+
+
+async def test_supervisor_serializes_calls(supervisor):
+    await supervisor.start()
+    results = await asyncio.gather(
+        supervisor.call(lambda d: d.work("a")), supervisor.call(lambda d: d.work("b"))
+    )
+    assert results == ["a", "b"]
+    assert driver_of(supervisor).events == ["enter a", "exit a", "enter b", "exit b"]
+
+
+async def test_supervisor_faults_and_reconnects_with_backoff():
+    delays: list[float] = []
+    seen: list[DeviceState] = []
+    connected = asyncio.Event()
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    def record(_name: str, health: DeviceHealth) -> None:
+        seen.append(health.state)
+        if health.state is DeviceState.CONNECTED:
+            connected.set()
+
+    sup = make(failures=3, sleep=fake_sleep)
+    sup.on_health(record)
+    await sup.start()
+    assert sup.health.state is DeviceState.FAULTED
+    assert sup.health.message == "link down"
+    await asyncio.wait_for(connected.wait(), timeout=1)
+    await sup.stop()
+    assert delays == [1, 2, 5]
+    assert DeviceState.FAULTED in seen
+    assert seen.index(DeviceState.FAULTED) < seen.index(DeviceState.CONNECTED)
+
+
+async def test_supervisor_backoff_repeats_last_value():
+    delays: list[float] = []
+    connected = asyncio.Event()
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    sup = make(failures=4, backoff_s=(1, 2), sleep=fake_sleep)
+    sup.on_health(lambda _n, h: connected.set() if h.state is DeviceState.CONNECTED else None)
+    await sup.start()
+    await asyncio.wait_for(connected.wait(), timeout=1)
+    await sup.stop()
+    assert delays == [1, 2, 2, 2]
+
+
+async def test_supervisor_call_failure_faults_and_reraises():
+    connected = asyncio.Event()
+
+    async def fake_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    async def boom(_device) -> None:
+        raise ValueError("bad command")
+
+    sup = make(sleep=fake_sleep)
+    await sup.start()
+    sup.on_health(lambda _n, h: connected.set() if h.state is DeviceState.CONNECTED else None)
+    with pytest.raises(ValueError, match="bad command"):
+        await sup.call(boom)
+    assert sup.health.state is DeviceState.FAULTED
+    await asyncio.wait_for(connected.wait(), timeout=1)
+    assert driver_of(sup).closed == 1
+    await sup.stop()
+
+
+async def test_supervisor_call_when_not_connected_skips_driver():
+    sup = make()
+    called = False
+
+    async def work(_device) -> None:
+        nonlocal called
+        called = True
+
+    with pytest.raises(RuntimeError, match="dev: device is disconnected"):
+        await sup.call(work)
+    assert not called
+
+
+async def test_supervisor_stop_closes_connected_device_and_cancels_reconnect():
+    async def never(_delay: float) -> None:
+        await asyncio.Event().wait()
+
+    sup = make(failures=1, sleep=never)
+    await sup.start()
+    await sup.stop()
+    assert sup.health.state is DeviceState.DISCONNECTED
+    ok = make()
+    await ok.start()
+    await ok.stop()
+    assert driver_of(ok).closed == 1
+
+
+def test_supervisor_rejects_invalid_settings():
+    config = DeviceConfig(name="dev", driver="fake", settings={"failures": "many"})
+    with pytest.raises(ConfigError) as info:
+        DeviceSupervisor(config, FakeDriver)
+    assert info.value.field == "devices[dev].settings"
+
+
+async def test_supervisor_builds_real_driver():
+    sup = DeviceSupervisor(DeviceConfig(name="r", driver="sim"), SimRadio)
+    await sup.start()
+    assert sup.health.state is DeviceState.CONNECTED
+    await sup.stop()

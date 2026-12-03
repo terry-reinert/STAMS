@@ -34,6 +34,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source adding callsigns and modes, weekly downloads
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
 - `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator
+- `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
+- `src/stams/station/station.py` `Station` holding all devices, role selection, and the PTT policy guard
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
 - `src/stams/drivers/health.py` device connection state and health snapshot

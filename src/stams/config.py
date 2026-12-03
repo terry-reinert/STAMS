@@ -3,6 +3,7 @@
 import os
 import sys
 import tomllib
+from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
@@ -188,3 +189,22 @@ def save_settings(settings: Settings, path: Path) -> None:
     with temp.open("wb") as handle:
         tomli_w.dump(data, handle)
     os.replace(temp, path)
+
+
+def validate_drivers(settings: Settings, registry: Mapping[str, type]) -> None:
+    """Check that every configured device names a known driver.
+
+    Args:
+        settings: Settings whose devices are checked.
+        registry: Known driver classes by name.
+
+    Raises:
+        ConfigError: A device names a driver missing from ``registry``.
+    """
+    for index, device in enumerate(settings.devices):
+        if device.driver not in registry:
+            raise ConfigError(
+                f"devices[{index}].driver",
+                f"unknown driver {device.driver!r} for device {device.name!r}; "
+                f"known: {sorted(registry)}",
+            )
