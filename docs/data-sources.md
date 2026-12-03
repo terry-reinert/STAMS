@@ -58,13 +58,12 @@ list is likewise not cached. A cache file dated in the future is treated as stal
 JE9PEL lines carry no
 identifier, so STAMS builds one from the catalog number, the low and high edges of the
 uplink and downlink, the mode, and the first 8 hex characters of the SHA-256 of the
-description (the name and mode). A missing frequency counts as 0 and a missing mode
+raw mode text as written in the list, which can carry free text such as `FM voice`. A missing frequency counts as 0 and a missing mode
 as `none`. It has the form
 `je9pel:{norad}:{up_low}:{up_high}:{down_low}:{down_high}:{mode}:{hash}`, for example
 `je9pel:7530:432125000:432175000:145925000:145975000:ssb-cw:1a2b3c4d`. It stays the
-same when lines are added, removed, or reordered, or when a callsign or status
-changes, so an override keyed by it keeps its target. Renaming a satellite in the
-list changes its ids. Ids in any other form are replaced on the next download, because
+same when lines are added, removed, or reordered, or when a name, callsign, or status
+changes, so an override keyed by it keeps its target. Ids in any other form are replaced on the next download, because
 each download replaces the source's transponders, so an override keyed by an old id
 must be updated.
 

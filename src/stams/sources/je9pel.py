@@ -56,10 +56,9 @@ def _row_id(
     up: tuple[int, int, bool] | None,
     down: tuple[int, int, bool] | None,
     mode: str,
-    description: str,
 ) -> str:
     edges = [str(edge) for band in (up, down) for edge in (band[:2] if band else (0, 0))]
-    digest = hashlib.sha256(description.encode()).hexdigest()[:8]
+    digest = hashlib.sha256(mode.encode()).hexdigest()[:8]
     return ":".join((SOURCE_NAME, norad, *edges, _mode_slug(mode), digest))
 
 
@@ -70,9 +69,10 @@ def parse_je9pel_row(fields: list[str], fetched_at: datetime) -> Transponder | N
     {downlink_high_hz}:{mode}:{hash}`` (one string, no space), with 0 for a missing
     frequency and ``none`` for a missing mode. The downlink falls back to the beacon.
     The mode is lowercased with each run of other characters replaced by ``-``. The
-    hash is the first 8 hex characters of the SHA-256 of the description, so rows that
-    share every frequency edge and the mode still get distinct ids. The UUID survives
-    lines being added, removed, or reordered, and edits to the callsign or status.
+    hash is the first 8 hex characters of the SHA-256 of the raw mode text, so rows that
+    share every frequency edge and the slugged mode but differ in free text still get
+    distinct ids. The UUID survives lines being added, removed, or reordered, and edits
+    to the name, callsign, or status.
     Operator overrides keyed by it keep their target across weekly downloads.
 
     Args:
@@ -99,7 +99,7 @@ def parse_je9pel_row(fields: list[str], fetched_at: datetime) -> Transponder | N
         return None
     description = f"{name} {mode}".strip()
     return Transponder(
-        uuid=_row_id(norad, up, down, mode, description),
+        uuid=_row_id(norad, up, down, mode),
         norad_id=int(norad),
         description=description,
         kind="transponder" if up and down else "transmitter",

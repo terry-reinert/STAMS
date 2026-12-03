@@ -27,8 +27,8 @@ def parsed(line: str) -> Transponder:
     return result
 
 
-def digest(description: str) -> str:
-    return hashlib.sha256(description.encode()).hexdigest()[:8]
+def digest(mode: str) -> str:
+    return hashlib.sha256(mode.encode()).hexdigest()[:8]
 
 
 def make_fetcher(tmp_path: Path, client: httpx.AsyncClient) -> PoliteFetcher:
@@ -41,8 +41,7 @@ def test_je9pel_range_to_hz() -> None:
     assert (t.downlink_low_hz, t.downlink_high_hz) == (145_925_000, 145_975_000)
     assert t.kind == "transponder"
     assert (
-        t.uuid
-        == f"je9pel:7530:432125000:432175000:145925000:145975000:ssb-cw:{digest('AO-7 SSB/CW')}"
+        t.uuid == f"je9pel:7530:432125000:432175000:145925000:145975000:ssb-cw:{digest('SSB/CW')}"
     )
     assert t.source == "je9pel"
     assert t.uplink_mode == t.downlink_mode == "SSB/CW"
@@ -95,24 +94,26 @@ def test_je9pel_row_without_any_frequency_skipped() -> None:
 
 def test_je9pel_uuid_uses_zero_for_missing_frequency_and_mode() -> None:
     assert parsed("CAS-3H;50466;;;145.935;CW;BA1BIT;active").uuid == (
-        f"je9pel:50466:0:0:145935000:145935000:cw:{digest('CAS-3H CW')}"
+        f"je9pel:50466:0:0:145935000:145935000:cw:{digest('CW')}"
     )
     assert parsed("Short;99999;145.500").uuid == (
-        f"je9pel:99999:145500000:145500000:0:0:none:{digest('Short')}"
+        f"je9pel:99999:145500000:145500000:0:0:none:{digest('')}"
     )
 
 
-def test_je9pel_uuid_ignores_callsign_and_status_edits() -> None:
+def test_je9pel_uuid_ignores_name_callsign_and_status_edits() -> None:
     before = parsed("FO-29;24278;145.900-146.000;435.800-435.900;;SSB/CW;JG2GSO;active")
-    after = parsed("FO-29;24278;145.900-146.000;435.800-435.900;;SSB/CW;;inactive")
+    after = parsed("JO-29 (FO-29);24278;145.900-146.000;435.800-435.900;;SSB/CW;;inactive")
     assert before.uuid == after.uuid
 
 
-def test_je9pel_rows_sharing_low_edges_and_mode_get_distinct_ids() -> None:
+def test_je9pel_rows_sharing_edges_and_slugged_mode_but_not_mode_text_get_distinct_ids() -> None:
+    voice = parsed("SAT-A;55555;145.800-145.810;435.800-435.810;;FM voice;;active")
+    beacon = parsed("SAT-A;55555;145.800-145.810;435.800-435.810;;FM-voice;;active")
     narrow = parsed("SAT-A;55555;145.800-145.810;435.800-435.810;;FM;;active")
     wide = parsed("SAT-A;55555;145.800-145.850;435.800-435.850;;FM;;active")
-    renamed = parsed("SAT-B;55555;145.800-145.810;435.800-435.810;;FM;;active")
-    assert len({narrow.uuid, wide.uuid, renamed.uuid}) == 3
+    assert voice.uuid.split(":")[-2] == beacon.uuid.split(":")[-2] == "fm-voice"
+    assert len({voice.uuid, beacon.uuid, narrow.uuid, wide.uuid}) == 4
 
 
 async def test_fetch_collects_rows_with_content_ids(tmp_path: Path) -> None:
@@ -120,7 +121,7 @@ async def test_fetch_collects_rows_with_content_ids(tmp_path: Path) -> None:
         router.get(URL).respond(200, content=CSV.encode("latin-1"))
         records, report = await Je9pelSource(Je9pelSettings()).fetch(make_fetcher(tmp_path, client))
     assert [t.norad_id for t in records] == [7530, 24278, 50466, 40903, 12345, 99999]
-    assert records[2].uuid == f"je9pel:50466:0:0:145935000:145935000:cw:{digest('CAS-3H CW')}"
+    assert records[2].uuid == f"je9pel:50466:0:0:145935000:145935000:cw:{digest('CW')}"
     assert report.records == len(records)
 
 
@@ -136,7 +137,7 @@ async def test_inserted_line_keeps_ids_of_unchanged_rows(tmp_path: Path) -> None
     second_ids = {t.uuid for t in second}
     assert first_ids < second_ids
     assert second_ids - first_ids == {
-        f"je9pel:60001:145850000:145850000:435850000:435850000:fm:{digest('NEW-1 FM')}"
+        f"je9pel:60001:145850000:145850000:435850000:435850000:fm:{digest('FM')}"
     }
 
 
