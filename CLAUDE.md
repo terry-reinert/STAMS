@@ -66,7 +66,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
 - `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads
 - `scripts/lock_age.py` stdlib-only check that every `uv.lock` release is older than the cooldown
-- `tests/` tests, mirroring the package structure
+- `tests/` tests, mirroring the package structure; `tests/conftest.py` installs a session-wide guard that makes any socket connect to a non-loopback address raise `RuntimeError`, so tests must use `MockTransport` or `respx`, never the network
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings
 - `.github/workflows/ci.yml` CI: lock age, lint, types, tests, `uv build`, pinned pip-audit, systemd unit verification, and `prek run --all-files`; actions are pinned to full commit SHAs
