@@ -15,23 +15,48 @@ STAMS keeps everything in one data directory:
 | macOS | `~/Library/Application Support/stams` |
 | Linux | `$XDG_DATA_HOME/stams`, or `~/.local/share/stams` when unset |
 
-If `stams.toml` does not exist, the server writes one with defaults and logs a
-warning. The station location is then `Unset` at 0, 0, so set it before relying on
-pass predictions. `stams demo` writes its own `stams.toml` into a fresh temporary
-directory and refuses to run if one already exists in the directory you give it.
+If `stams.toml` does not exist, the server writes one with defaults and no
+`[location]` table. The server logs a warning at every start while the location is
+not set, and `GET /api/v1/passes` answers 409 until it is:
 
-Settings can be edited in the file and picked up on restart, or changed while the
-server runs through `GET` and `PATCH /api/v1/settings`. A patch is merged into the
-current settings, validated, and saved to `stams.toml`.
+```json
+{"detail": [{"field": "location", "message": "location is not set"}]}
+```
 
-The server does not watch the file. If `stams.toml` was edited by hand while the
-server runs, the next change made through the API reloads the file first and merges
-into it, so the hand edits are kept and applied along with the change. If the edited
-file is invalid, the API change is refused with the error and the file is left as it
-is.
+`stams passes` prints that as `error: location: location is not set`. `stams demo`
+writes its own `stams.toml`, with a location, into a fresh temporary directory and
+refuses to run if one already exists in the directory you give it.
 
-Changes to `[[sources]]` and `[server]` are saved but take effect only after a
-restart. Every other setting takes effect immediately.
+Settings can be changed while the server runs, either by editing `stams.toml` or
+through `GET` and `PATCH /api/v1/settings`. A patch is merged into the current
+settings, validated, and saved to `stams.toml`; an invalid patch is refused and
+nothing changes.
+
+The server checks `stams.toml` every 2 seconds. When its content has changed since
+the server last read or wrote it, the server reloads it and applies the change the
+same way as an API change, including the `settings.changed` event. If the edited file
+is invalid, or has been removed, the server logs an error naming every refused
+setting, keeps running with the settings it has, and checks again when the file next
+changes. An API change made while an invalid or unreadable file is on disk is refused
+with the same error and the file is left as it is.
+
+A hand edit is picked up within 2 seconds. An API change made before then starts from
+the file's contents, not from the settings in memory, so the hand edit is kept and
+applied along with the change. This holds for routes that rewrite a whole list, such
+as adding a device or changing one satellite. A `PATCH /api/v1/settings` that sends a
+list still replaces that list.
+
+Applying a change restarts only what the change touches:
+
+| Section | Effect of a change |
+| --- | --- |
+| `[location]` | Pass prediction uses the new position |
+| `[[sources]]` | The source refresh loop is rebuilt with the new sources |
+| `[[devices]]` | Only devices whose table was added, removed, or changed reconnect; the others stay connected |
+| `[roles.preference]` | Used for the next role selection; no device reconnects |
+| `[server]` | Saved; takes effect after a restart |
+
+Every other setting takes effect immediately.
 
 Every table rejects keys it does not define, so a misspelled setting is an error
 rather than being ignored. The error names the offending setting by its path: names joined with `.` and list
@@ -54,9 +79,12 @@ only the first.
 | `ptt_policy` | `"never"` | `"never"` refuses every request to key a transmitter. `"manual"` and `"auto"` allow keying. Unkeying is always allowed. |
 | `tick_rate_hz` | `1.0` | Must be greater than 0. Accepted and saved; nothing uses it yet. |
 
-## `[location]` (required)
+## `[location]`
 
-The station position used for pass prediction.
+The station position used for pass prediction. Leaving it out is allowed: the server
+starts, warns, and refuses pass prediction until it is set. Set it in the file or
+with a patch that gives all four keys, such as
+`PATCH /api/v1/settings` with `{"location": {"name": "Home", "latitude": 39.0, "longitude": -98.0, "elevation_m": 400}}`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -117,7 +145,9 @@ Device names in order of preference for each role. Role selection tries the name
 devices first, then every other device that holds the role in the order they appear
 in the file. A half-duplex device that holds the uplink is never chosen for the
 downlink. Every name must be a configured device; removing a device that is still
-listed here is refused until the name is taken out.
+listed here is refused until the name is taken out. Renaming a device with
+`PATCH /api/v1/devices/{name}` and a new `name` renames it here and in every
+satellite's `device_overrides` in the same save.
 
 ```toml
 [roles.preference]
@@ -146,7 +176,9 @@ A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
 `uplink_low_hz`, `uplink_high_hz`, `downlink_low_hz`, `downlink_high_hz`,
 `uplink_mode`, `downlink_mode`, `inverting`, `baud`, `subtone_hz`, `callsign`, and
 `status` (`"active"`, `"inactive"`, or `"invalid"`). Any value you set replaces what
-the sources report for that transponder.
+the sources report for that transponder. When both edges of a link are set, the low
+edge must not exceed the high edge; a single frequency sets both edges to the same
+value.
 
 ## `[[sources]]`
 
@@ -173,9 +205,9 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `horizon_hours` | `48` | Default length of the window searched for passes |
+| `horizon_hours` | `48` | Default length of the window searched for passes; greater than 0 and at most 168 |
 | `auto` | `false` | Accepted and saved; nothing uses it yet |
-| `lead_seconds` | `120` | Accepted and saved; nothing uses it yet |
+| `lead_seconds` | `120` | Greater than 0. Accepted and saved; nothing uses it yet |
 | `park_at_los` | `true` | Accepted and saved; nothing uses it yet |
 
 ## Example

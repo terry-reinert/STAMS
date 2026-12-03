@@ -53,9 +53,10 @@ To run against your own station:
 stams serve    # uses the default data directory and its stams.toml
 ```
 
-The first run writes a default `stams.toml` with the station location unset. Set your
-location and devices as described in [docs/configuration.md](docs/configuration.md),
-then restart. Run `stams --help` for the satellite, source, device, rotator, and radio
+The first run writes a default `stams.toml` without a station location, and pass
+prediction is refused until you set one. Set your location and devices as described in
+[docs/configuration.md](docs/configuration.md); the running server picks up edits to
+the file within a few seconds. Run `stams --help` for the satellite, source, device, rotator, and radio
 commands.
 
 `stams demo` uses a small file bundled with the package that holds Celestrak element

@@ -1,19 +1,22 @@
 """Tests for service lifecycle, settings updates, and pass listing."""
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
 from stams import __version__
+from stams import service as service_module
 from stams.catalog.omm import parse_omm_csv
-from stams.config import PttPolicy, default_settings, load_settings
+from stams.config import PttPolicy, Settings, default_settings, load_settings
 from stams.errors import ConfigError
-from stams.service import Service
+from stams.service import LocationUnset, Service
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES
 
@@ -65,7 +68,7 @@ async def test_start_creates_default_toml_when_missing(
         assert service.settings == default_settings()
         assert (data_dir / "stams.db").exists()
         assert (data_dir / "cache").is_dir()
-        assert "location" in caplog.text
+        assert "location is not set" in caplog.text
     finally:
         await service.stop()
 
@@ -197,10 +200,12 @@ async def test_update_settings_merges_saves_and_publishes(
         queue = service.events.subscribe()
         station = service.station
         updated = await service.update_settings({"location": {"latitude": 41.0}})
+        assert updated.location is not None
         assert updated.location.latitude == 41.0
         assert updated.location.name == "Boulder"
         assert service.settings is updated
         assert load_settings(tmp_path / "stams.toml") == updated
+        assert service.observer is not None
         assert service.observer.topos.latitude.degrees == 41.0
         assert service.station is station
         event = queue.get_nowait()
@@ -221,6 +226,7 @@ async def test_update_settings_keeps_hand_edits_made_while_running(
         queue = service.events.subscribe()
         with caplog.at_level(logging.INFO, logger="stams.service"):
             updated = await service.update_settings({"location": {"latitude": 41.0}})
+        assert updated.location is not None
         assert (updated.ptt_policy, updated.location.latitude) == (PttPolicy.MANUAL, 41.0)
         assert load_settings(path) == updated
         assert "picked up external edits" in caplog.text
@@ -275,27 +281,6 @@ async def test_update_settings_refuses_invalid_hand_edit(
         assert info.value.field == "location.latitude"
         assert path.read_bytes() == broken
         assert service.settings is original
-    finally:
-        await service.stop()
-
-
-async def test_update_settings_rebuilds_station_when_devices_change(
-    tmp_path: Path, client: httpx.AsyncClient
-) -> None:
-    (tmp_path / "stams.toml").write_text(LOCATED)
-    service = make_service(tmp_path, client)
-    await service.start()
-    try:
-        queue = service.events.subscribe()
-        before = service.station
-        await service.update_settings(
-            {"devices": [{"name": "r1", "driver": "sim", "roles": ["uplink", "downlink"]}]}
-        )
-        assert service.station is not before
-        assert [d.name for d in service.station.devices] == ["r1"]
-        events = [queue.get_nowait() for _ in range(queue.qsize())]
-        changed = [e["data"] for e in events if e["type"] == "settings.changed"]
-        assert changed == [{"changed": ["devices"]}]
     finally:
         await service.stop()
 
@@ -367,3 +352,290 @@ async def test_retest_device_reconnects_and_reports_health(
             await service.retest_device("nope")
     finally:
         await service.stop()
+
+
+TWO_DEVICES = (
+    LOCATED
+    + """
+[[devices]]
+name = "a"
+driver = "sim"
+roles = ["uplink", "downlink"]
+
+[[devices]]
+name = "b"
+driver = "sim"
+roles = ["rotator"]
+
+[[sources]]
+name = "celestrak"
+enabled = false
+"""
+)
+
+
+def drain(queue: asyncio.Queue[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [queue.get_nowait() for _ in range(queue.qsize())]
+
+
+def restarted(events: list[dict[str, Any]]) -> set[str]:
+    return {e["data"]["name"] for e in events if e["type"] == "device.health"}
+
+
+@pytest.fixture
+async def two_devices(tmp_path: Path, client: httpx.AsyncClient) -> AsyncIterator[Service]:
+    (tmp_path / "stams.toml").write_text(TWO_DEVICES)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        yield service
+    finally:
+        await service.stop()
+
+
+async def test_start_without_location_has_no_observer_and_refuses_passes(
+    tmp_path: Path, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    (tmp_path / "stams.toml").write_text('ptt_policy = "never"\n')
+    service = make_service(tmp_path, client)
+    with caplog.at_level(logging.WARNING, logger="stams.service"):
+        await service.start()
+    try:
+        assert service.settings.location is None
+        assert service.observer is None
+        own = [r.levelname for r in caplog.records if r.name == "stams.service"]
+        assert own == ["WARNING"]
+        assert "location is not set" in caplog.text
+        with pytest.raises(LocationUnset, match="location is not set"):
+            await service.passes()
+    finally:
+        await service.stop()
+
+
+async def test_setting_the_location_builds_the_observer_and_allows_passes(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        location = {"name": "Boulder", "latitude": 40.0, "longitude": -105.0, "elevation_m": 0}
+        await service.update_settings({"location": location})
+        assert service.observer is not None
+        assert service.observer.name == "Boulder"
+        assert await service.passes() == []
+    finally:
+        await service.stop()
+
+
+async def test_changing_one_device_restarts_only_that_device(two_devices: Service) -> None:
+    service = two_devices
+    kept = service.station.supervisor("a")
+    queue = service.events.subscribe()
+    devices = [d.model_dump(mode="json") for d in service.settings.devices]
+    devices[1]["settings"] = {"slew_deg_s": 3.0}
+    await service.update_settings({"devices": devices})
+    assert restarted(drain(queue)) == {"b"}
+    assert service.station.supervisor("a") is kept
+    assert service.station.supervisor("b").config.settings == {"slew_deg_s": 3.0}
+
+
+async def test_adding_and_removing_devices_touches_only_those_devices(
+    two_devices: Service,
+) -> None:
+    service = two_devices
+    queue = service.events.subscribe()
+    devices = [d.model_dump(mode="json") for d in service.settings.devices]
+    await service.update_settings({"devices": [*devices, {"name": "c", "driver": "sim"}]})
+    assert restarted(drain(queue)) == {"c"}
+    await service.update_settings({"devices": devices[:1]})
+    assert restarted(drain(queue)) == {"b", "c"}
+    assert [d.name for d in service.station.devices] == ["a"]
+    assert service.station.supervisor("a").health.state.value == "connected"
+
+
+async def test_roles_change_restarts_no_device(two_devices: Service) -> None:
+    service = two_devices
+    queue = service.events.subscribe()
+    await service.update_settings({"roles": {"preference": {"uplink": ["a"], "rotator": ["b"]}}})
+    events = drain(queue)
+    assert restarted(events) == set()
+    assert [e["data"] for e in events] == [{"changed": ["roles"]}]
+
+
+async def test_sources_change_rebuilds_the_refresh_loop(two_devices: Service) -> None:
+    service = two_devices
+    with pytest.raises(KeyError):
+        await service.refresh.refresh_now("celestrak")
+    queue = service.events.subscribe()
+    await service.update_settings({"sources": [{"name": "celestrak"}]})
+    await service.refresh.refresh_now("celestrak")
+    events = drain(queue)
+    assert {"changed": ["sources"]} in [e["data"] for e in events]
+    assert any(e["type"] == "source.status" for e in events)
+    assert restarted(events) == set()
+
+
+async def test_invalid_source_change_is_refused_before_saving(two_devices: Service) -> None:
+    service = two_devices
+    path = service.settings_path
+    before = path.read_bytes()
+    with pytest.raises(ConfigError) as excinfo:
+        await service.update_settings({"sources": [{"name": "nope"}]})
+    assert excinfo.value.field == "sources[0].name"
+    assert path.read_bytes() == before
+
+
+async def test_external_edit_is_applied_and_published(two_devices: Service) -> None:
+    service = two_devices
+    queue = service.events.subscribe()
+    service.settings_path.write_text('ptt_policy = "manual"\n' + TWO_DEVICES)
+    await service.check_settings_file()
+    assert service.settings.ptt_policy is PttPolicy.MANUAL
+    assert [e["data"] for e in drain(queue)] == [{"changed": ["ptt_policy"]}]
+    await service.check_settings_file()
+    assert queue.empty()
+
+
+async def test_external_device_edit_restarts_only_changed_devices(two_devices: Service) -> None:
+    service = two_devices
+    queue = service.events.subscribe()
+    edited = TWO_DEVICES.replace('name = "b"\ndriver = "sim"', 'name = "b2"\ndriver = "sim"')
+    service.settings_path.write_text(edited)
+    await service.check_settings_file()
+    assert restarted(drain(queue)) == {"b", "b2"}
+    assert [d.name for d in service.station.devices] == ["a", "b2"]
+
+
+async def test_invalid_external_edit_logs_once_and_keeps_running_settings(
+    two_devices: Service, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = two_devices
+    original = service.settings
+    queue = service.events.subscribe()
+    service.settings_path.write_text(TWO_DEVICES.replace("40.015", "95"))
+    with caplog.at_level(logging.ERROR, logger="stams.service"):
+        await service.check_settings_file()
+        await service.check_settings_file()
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert "location.latitude" in errors[0].getMessage()
+    assert service.settings is original
+    assert queue.empty()
+
+
+async def test_deleted_settings_file_logs_once_and_keeps_running_settings(
+    two_devices: Service, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = two_devices
+    original = service.settings
+    service.settings_path.unlink()
+    with caplog.at_level(logging.ERROR, logger="stams.service"):
+        await service.check_settings_file()
+        await service.check_settings_file()
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert str(service.settings_path) in errors[0].getMessage()
+    assert service.settings is original
+
+
+async def test_own_writes_are_not_reloaded_by_the_watcher(two_devices: Service) -> None:
+    service = two_devices
+    await service.update_settings({"tick_rate_hz": 2.0})
+    queue = service.events.subscribe()
+    await service.check_settings_file()
+    assert queue.empty()
+
+
+async def test_touch_without_content_change_is_not_a_change(two_devices: Service) -> None:
+    service = two_devices
+    queue = service.events.subscribe()
+    service.settings_path.write_bytes(service.settings_path.read_bytes())
+    await service.check_settings_file()
+    assert queue.empty()
+
+
+async def test_watcher_task_polls_the_file_while_running(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service_module, "SETTINGS_POLL_S", 0)
+    (tmp_path / "stams.toml").write_text(TWO_DEVICES)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        queue = service.events.subscribe()
+        service.settings_path.write_text("tick_rate_hz = 4.0\n" + TWO_DEVICES)
+        changes: list[dict[str, Any]] = []
+        for _ in range(100):
+            await asyncio.sleep(0)
+            changes = [e["data"] for e in drain(queue) if e["type"] == "settings.changed"]
+            if changes:
+                break
+        assert changes == [{"changed": ["tick_rate_hz"]}]
+    finally:
+        await service.stop()
+    assert service.settings.tick_rate_hz == 4.0
+
+
+def test_settings_poll_interval_is_two_seconds() -> None:
+    assert service_module.SETTINGS_POLL_S == 2.0
+
+
+def refuse_reading(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    real = Path.read_bytes
+
+    def read_bytes(self: Path) -> bytes:
+        if self == path:
+            raise PermissionError(f"permission denied: {self}")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+
+async def test_unreadable_file_logs_once_and_keeps_running_settings(
+    two_devices: Service, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    original = service.settings
+    service.settings_path.write_text('ptt_policy = "manual"\n' + TWO_DEVICES)
+    refuse_reading(monkeypatch, service.settings_path)
+    with caplog.at_level(logging.ERROR, logger="stams.service"):
+        await service.check_settings_file()
+        await service.check_settings_file()
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1
+    assert "permission denied" in errors[0].getMessage()
+    assert errors[0].exc_info is None
+    assert service.settings is original
+    monkeypatch.undo()
+    await service.check_settings_file()
+    assert service.settings.ptt_policy is PttPolicy.MANUAL
+
+
+async def test_unreadable_file_refuses_an_api_change_naming_the_path(
+    two_devices: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = two_devices
+    service.settings_path.write_text('ptt_policy = "manual"\n' + TWO_DEVICES)
+    refuse_reading(monkeypatch, service.settings_path)
+    with pytest.raises(ConfigError) as excinfo:
+        await service.update_settings({"tick_rate_hz": 2.0})
+    assert excinfo.value.field == str(service.settings_path)
+    assert "permission denied" in excinfo.value.message
+
+
+async def test_modify_settings_builds_on_hand_edits_not_seen_yet(two_devices: Service) -> None:
+    service = two_devices
+    service.settings_path.write_text(
+        TWO_DEVICES.replace(
+            "[[sources]]", '[[devices]]\nname = "hand"\ndriver = "sim"\n\n[[sources]]'
+        )
+    )
+
+    def add_device(current: Settings) -> dict[str, Any]:
+        devices = [d.model_dump(mode="json") for d in current.devices]
+        return {"devices": [*devices, {"name": "api", "driver": "sim"}]}
+
+    await service.modify_settings(add_device)
+    saved = load_settings(service.settings_path)
+    assert [d.name for d in saved.devices] == ["a", "b", "hand", "api"]
+    assert saved == service.settings

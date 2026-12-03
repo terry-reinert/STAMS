@@ -41,7 +41,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
 - `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator
 - `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
-- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, and the manual rotator limit check
+- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator limit check, and `replace_devices` restarting only changed devices
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
 - `src/stams/drivers/health.py` device connection state and health snapshot
@@ -60,7 +60,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
 - `src/stams/api/routes_settings.py` settings get and patch routes
 - `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
-- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings`, `passes`
+- `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections, `passes` and `LocationUnset`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
 - `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding

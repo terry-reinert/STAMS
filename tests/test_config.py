@@ -1,6 +1,8 @@
 """Tests for settings models and the stams.toml round trip."""
 
+import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -60,7 +62,7 @@ def test_bad_toml_does_not_rewrite(tmp_path: Path) -> None:
 def test_default_settings_has_ptt_never() -> None:
     settings = default_settings()
     assert settings.ptt_policy is PttPolicy.NEVER
-    assert settings.location.name == "Unset"
+    assert settings.location is None
     assert [s.name for s in settings.sources] == [
         "celestrak",
         "satnogs_tle",
@@ -137,3 +139,136 @@ def test_load_settings_reports_every_invalid_field(tmp_path: Path) -> None:
         load_settings(path)
     assert [e.field for e in excinfo.value.errors] == ["location.latitude", "location.longitude"]
     assert excinfo.value.field == "location.latitude"
+
+
+def test_default_settings_write_no_location_table(tmp_path: Path) -> None:
+    target = tmp_path / "stams.toml"
+    save_settings(default_settings(), target)
+    assert "[location]" not in target.read_text()
+    assert load_settings(target).location is None
+
+
+def test_missing_file_is_a_config_error_naming_the_path(tmp_path: Path) -> None:
+    path = tmp_path / "absent.toml"
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(path)
+    assert excinfo.value.field == str(path)
+
+
+def test_unreadable_file_is_a_config_error_naming_the_path(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(tmp_path)
+    assert excinfo.value.field == str(tmp_path)
+
+
+def test_non_utf8_file_is_a_config_error_naming_the_path(tmp_path: Path) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_bytes(b'ptt_policy = "\xff"\n')
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(path)
+    assert excinfo.value.field == str(path)
+    assert "utf-8" in excinfo.value.message
+
+
+def test_save_settings_fsyncs_before_replacing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "stams.toml"
+    calls: list[str] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        calls.append("fsync")
+        real_fsync(fd)
+
+    def replace(src: Any, dst: Any) -> None:
+        calls.append("replace")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    save_settings(default_settings(), target)
+    assert calls[:2] == ["fsync", "replace"]
+    assert load_settings(target) == default_settings()
+
+
+def test_save_settings_keeps_the_original_error_when_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_replace(*args: Any) -> None:
+        raise OSError("disk full")
+
+    def broken_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError("read-only directory")
+
+    monkeypatch.setattr(os, "replace", broken_replace)
+    monkeypatch.setattr(Path, "unlink", broken_unlink)
+    with pytest.raises(OSError, match="disk full"):
+        save_settings(default_settings(), tmp_path / "stams.toml")
+
+
+@pytest.mark.parametrize("failing", ["fsync", "replace"])
+def test_save_settings_removes_temp_file_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    target = tmp_path / "stams.toml"
+    target.write_bytes(b"# original\n")
+
+    def broken(*args: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, failing, broken)
+    with pytest.raises(OSError, match="disk full"):
+        save_settings(default_settings(), target)
+    assert target.read_bytes() == b"# original\n"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def _with_transponder(**override: int) -> dict[str, Any]:
+    data = default_settings().model_dump(mode="json")
+    data["satellites"] = [{"norad_id": 1, "transponders": [{"uuid": "t", **override}]}]
+    return data
+
+
+@pytest.mark.parametrize("link", ["uplink", "downlink"])
+def test_transponder_override_rejects_inverted_edges_naming_the_high_edge(link: str) -> None:
+    data = _with_transponder(**{f"{link}_low_hz": 145_000_000, f"{link}_high_hz": 144_000_000})
+    with pytest.raises(ValidationError) as excinfo:
+        Settings.model_validate(data)
+    error = ConfigError.from_validation(excinfo.value)
+    assert error.field == f"satellites[0].transponders[0].{link}_high_hz"
+    assert "must not exceed" in error.message
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"uplink_low_hz": 145_000_000, "uplink_high_hz": 145_100_000},
+        {"uplink_low_hz": 145_000_000, "uplink_high_hz": 145_000_000},
+        {"downlink_low_hz": 145_800_000, "downlink_high_hz": 145_800_000},
+        {"downlink_low_hz": 145_800_000},
+        {"downlink_high_hz": 145_800_000},
+    ],
+)
+def test_transponder_override_accepts_ordered_or_equal_edges(
+    override: dict[str, int],
+) -> None:
+    Settings.model_validate(_with_transponder(**override))
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("horizon_hours", 0), ("horizon_hours", -1), ("horizon_hours", 169), ("lead_seconds", 0)],
+)
+def test_scheduler_bounds(key: str, value: int) -> None:
+    data = default_settings().model_dump(mode="json")
+    data["scheduler"] = {key: value}
+    with pytest.raises(ValidationError) as excinfo:
+        Settings.model_validate(data)
+    assert key in str(excinfo.value)
+
+
+def test_scheduler_accepts_a_week_horizon() -> None:
+    data = default_settings().model_dump(mode="json")
+    data["scheduler"] = {"horizon_hours": 168, "lead_seconds": 1}
+    assert Settings.model_validate(data).scheduler.horizon_hours == 168

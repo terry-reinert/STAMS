@@ -256,3 +256,19 @@ def test_unknown_rotator_driver_rejected():
     with pytest.raises(ConfigError) as info:
         validate_drivers(make_settings(radio_cfg=cfg), RADIOS, ROTATORS)
     assert info.value.field == "devices[0].driver"
+
+
+async def test_health_callback_reaches_kept_and_added_devices_once() -> None:
+    settings = make_settings()
+    station = Station(lambda: settings, RADIOS, ROTATORS)
+    seen: list[tuple[str, str]] = []
+    station.on_health(lambda name, health: seen.append((name, health.state.value)))
+    await station.start()
+    extra = DeviceConfig(name="extra", driver="sim_radio", roles=[Role.DOWNLINK])
+    grown = settings.model_copy(update={"devices": [*settings.devices, extra]})
+    seen.clear()
+    await station.replace_devices(Station(lambda: grown, RADIOS, ROTATORS))
+    assert seen == [("extra", "connecting"), ("extra", "connected")]
+    seen.clear()
+    await station.stop()
+    assert sorted(seen) == sorted((d.name, "disconnected") for d in grown.devices)

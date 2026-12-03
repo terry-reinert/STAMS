@@ -1,5 +1,6 @@
 """Settings schema and the ``stams.toml`` round trip."""
 
+import contextlib
 import os
 import sys
 import tomllib
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 from stams.drivers.radio import FrequencyRange, Role
 from stams.errors import ConfigError
@@ -63,6 +64,16 @@ class TransponderOverride(_StrictModel):
     callsign: str | None = None
     status: Literal["active", "inactive", "invalid"] | None = None
 
+    @field_validator("uplink_high_hz", "downlink_high_hz")
+    @classmethod
+    def _high_not_below_low(cls, high: int | None, info: ValidationInfo) -> int | None:
+        low_field = str(info.field_name).replace("_high_", "_low_")
+        low = info.data.get(low_field)
+        if high is not None and low is not None and low > high:
+            msg = f"{low_field} ({low}) must not exceed {info.field_name} ({high})"
+            raise ValueError(msg)
+        return high
+
 
 class SatelliteConfig(_StrictModel):
     """Per-satellite operator settings."""
@@ -90,8 +101,8 @@ class SchedulerConfig(_StrictModel):
     """Pass scheduling behavior."""
 
     auto: bool = False
-    horizon_hours: int = 48
-    lead_seconds: int = 120
+    horizon_hours: int = Field(default=48, gt=0, le=168)
+    lead_seconds: int = Field(default=120, gt=0)
     park_at_los: bool = True
 
 
@@ -112,7 +123,7 @@ class PttPolicy(StrEnum):
 class Settings(_StrictModel):
     """Complete contents of ``stams.toml``."""
 
-    location: Location
+    location: Location | None = None
     devices: list[DeviceConfig] = Field(default_factory=list)
     roles: RolesConfig = Field(default_factory=RolesConfig)
     satellites: list[SatelliteConfig] = Field(default_factory=list)
@@ -136,11 +147,8 @@ def default_data_dir() -> Path:
 
 
 def default_settings() -> Settings:
-    """Return settings for a fresh install with an unset location."""
-    return Settings(
-        location=Location(name="Unset", latitude=0.0, longitude=0.0, elevation_m=0.0),
-        sources=[SourceConfig(name=name) for name in DEFAULT_SOURCES],
-    )
+    """Return settings for a fresh install: every default source and no location."""
+    return Settings(sources=[SourceConfig(name=name) for name in DEFAULT_SOURCES])
 
 
 def load_settings(path: Path) -> Settings:
@@ -153,10 +161,15 @@ def load_settings(path: Path) -> Settings:
         The validated settings.
 
     Raises:
-        ConfigError: The file is not valid TOML or fails validation.
+        ConfigError: The file cannot be read, is not UTF-8, is not valid TOML, or fails
+            validation. A read or decode failure names the file path as the field.
     """
     try:
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        raise ConfigError.of(str(path), f"cannot read settings: {err}") from err
+    try:
+        raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as err:
         raise ConfigError.of("<toml>", f"{path}: {err}") from err
     try:
@@ -166,7 +179,10 @@ def load_settings(path: Path) -> Settings:
 
 
 def save_settings(settings: Settings, path: Path) -> None:
-    """Write settings atomically via a temporary file and rename.
+    """Write settings atomically: a temporary file is flushed to disk, then renamed.
+
+    If any step fails the temporary file is removed, ``path`` is left as it was, and
+    the original error is raised.
 
     Args:
         settings: Settings to persist.
@@ -174,9 +190,16 @@ def save_settings(settings: Settings, path: Path) -> None:
     """
     data = settings.model_dump(mode="json", exclude_none=True)
     temp = path.with_suffix(".tmp")
-    with temp.open("wb") as handle:
-        tomli_w.dump(data, handle)
-    os.replace(temp, path)
+    try:
+        with temp.open("wb") as handle:
+            tomli_w.dump(data, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
+        raise
 
 
 def driver_registry_for(

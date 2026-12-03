@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from stams.api.app import create_app
+from stams.config import load_settings
 from stams.drivers.health import DeviceState
 from stams.drivers.radio import Role
 from stams.service import Service
@@ -297,3 +298,53 @@ async def test_malformed_json_body_is_field_body(api: httpx.AsyncClient) -> None
     )
     assert response.status_code == 422
     assert [e["field"] for e in response.json()["detail"]] == ["body"]
+
+
+async def test_rename_device_rewrites_preferences_and_overrides(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    await api.put("/roles", json={"preference": {"uplink": ["radio"], "rotator": ["rot"]}})
+    satellites = [{"norad_id": 25544, "device_overrides": {"downlink": "radio", "rotator": "rot"}}]
+    assert (await api.patch("/settings", json={"satellites": satellites})).status_code == 200
+    queue = service.events.subscribe()
+
+    response = await api.patch("/devices/radio", json={"name": "vhf"})
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["config"]["name"] == "vhf"
+    saved = load_settings(service.settings_path)
+    assert saved == service.settings
+    assert saved.roles.preference == {Role.UPLINK: ["vhf"], Role.ROTATOR: ["rot"]}
+    overrides = next(s for s in saved.satellites if s.norad_id == 25544).device_overrides
+    assert overrides == {Role.DOWNLINK: "vhf", Role.ROTATOR: "rot"}
+    changes = [
+        e["data"]
+        for e in [queue.get_nowait() for _ in range(queue.qsize())]
+        if e["type"] == "settings.changed"
+    ]
+    assert changes == [{"changed": ["devices", "roles", "satellites"]}]
+    assert (await api.get("/roles/selection/25544")).json()["downlink_primary"] == "vhf"
+
+
+async def test_rename_device_onto_existing_name_is_422(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    await api.put("/roles", json={"preference": {"uplink": ["radio"]}})
+    response = await api.patch("/devices/radio", json={"name": "rot"})
+    assert response.status_code == 422
+    assert [d.name for d in service.settings.devices] == ["radio", "rot"]
+    assert service.settings.roles.preference == {Role.UPLINK: ["radio"]}
+
+
+async def test_device_route_keeps_a_hand_edit_the_watcher_has_not_seen(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    text = service.settings_path.read_text()
+    service.settings_path.write_text(
+        text + '\n[[devices]]\nname = "hand"\ndriver = "sim"\nroles = ["downlink"]\n'
+    )
+    response = await api.post("/devices", json={"name": "api", "driver": "sim"})
+    assert response.status_code == 201, response.json()
+    saved = load_settings(service.settings_path)
+    assert [d.name for d in saved.devices] == ["radio", "rot", "hand", "api"]
+    assert [d.name for d in service.station.devices] == ["radio", "rot", "hand", "api"]
