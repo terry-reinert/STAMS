@@ -3,6 +3,8 @@ name = "stams"
 version = "0.1.0"
 description = "Satellite Tracking and Monitoring Station"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = [
     "aiosqlite==0.22.1",

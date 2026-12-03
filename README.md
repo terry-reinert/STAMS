@@ -85,3 +85,8 @@ See `CLAUDE.md` for the full toolchain and module map.
   Libre Space Foundation, licensed CC BY-SA 4.0
 - Satellite status and frequency information: [AMSAT](https://www.amsat.org/)
 - Satellite frequency listings: JE9PEL
+
+## License
+
+STAMS is free software under the GNU General Public License, version 3 or later.
+See [LICENSE](LICENSE).
