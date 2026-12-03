@@ -6,10 +6,11 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from stams.config import ConfigError, DeviceConfig
+from stams.config import DeviceConfig
 from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.sim_radio import SimRadio
+from stams.errors import ConfigError
 from stams.station.supervisor import DeviceSupervisor, DeviceUnavailable
 
 
@@ -49,7 +50,7 @@ def driver_of(sup: DeviceSupervisor) -> Any:
 
 def make(failures: int = 0, **kwargs) -> DeviceSupervisor:
     config = DeviceConfig(name="dev", driver="fake", settings={"failures": failures})
-    return DeviceSupervisor(config, FakeDriver, **kwargs)
+    return DeviceSupervisor(config, FakeDriver, index=0, **kwargs)
 
 
 @pytest.fixture
@@ -183,12 +184,12 @@ async def test_supervisor_stop_closes_connected_device_and_cancels_reconnect():
 def test_supervisor_rejects_invalid_settings():
     config = DeviceConfig(name="dev", driver="fake", settings={"failures": "many"})
     with pytest.raises(ConfigError) as info:
-        DeviceSupervisor(config, FakeDriver)
-    assert info.value.field == "devices[dev].settings"
+        DeviceSupervisor(config, FakeDriver, index=3)
+    assert info.value.field == "devices[3].settings.failures"
 
 
 async def test_supervisor_builds_real_driver():
-    sup = DeviceSupervisor(DeviceConfig(name="r", driver="sim"), SimRadio)
+    sup = DeviceSupervisor(DeviceConfig(name="r", driver="sim"), SimRadio, index=0)
     await sup.start()
     assert sup.health.state is DeviceState.CONNECTED
     await sup.stop()

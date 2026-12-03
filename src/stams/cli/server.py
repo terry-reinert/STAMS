@@ -15,7 +15,6 @@ from stams.catalog.omm import parse_omm_csv
 from stams.catalog.store import CatalogStore
 from stams.config import (
     DEFAULT_SOURCES,
-    ConfigError,
     DeviceConfig,
     Location,
     RolesConfig,
@@ -26,6 +25,7 @@ from stams.config import (
 )
 from stams.db import open_db
 from stams.drivers.radio import Role
+from stams.errors import ConfigError
 from stams.service import Service, build_sources
 from stams.sources.registry import RADIOS, ROTATORS, load_plugins
 from stams.station.station import Station

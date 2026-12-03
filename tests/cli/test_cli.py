@@ -116,7 +116,7 @@ def test_error_detail_exit_code_1() -> None:
 
 
 def test_error_field_detail_is_rendered() -> None:
-    detail = {"field": "devices[0].driver", "message": "unknown radio driver"}
+    detail = [{"field": "devices[0].driver", "message": "unknown radio driver"}]
     with respx.mock:
         respx.post(f"{BASE}/devices/radio/test").respond(422, json={"detail": detail})
         result = runner.invoke(app, ["devices", "test", "radio"])
@@ -382,12 +382,15 @@ def test_passes_empty_prints_friendly_line() -> None:
 
 
 def test_error_detail_list_body_renders() -> None:
-    detail = [{"loc": ["body", "hz"], "msg": "Input should be a valid integer", "type": "x"}]
+    detail = [
+        {"field": "body.hz", "message": "Input should be a valid integer"},
+        {"field": "body.vfo", "message": "Input should be 'main'"},
+    ]
     with respx.mock:
         respx.post(f"{BASE}/devices/vhf/frequency").respond(422, json={"detail": detail})
         result = runner.invoke(app, ["radio", "freq", "vhf", "main", "1"])
     assert result.exit_code == 1
-    assert "error: body.hz: Input should be a valid integer" in result.stderr
+    assert "error: body.hz: Input should be a valid integer\nbody.vfo: Input" in result.stderr
 
 
 def test_non_json_success_body_exits_1() -> None:
@@ -410,3 +413,12 @@ def test_serve_rejects_bad_bind(tmp_path: Path, fake_uvicorn: _FakeUvicorn, bind
     result = runner.invoke(app, ["serve", "--bind", bind, "--data-dir", str(tmp_path)])
     assert result.exit_code != 0
     assert not fake_uvicorn.calls
+
+
+def test_error_list_that_is_not_field_errors_falls_back_to_json() -> None:
+    detail = [{"loc": ["body"], "msg": "x"}]
+    with respx.mock:
+        respx.post(f"{BASE}/devices/radio/test").respond(422, json={"detail": detail})
+        result = runner.invoke(app, ["devices", "test", "radio"])
+    assert result.exit_code == 1
+    assert f"error: {json.dumps(detail)}" in result.stderr

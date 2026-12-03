@@ -27,7 +27,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 
 - `src/stams/` package (src layout, `uv_build` backend)
 - `src/stams/catalog/` element-set models and OMM/TLE parsers (Alpha-5 catalog numbers)
-- `src/stams/config.py` settings models, `stams.toml` load and atomic save, `ConfigError`, driver and device-reference validation
+- `src/stams/config.py` settings models, `stams.toml` load and atomic save, driver and device-reference validation
+- `src/stams/errors.py` `field_path`, `FieldError`, and `ConfigError`: the one field-path format behind every 422 body
 - `src/stams/db.py` SQLite connection setup and schema
 - `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status
 - `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL callsign fill-in, operator overrides, search

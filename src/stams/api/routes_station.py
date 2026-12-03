@@ -1,5 +1,7 @@
 """Device, manual control, and role routes."""
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, HTTPException, Response
@@ -8,6 +10,7 @@ from pydantic import BaseModel
 from stams.api.deps import ServiceDep, supervisor_or_404
 from stams.api.schemas import DeviceOut, error_responses
 from stams.config import DeviceConfig, RolesConfig
+from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth
 from stams.drivers.radio import Mode, RadioCapabilities, Role, Vfo
 from stams.drivers.rotator import AzEl, RotatorCapabilities
@@ -50,14 +53,25 @@ def _device_dicts(service: Service) -> list[dict[str, Any]]:
     return [d.model_dump(mode="json") for d in service.settings.devices]
 
 
+@contextmanager
+def _rejecting(field: str) -> Generator[None]:
+    """Attribute a refusal that names no request field to ``field``."""
+    try:
+        yield
+    except CommandRejected as err:
+        if err.field is None:
+            err.field = field
+        raise
+
+
 def _require_rotator(supervisor: DeviceSupervisor) -> None:
     if not isinstance(supervisor.device.capabilities, RotatorCapabilities):
-        raise HTTPException(status_code=422, detail=f"device {supervisor.name!r} is not a rotator")
+        raise CommandRejected(f"device {supervisor.name!r} is not a rotator", field="path.name")
 
 
 def _require_radio(supervisor: DeviceSupervisor) -> None:
     if not isinstance(supervisor.device.capabilities, RadioCapabilities):
-        raise HTTPException(status_code=422, detail=f"device {supervisor.name!r} is not a radio")
+        raise CommandRejected(f"device {supervisor.name!r} is not a radio", field="path.name")
 
 
 @router.get("/devices")
@@ -147,7 +161,8 @@ async def park_rotor(service: ServiceDep, name: str) -> Response:
 async def tune_radio(service: ServiceDep, name: str, body: FrequencyBody) -> Response:
     """Tune a radio VFO."""
     _require_radio(supervisor_or_404(service, name))
-    await service.station.manual_frequency(name, body.vfo, body.hz)
+    with _rejecting("body.hz"):
+        await service.station.manual_frequency(name, body.vfo, body.hz)
     return Response(status_code=204)
 
 
@@ -159,7 +174,8 @@ async def tune_radio(service: ServiceDep, name: str, body: FrequencyBody) -> Res
 async def set_radio_mode(service: ServiceDep, name: str, body: ModeBody) -> Response:
     """Set a radio VFO's operating mode."""
     _require_radio(supervisor_or_404(service, name))
-    await service.station.manual_mode(name, body.vfo, body.mode)
+    with _rejecting("body.mode"):
+        await service.station.manual_mode(name, body.vfo, body.mode)
     return Response(status_code=204)
 
 

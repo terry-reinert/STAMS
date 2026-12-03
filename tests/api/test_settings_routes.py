@@ -24,12 +24,14 @@ async def test_settings_patch_merges_and_returns_settings(
 async def test_settings_patch_invalid_latitude_422(api: httpx.AsyncClient) -> None:
     response = await api.patch("/settings", json={"location": {"latitude": 95}})
     assert response.status_code == 422
-    detail = response.json()["detail"]
-    assert detail["field"] == "location.latitude"
-    assert detail["message"]
+    [error] = response.json()["detail"]
+    assert error["field"] == "location.latitude"
+    assert error["message"]
 
 
 async def test_settings_patch_non_object_body_is_validation_422(api: httpx.AsyncClient) -> None:
     response = await api.patch("/settings", json=[1])
     assert response.status_code == 422
-    assert isinstance(response.json()["detail"], list)
+    [error] = response.json()["detail"]
+    assert error["field"] == "body"
+    assert error["message"]

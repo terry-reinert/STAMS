@@ -40,7 +40,7 @@ def _check_rotor_target(name: str, caps: object, target: AzEl) -> None:
     for axis, value, low, high in axes:
         if not low <= value <= high:
             msg = f"{name}: {axis} {float(value)} is outside {float(low)} to {float(high)}"
-            raise CommandRejected(msg)
+            raise CommandRejected(msg, field=f"body.{axis}_deg")
 
 
 class Station:
@@ -66,8 +66,10 @@ class Station:
         settings = settings_provider()
         validate_drivers(settings, radios, rotators)
         self.devices = [
-            DeviceSupervisor(cfg, driver_registry_for(cfg, radios, rotators)[cfg.driver])
-            for cfg in settings.devices
+            DeviceSupervisor(
+                cfg, driver_registry_for(cfg, radios, rotators)[cfg.driver], index=index
+            )
+            for index, cfg in enumerate(settings.devices)
         ]
 
     async def start(self) -> None:

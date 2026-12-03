@@ -75,13 +75,13 @@ async def test_patch_satellite_creates_config_when_absent(
 async def test_patch_satellite_cannot_change_norad_id(api: httpx.AsyncClient) -> None:
     response = await api.patch("/satellites/7530", json={"norad_id": 1})
     assert response.status_code == 422
-    assert response.json()["detail"]["field"] == "norad_id"
+    assert response.json()["detail"][0]["field"] == "norad_id"
 
 
 async def test_patch_satellite_unknown_key_422_names_field(api: httpx.AsyncClient) -> None:
     response = await api.patch("/satellites/7530", json={"bogus": 1})
     assert response.status_code == 422
-    assert "bogus" in response.json()["detail"]["field"]
+    assert "bogus" in response.json()["detail"][0]["field"]
 
 
 async def test_root_points_at_api_docs_without_web_build(api: httpx.AsyncClient) -> None:

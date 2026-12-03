@@ -10,6 +10,7 @@ from stams.config import DeviceConfig, SatelliteConfig
 from stams.drivers.health import DeviceHealth
 from stams.drivers.radio import RadioCapabilities
 from stams.drivers.rotator import RotatorCapabilities
+from stams.errors import FieldError
 
 
 class SatelliteOut(BaseModel):
@@ -49,10 +50,11 @@ class DeviceOut(BaseModel):
 class ErrorOut(BaseModel):
     """Error body, documented in OpenAPI.
 
-    ``detail`` is a message, or ``{"field", "message"}`` for a settings validation error.
+    ``detail`` is a message, except for status 422, where it lists one ``FieldError`` per
+    refused field.
     """
 
-    detail: str | dict[str, str]
+    detail: str | list[FieldError]
 
 
 def error_responses(*codes: int) -> dict[int | str, dict[str, Any]]:
