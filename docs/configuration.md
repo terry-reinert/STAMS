@@ -125,9 +125,10 @@ A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique
 and each `driver` must be an installed plugin; the server refuses to start otherwise.
 
-The bundled drivers are `sim`, available as both a radio and a rotator, `hamlib_rot`,
-a rotator reached through a Hamlib `rotctld` daemon, and `gs232`, a rotator on a
-GS-232A or GS-232B serial controller. Run
+The bundled drivers are `sim`, available as both a radio and a rotator, `hamlib_net`,
+a radio reached through a Hamlib `rigctld` daemon or an SDR application that answers
+its protocol, `hamlib_rot`, a rotator reached through a Hamlib `rotctld` daemon, and
+`gs232`, a rotator on a GS-232A or GS-232B serial controller. Run
 `GET /api/v1/schema/drivers` for the settings of every installed driver.
 
 Simulated radio settings:
@@ -136,6 +137,53 @@ Simulated radio settings:
 | --- | --- | --- |
 | `full_duplex` | `true` | Whether the radio can transmit and receive at once |
 | `coverage_mhz` | `[[144, 148], [430, 450]]` | Tunable `[low, high]` ranges in MHz |
+
+`hamlib_net` radio settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `host` | `127.0.0.1` | Host running the daemon or the application |
+| `port` | unset | TCP port, 1 to 65535; unset means `7356` for `gqrx` and `4532` otherwise |
+| `timeout_s` | `2.0` | Timeout for each connect and request, greater than 0 |
+| `profile` | `"hamlib"` | `"hamlib"` for `rigctld`, `"sdrpp"` for SDR++, `"gqrx"` for GQRX, `"sdroxide"` for SDRoxide |
+| `full_duplex` | `false` | Whether the radio can transmit and receive at once |
+| `coverage_mhz` | `[[0.1, 6000]]` | Tunable `[low, high]` ranges in MHz; set it to the radio's bands |
+
+The `sdrpp` and `gqrx` profiles are receivers: they cover the downlink only, have no
+PTT, subtone, or data mode, and are never chosen for the uplink. See
+`docs/drivers.md` for the commands each profile sends.
+
+A rig behind `rigctld`, transmitting and receiving at once on two bands:
+
+```toml
+[[devices]]
+name = "ic9100"
+driver = "hamlib_net"
+roles = ["uplink", "downlink"]
+
+[devices.settings]
+host = "127.0.0.1"
+port = 4532
+profile = "hamlib"
+full_duplex = true
+coverage_mhz = [[144, 148], [430, 450]]
+```
+
+SDR++ following the downlink as a second receiver. Its rigctl server is set to port
+4534 here, since `rigctld` above holds 4532 and `rotctld` usually holds 4533:
+
+```toml
+[[devices]]
+name = "sdrpp"
+driver = "hamlib_net"
+roles = ["downlink"]
+
+[devices.settings]
+profile = "sdrpp"
+port = 4534
+```
+
+A downlink receiver that is not the primary downlink is tuned as a follower.
 
 Simulated rotator settings:
 

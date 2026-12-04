@@ -69,6 +69,7 @@ redundant-cast = "error"
 stams = "stams.cli.main:app"
 
 [project.entry-points."stams.radios"]
+hamlib_net = "stams.drivers.hamlib_net:HamlibNetRadio"
 sim = "stams.drivers.sim_radio:SimRadio"
 
 [project.entry-points."stams.rotators"]

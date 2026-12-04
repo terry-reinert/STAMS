@@ -50,6 +50,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/drivers/hamlib_client.py` line client for a Hamlib daemon's `+` extended protocol, with `RPRT` code mapping
 - `src/stams/drivers/gs232.py` `gs232` rotator driver for GS-232A/B serial controllers
 - `src/stams/drivers/hamlib_rot.py` `hamlib_rot` rotator driver over that client
+- `src/stams/drivers/hamlib_net.py` `hamlib_net` radio driver over that client, with `hamlib`, `sdrpp`, `gqrx`, and `sdroxide` profiles setting capabilities and commands, and VFO names sent per `\chk_vfo`
 - `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
 - `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
 - `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`
@@ -100,7 +101,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 
 Drivers and sources load through entry points declared in `pyproject.toml`. The
 groups are `stams.radios`, `stams.rotators`, `stams.element_sources`,
-`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators, `hamlib_rot` and `gs232` for rotators,
+`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators, `hamlib_net` for radios, `hamlib_rot` and `gs232` for rotators,
 and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
 `satnogs_transmitters` for transponders.
 

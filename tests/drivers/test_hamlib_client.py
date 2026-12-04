@@ -45,6 +45,18 @@ async def test_request_keeps_echoed_header_as_a_key(server, make_client):
     assert server.received == [b"+P 123.4 45.0\n"]
 
 
+async def test_space_separated_value_line_is_a_key(server, make_client):
+    server.replies["\\chk_vfo"] = "chk_vfo:\nCHKVFO 1\nRPRT 0\n"
+    client = await make_client()
+    assert await client.request("\\chk_vfo") == {"chk_vfo": "", "CHKVFO": "1"}
+
+
+async def test_lines_without_key_and_value_are_skipped(server, make_client):
+    server.replies["\\dump_state"] = "dump_state:\n0\n\nRPRT 0\n"
+    client = await make_client()
+    assert await client.request("\\dump_state") == {"dump_state": ""}
+
+
 @pytest.mark.parametrize("code", [-4, -11])
 async def test_unsupported_codes_raise_not_implemented(server, make_client, code):
     server.replies["K"] = f"park:\nRPRT {code}\n"

@@ -59,8 +59,9 @@ class HamlibClient:
             command: Command and arguments without the leading ``+``, such as ``P 10.0 5.0``.
 
         Returns:
-            Every ``Key: value`` line of the reply. The echoed command header is a line like
-            any other, so it appears as a key too.
+            Every ``Key: value`` line of the reply, and every ``KEY value`` line without a
+            colon. The echoed command header is a line like any other, so it appears as a
+            key too.
 
         Raises:
             ConnectionError: If not connected, or the peer closes before ``RPRT``.
@@ -103,6 +104,8 @@ def _parse_pairs(lines: list[str]) -> dict[str, str]:
     pairs: dict[str, str] = {}
     for line in lines:
         key, separator, value = line.partition(":")
+        if not separator:
+            key, separator, value = line.partition(" ")
         if separator:
             pairs[key.strip()] = value.strip()
     return pairs
