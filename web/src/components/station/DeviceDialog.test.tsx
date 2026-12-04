@@ -172,3 +172,12 @@ it("closes without a request when nothing changed", async () => {
   expect(onClose).toHaveBeenCalled();
   expect(bodiesPatched(fetchMock, "/api/v1/devices/radio")).toEqual([]);
 });
+
+it("disables Save while a JSON field holds text that does not parse", async () => {
+  mount(existing);
+  const coverage = await screen.findByLabelText("Coverage Mhz");
+  await userEvent.type(coverage, "{{");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  await userEvent.clear(coverage);
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled();
+});

@@ -1,0 +1,58 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
+
+import type { Settings } from "@/api/types";
+import { ServerForm } from "@/components/station/ServerForm";
+import { StationProvider } from "@/store";
+import { bodiesPatched, fakeConnector, stubSnapshot } from "@/test/fixtures";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const stationSettings = {
+  location: null,
+  server: { bind: "127.0.0.1:8080" },
+  tick_rate_hz: 2,
+  doppler: { tuning: "full", master_dial: "downlink" },
+  scheduler: { horizon_hours: 48 },
+} as unknown as Settings;
+
+function mount() {
+  const fetchMock = stubSnapshot({ settings: stationSettings });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <ServerForm />
+    </StationProvider>,
+  );
+  return fetchMock;
+}
+
+it("sends only the changed keys in one patch", async () => {
+  const fetchMock = mount();
+  const rate = await screen.findByLabelText("Tick rate (Hz)");
+  await userEvent.clear(rate);
+  await userEvent.type(rate, "5");
+  await userEvent.click(screen.getByRole("combobox", { name: "Tuning" }));
+  await userEvent.click(await screen.findByRole("option", { name: "off" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([
+      { tick_rate_hz: 5, doppler: { tuning: "off" } },
+    ]),
+  );
+});
+
+it("keeps Save disabled until something changes", async () => {
+  mount();
+  await screen.findByLabelText("Bind address");
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+});
+
+it("warns that a non-loopback bind needs a restart and has no authentication", async () => {
+  mount();
+  const bind = await screen.findByLabelText("Bind address");
+  expect(bind).toHaveAccessibleDescription(/restart.*no authentication/);
+});

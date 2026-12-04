@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import { put } from "@/api/client";
 import { ROLES } from "@/api/types";
 import type { DeviceOut, Role, RolesConfig } from "@/api/types";
@@ -23,10 +25,11 @@ interface RoleListProps {
   role: Role;
   names: string[];
   devices: DeviceOut[];
+  locked: boolean;
   onChange: (names: string[]) => void;
 }
 
-function RoleList({ role, names, devices, onChange }: RoleListProps) {
+function RoleList({ role, names, devices, locked, onChange }: RoleListProps) {
   const addable = devices
     .filter((device) => device.config.roles.includes(role) && !names.includes(device.config.name))
     .map((device) => device.config.name);
@@ -43,7 +46,7 @@ function RoleList({ role, names, devices, onChange }: RoleListProps) {
                 size="icon-xs"
                 variant="ghost"
                 aria-label={`Move ${name} up in ${role}`}
-                disabled={index === 0}
+                disabled={locked || index === 0}
                 onClick={() => onChange(moved(names, index, -1))}
               >
                 ↑
@@ -52,7 +55,7 @@ function RoleList({ role, names, devices, onChange }: RoleListProps) {
                 size="icon-xs"
                 variant="ghost"
                 aria-label={`Move ${name} down in ${role}`}
-                disabled={index === names.length - 1}
+                disabled={locked || index === names.length - 1}
                 onClick={() => onChange(moved(names, index, 1))}
               >
                 ↓
@@ -61,6 +64,7 @@ function RoleList({ role, names, devices, onChange }: RoleListProps) {
                 size="icon-xs"
                 variant="ghost"
                 aria-label={`Remove ${name} from ${role}`}
+                disabled={locked}
                 onClick={() => onChange(names.filter((held) => held !== name))}
               >
                 ×
@@ -74,6 +78,7 @@ function RoleList({ role, names, devices, onChange }: RoleListProps) {
         value={null}
         options={addable}
         placeholder="add"
+        disabled={locked}
         onChange={(name) => onChange([...names, name])}
       />
     </div>
@@ -83,6 +88,7 @@ function RoleList({ role, names, devices, onChange }: RoleListProps) {
 /** The preferred device order for each role, saved on every change. */
 export function RolesEditor() {
   const { state, settings, reloadSettings } = useStation();
+  const [saving, setSaving] = useState(false);
   const stored = settings?.roles.preference ?? {};
   const preference: Preference = {
     uplink: stored.uplink ?? [],
@@ -92,9 +98,11 @@ export function RolesEditor() {
   const devices = Object.values(state.devices);
   const save = (role: Role, names: string[]) => {
     const roles: RolesConfig = { preference: { ...preference, [role]: names } };
+    setSaving(true);
     put("/roles", roles)
       .then(() => reloadSettings())
-      .catch(reportError);
+      .catch(reportError)
+      .finally(() => setSaving(false));
   };
   return (
     <section className="flex flex-col gap-4 border border-border bg-panel p-3">
@@ -105,6 +113,7 @@ export function RolesEditor() {
           role={role}
           names={preference[role]}
           devices={devices}
+          locked={saving || settings === null}
           onChange={(names) => save(role, names)}
         />
       ))}

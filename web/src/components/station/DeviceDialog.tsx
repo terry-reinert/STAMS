@@ -11,6 +11,7 @@ import {
   placeErrors,
 } from "@/components/station/deviceDraft";
 import type { DeviceKind, Draft, PlacedErrors } from "@/components/station/deviceDraft";
+import { FieldError, TextField } from "@/components/station/TextField";
 import { SchemaForm } from "@/components/station/SchemaForm";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -21,7 +22,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -47,40 +47,6 @@ const GROUPS: { kind: DeviceKind; key: keyof DriverSchemas; label: string }[] = 
 function schemaFor(drivers: DriverSchemas | undefined, draft: Draft): JsonSchema | undefined {
   const group = GROUPS.find((candidate) => candidate.kind === draft.kind);
   return group === undefined ? undefined : drivers?.[group.key][draft.driver];
-}
-
-function FieldError({ id, message }: { id: string; message: string | undefined }) {
-  return message === undefined ? null : (
-    <p id={id} className="text-xs text-fault">
-      {message}
-    </p>
-  );
-}
-
-interface TextFieldProps {
-  id: string;
-  label: string;
-  value: string;
-  error: string | undefined;
-  onChange: (value: string) => void;
-  numeric?: boolean;
-}
-
-function TextField({ id, label, value, error, onChange, numeric = false }: TextFieldProps) {
-  return (
-    <div className="flex flex-col gap-1">
-      <Label htmlFor={id}>{label}</Label>
-      <Input
-        id={id}
-        type={numeric ? "number" : "text"}
-        step={numeric ? "any" : undefined}
-        value={value}
-        aria-describedby={error === undefined ? undefined : `${id}-error`}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      <FieldError id={`${id}-error`} message={error} />
-    </div>
-  );
 }
 
 interface DriverSelectProps {
@@ -217,7 +183,9 @@ function useDraft(device: DeviceConfig | undefined) {
     draftOf(device, device === undefined ? undefined : state.devices[device.name]),
   );
   const update = (change: Partial<Draft>) => setDraft((current) => ({ ...current, ...change }));
-  const chooseDriver = (kind: DeviceKind, driver: string) =>
+  const [formValid, setFormValid] = useState(true);
+  const chooseDriver = (kind: DeviceKind, driver: string) => {
+    setFormValid(true);
     setDraft((current) => ({
       ...current,
       kind,
@@ -225,16 +193,18 @@ function useDraft(device: DeviceConfig | undefined) {
       settings: driver === current.driver && kind === current.kind ? current.settings : {},
       roles: current.roles.filter((role) => KIND_ROLES[kind].includes(role)),
     }));
-  return { draft, update, chooseDriver };
+  };
+  return { draft, update, chooseDriver, formValid, setFormValid };
 }
 
 interface SectionProps {
   draft: Draft;
   errors: PlacedErrors;
   update: (change: Partial<Draft>) => void;
+  onValidityChange: (valid: boolean) => void;
 }
 
-function OffsetFields({ draft, errors, update }: SectionProps) {
+function OffsetFields({ draft, errors, update }: Omit<SectionProps, "onValidityChange">) {
   return (
     <>
       <TextField
@@ -262,6 +232,7 @@ function KindFields({
   errors,
   update,
   schema,
+  onValidityChange,
 }: SectionProps & { schema: JsonSchema | undefined }) {
   if (draft.kind === null) {
     return null;
@@ -281,11 +252,16 @@ function KindFields({
           value={draft.settings}
           onChange={(next) => update({ settings: next })}
           errors={errors.settings}
+          onValidityChange={onValidityChange}
         />
       )}
       {draft.kind === "rotator" && <OffsetFields draft={draft} errors={errors} update={update} />}
     </>
   );
+}
+
+function canSave(draft: Draft, formValid: boolean): boolean {
+  return formValid && draft.name.trim() !== "" && draft.kind !== null;
 }
 
 interface DeviceDialogProps {
@@ -296,7 +272,7 @@ interface DeviceDialogProps {
 /** Add a device, or edit one; a 422 places its messages under the fields it names. */
 export function DeviceDialog({ device, onClose }: DeviceDialogProps) {
   const schemas = useSchemas();
-  const { draft, update, chooseDriver } = useDraft(device);
+  const { draft, update, chooseDriver, formValid, setFormValid } = useDraft(device);
   const { errors, busy, save } = useSaveDevice(device, onClose);
   const schema = schemaFor(schemas?.drivers, draft);
   const fields = schema === undefined ? [] : fieldsOf(schema);
@@ -322,7 +298,13 @@ export function DeviceDialog({ device, onClose }: DeviceDialogProps) {
             error={errors.fields["driver"]}
             onChange={chooseDriver}
           />
-          <KindFields draft={draft} errors={errors} update={update} schema={schema} />
+          <KindFields
+            draft={draft}
+            errors={errors}
+            update={update}
+            schema={schema}
+            onValidityChange={setFormValid}
+          />
           {errors.other.map((message) => (
             <p key={message} className="text-xs text-fault">
               {message}
@@ -333,10 +315,7 @@ export function DeviceDialog({ device, onClose }: DeviceDialogProps) {
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            disabled={busy || draft.name.trim() === "" || draft.kind === null}
-            onClick={() => save(draft, fields)}
-          >
+          <Button disabled={busy || !canSave(draft, formValid)} onClick={() => save(draft, fields)}>
             {creating ? "Add" : "Save"}
           </Button>
         </DialogFooter>

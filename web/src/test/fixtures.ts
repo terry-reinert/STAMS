@@ -92,7 +92,17 @@ export function settings(locationName: string | null): Settings {
     locationName === null
       ? null
       : { name: locationName, latitude: 0, longitude: 0, elevation_m: 0 };
-  return { location, devices: [], roles: { preference: {} } } as unknown as Settings;
+  return {
+    location,
+    devices: [],
+    roles: { preference: {} },
+    sources: [],
+    scheduler: { auto: false, horizon_hours: 48, lead_seconds: 120, park_at_los: true },
+    doppler: { tuning: "full", master_dial: "downlink" },
+    server: { bind: "127.0.0.1:8080" },
+    ptt_policy: "never",
+    tick_rate_hz: 2,
+  } as unknown as Settings;
 }
 
 export interface Snapshot {

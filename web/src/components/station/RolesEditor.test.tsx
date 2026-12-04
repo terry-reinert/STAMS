@@ -91,3 +91,16 @@ it("disables moves past either end", async () => {
   expect(await screen.findByRole("button", { name: "Move a up in downlink" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Move b down in downlink" })).toBeDisabled();
 });
+
+it("sends nothing from a second click while a save is in flight", async () => {
+  const fetchMock = mount();
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    init?.method === "PUT" ? new Promise<Response>(() => {}) : answer(path, init),
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Move a down in downlink" }));
+  await waitFor(() => expect(bodiesPut(fetchMock, ROLES_URL)).toHaveLength(1));
+  await userEvent.click(screen.getByRole("button", { name: "Remove b from downlink" }));
+  expect(screen.getByRole("button", { name: "Remove b from downlink" })).toBeDisabled();
+  expect(bodiesPut(fetchMock, ROLES_URL)).toHaveLength(1);
+});

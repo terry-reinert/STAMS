@@ -16,6 +16,7 @@ interface ControlProps {
   value: unknown;
   onChange: (next: unknown) => void;
   describedBy: string | undefined;
+  onValidityChange: (valid: boolean) => void;
 }
 
 function shownDefault(field: SchemaField): string | undefined {
@@ -48,14 +49,18 @@ function TextControl({ id, field, value, onChange, describedBy }: ControlProps) 
   );
 }
 
-function JsonControl({ id, field, value, onChange, describedBy }: ControlProps) {
+function JsonControl({ id, field, value, onChange, describedBy, onValidityChange }: ControlProps) {
   const [text, setText] = useState(value === undefined ? "" : JSON.stringify(value));
   const [invalid, setInvalid] = useState(false);
   const invalidId = `${id}-invalid`;
+  const markInvalid = (next: boolean) => {
+    setInvalid(next);
+    onValidityChange(!next);
+  };
   const update = (next: string) => {
     setText(next);
     if (next.trim() === "") {
-      setInvalid(false);
+      markInvalid(false);
       onChange(undefined);
       return;
     }
@@ -63,10 +68,10 @@ function JsonControl({ id, field, value, onChange, describedBy }: ControlProps) 
     try {
       parsed = JSON.parse(next);
     } catch {
-      setInvalid(true);
+      markInvalid(true);
       return;
     }
-    setInvalid(false);
+    markInvalid(false);
     onChange(parsed);
   };
   const ids = [describedBy, invalid ? invalidId : undefined].filter(Boolean).join(" ");
@@ -124,9 +129,10 @@ interface RowProps {
   value: unknown;
   error: string | undefined;
   onChange: (next: unknown) => void;
+  onValidityChange: (valid: boolean) => void;
 }
 
-function FieldRow({ field, value, error, onChange }: RowProps) {
+function FieldRow({ field, value, error, onChange, onValidityChange }: RowProps) {
   const id = useId();
   const errorId = `${id}-error`;
   return (
@@ -140,6 +146,7 @@ function FieldRow({ field, value, error, onChange }: RowProps) {
         value={value}
         onChange={onChange}
         describedBy={error === undefined ? undefined : errorId}
+        onValidityChange={onValidityChange}
       />
       {error !== undefined && (
         <p id={errorId} className="text-xs text-fault">
@@ -155,10 +162,23 @@ interface SchemaFormProps {
   value: Settings;
   onChange: (next: Settings) => void;
   errors: Record<string, string>;
+  /** Called with false while any JSON field holds text that does not parse, true otherwise. */
+  onValidityChange?: (valid: boolean) => void;
 }
 
 /** One labelled control per schema field; a cleared field is dropped so its default applies. */
-export function SchemaForm({ schema, value, onChange, errors }: SchemaFormProps) {
+export function SchemaForm({ schema, value, onChange, errors, onValidityChange }: SchemaFormProps) {
+  const [invalidNames, setInvalidNames] = useState<ReadonlySet<string>>(new Set());
+  const setValidity = (name: string, valid: boolean) => {
+    const next = new Set(invalidNames);
+    if (valid) {
+      next.delete(name);
+    } else {
+      next.add(name);
+    }
+    setInvalidNames(next);
+    onValidityChange?.(next.size === 0);
+  };
   const set = (name: string, next: unknown) => {
     const entries = Object.entries({ ...value, [name]: next });
     onChange(Object.fromEntries(entries.filter(([key]) => key !== name || next !== undefined)));
@@ -172,6 +192,7 @@ export function SchemaForm({ schema, value, onChange, errors }: SchemaFormProps)
           value={value[field.name]}
           error={errors[field.name]}
           onChange={(next) => set(field.name, next)}
+          onValidityChange={(valid) => setValidity(field.name, valid)}
         />
       ))}
     </div>
