@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Literal
 
 import serialx
@@ -72,6 +73,7 @@ class Gs232Rotator:
         settings: BaseModel,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout: Callable[[float], AbstractAsyncContextManager[object]] = asyncio.timeout,
     ) -> None:
         """Create the driver; the port is not opened until :meth:`connect`.
 
@@ -79,6 +81,8 @@ class Gs232Rotator:
             name: Device name from the station configuration.
             settings: A :class:`Gs232Settings` instance.
             sleep: Awaitable delay used after each write; tests inject a recorder.
+            timeout: Builds the async context manager that bounds each open and reply
+                read by ``timeout_s``; tests inject one that expires without waiting.
 
         Raises:
             TypeError: If ``settings`` is not a :class:`Gs232Settings`.
@@ -88,6 +92,7 @@ class Gs232Rotator:
         self.name = name
         self._settings = settings
         self._sleep = sleep
+        self._timeout = timeout
         self.capabilities = RotatorCapabilities(
             az_min_deg=0,
             az_max_deg=settings.az_max_deg,
@@ -135,7 +140,7 @@ class Gs232Rotator:
 
     async def _read_position_reply(self) -> bytes:
         try:
-            async with asyncio.timeout(self._settings.timeout_s):
+            async with self._timeout(self._settings.timeout_s):
                 return await self._port().readuntil(b"\n")
         except asyncio.IncompleteReadError as error:
             raise ConnectionError(f"{self.name}: controller closed the link") from error
@@ -161,7 +166,7 @@ class Gs232Rotator:
             serial = serialx.async_serial_for_url(
                 self._settings.port, baudrate=self._settings.baudrate
             )
-            async with asyncio.timeout(self._settings.timeout_s):
+            async with self._timeout(self._settings.timeout_s):
                 await serial.open()
             self._serial = serial
             await self._read_position()
@@ -231,7 +236,7 @@ class Gs232Rotator:
     async def _move(self, az: int, el: int) -> None:
         await self._write(f"W{az:03d} {el:03d}\r".encode())
         try:
-            async with asyncio.timeout(self._settings.timeout_s):
+            async with self._timeout(self._settings.timeout_s):
                 reply = await self._port().read(REPLY_CHUNK_BYTES)
         except TimeoutError:
             return
