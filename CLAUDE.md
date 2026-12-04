@@ -20,7 +20,7 @@ uv run python scripts/lock_age.py --min-days 7  # fail if a locked release is un
 uv run python scripts/lock_age.py --fail-on-stale-constraints  # also fail on a droppable constraint pin
 ```
 
-Transitive packages that are too young are pinned in `[tool.uv] constraint-dependencies`.
+A transitive package that is too young is held back with an exact pin in `[tool.uv] constraint-dependencies` (none today).
 `lock_age.py` always prints a pin whose release has passed the cooldown, so it can be
 dropped; `--fail-on-stale-constraints` turns that report into a failure.
 Zero warnings from every tool is the bar before committing. Git hooks run
