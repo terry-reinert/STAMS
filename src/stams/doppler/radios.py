@@ -1,0 +1,187 @@
+"""Radio control for a pass: modes, subtone, and Doppler retunes on the selected radios."""
+
+import logging
+
+from stams.catalog.models import Transponder
+from stams.doppler.engine import TuneDecision
+from stams.doppler.frames import Side, mode_for
+from stams.drivers.radio import Mode, Radio, RadioCapabilities, Role, Vfo
+from stams.station.roles import Selection
+from stams.station.station import Station
+
+_log = logging.getLogger("stams.doppler")
+
+_ROLE = {Side.DOWNLINK: Role.DOWNLINK, Side.UPLINK: Role.UPLINK}
+
+
+class RadioError(RuntimeError):
+    """A radio failed a command during Doppler control.
+
+    Attributes:
+        device: Configured name of the radio that failed.
+        cause: The exception the radio raised.
+    """
+
+    def __init__(self, device: str, cause: BaseException) -> None:
+        """Create the error.
+
+        Args:
+            device: Configured name of the radio that failed.
+            cause: The exception the radio raised.
+        """
+        super().__init__(f"{device}: {cause}")
+        self.device = device
+        self.cause = cause
+
+
+async def _set_subtone(radio: Radio, device: str, hz: float | None) -> None:
+    """Set or clear the tone, treating a radio without tone support as already clear."""
+    try:
+        await radio.set_subtone(hz)
+    except NotImplementedError as err:
+        _log.debug("%s: subtone %s not applied: %s", device, hz, err)
+
+
+class RadioControl:
+    """Drives the radios selected for one transponder through the station supervisors.
+
+    Attributes:
+        uplink: Radio that transmits, if any.
+        downlink: Primary receiver whose dial the operator turns, if any.
+        followers: Other receivers tuned to the same downlink.
+        down_mode: Downlink mode from the catalog, None when it names none.
+        up_mode: Uplink mode from the catalog, None when it names none.
+        retune_count: Successful ``set_frequency`` calls made by ``tune``.
+    """
+
+    def __init__(self, station: Station, selection: Selection, transponder: Transponder) -> None:
+        """Prepare control of the selected radios; nothing is sent yet.
+
+        Args:
+            station: Station whose supervisors carry every radio command.
+            selection: Devices chosen for the transponder.
+            transponder: Transponder the pass works.
+        """
+        self._station = station
+        self._transponder = transponder
+        self._assignment = station.assignment_for(selection)
+        self.uplink = selection.uplink
+        self.downlink = selection.downlink_primary
+        self.followers = list(selection.downlink_followers)
+        inverting = transponder.inverting
+        self.down_mode = mode_for(transponder.downlink_mode, Side.DOWNLINK, inverting)
+        self.up_mode = mode_for(transponder.uplink_mode, Side.UPLINK, inverting)
+        self.retune_count = 0
+
+    def _device(self, side: Side) -> str | None:
+        return self.downlink if side is Side.DOWNLINK else self.uplink
+
+    def _vfo(self, device: str, side: Side) -> Vfo:
+        return self._assignment[device].vfos[_ROLE[side]]
+
+    def _capabilities(self, device: str) -> RadioCapabilities:
+        caps = self._station.supervisor(device).device.capabilities
+        if not isinstance(caps, RadioCapabilities):
+            raise TypeError(f"{device}: not a radio")
+        return caps
+
+    def can_read(self, side: Side) -> bool:
+        """Return whether the radio for ``side`` reports its dial frequency.
+
+        Args:
+            side: Primary downlink or uplink.
+
+        Returns:
+            The radio's ``vfo_readback`` capability, False when the side has no radio.
+        """
+        device = self._device(side)
+        return device is not None and self._capabilities(device).vfo_readback
+
+    async def read(self, side: Side) -> int | None:
+        """Read the dial of the primary downlink or uplink radio on its assigned VFO.
+
+        Args:
+            side: Primary downlink or uplink.
+
+        Returns:
+            The frequency in hertz, or None when the side has no radio.
+        """
+        device = self._device(side)
+        if device is None:
+            return None
+        vfo = self._vfo(device, side)
+        hz: int = await self._station.supervisor(device).call(lambda d: d.get_frequency(vfo))
+        return hz
+
+    async def configure(self) -> None:
+        """Assign roles to every selected radio, then set modes and the uplink tone.
+
+        Each radio gets ``configure`` with its assignment. Each side's VFO gets its
+        catalog mode when one is recognised. The uplink radio gets the transponder's
+        tone when it supports tones, and is cleared when the transponder has none.
+        """
+        for device, assignment in self._assignment.items():
+            await self._station.supervisor(device).call(lambda d, a=assignment: d.configure(a))
+        receivers = [d for d in (self.downlink, *self.followers) if d is not None]
+        for device in receivers:
+            await self._set_mode(device, Side.DOWNLINK, self.down_mode)
+        if self.uplink is not None:
+            await self._set_mode(self.uplink, Side.UPLINK, self.up_mode)
+            await self._configure_subtone(self.uplink)
+
+    async def _set_mode(self, device: str, side: Side, mode: Mode | None) -> None:
+        if mode is None:
+            return
+        vfo = self._vfo(device, side)
+        await self._station.supervisor(device).call(lambda d: d.set_mode(vfo, mode))
+
+    async def _configure_subtone(self, device: str) -> None:
+        hz = self._transponder.subtone_hz
+        if hz is not None and not self._capabilities(device).subtone:
+            _log.warning("%s: cannot set the transponder's %s Hz tone", device, hz)
+            return
+        await self._station.supervisor(device).call(lambda d: _set_subtone(d, device, hz))
+
+    def _targets(self, decision: TuneDecision) -> list[tuple[str, Vfo, int]]:
+        targets: list[tuple[str, Vfo, int]] = []
+        if decision.send_down:
+            receivers = [d for d in (self.downlink, *self.followers) if d is not None]
+            hz = decision.f_down_radio
+            targets += [(d, self._vfo(d, Side.DOWNLINK), hz) for d in receivers]
+        if decision.send_up and self.uplink is not None and decision.f_up_radio is not None:
+            vfo = self._vfo(self.uplink, Side.UPLINK)
+            targets.append((self.uplink, vfo, decision.f_up_radio))
+        return targets
+
+    async def tune(self, decision: TuneDecision) -> list[str]:
+        """Send a decision's radio frequencies to the radios for each flagged side.
+
+        The downlink goes to the primary and every follower, the uplink to the uplink
+        radio. Every radio is tried even after one fails.
+
+        Args:
+            decision: Frequencies and which sides to send.
+
+        Returns:
+            Names of the radios tuned, each once, in the order first tuned.
+
+        Raises:
+            RadioError: For the first radio that failed, after every radio was tried.
+        """
+        tuned: list[str] = []
+        failure: RadioError | None = None
+        for device, vfo, hz in self._targets(decision):
+            try:
+                await self._station.supervisor(device).call(
+                    lambda d, v=vfo, f=hz: d.set_frequency(v, f)
+                )
+            except Exception as err:
+                _log.warning("%s: tuning %s to %d Hz failed: %s", device, vfo.name, hz, err)
+                failure = failure or RadioError(device, err)
+                continue
+            self.retune_count += 1
+            if device not in tuned:
+                tuned.append(device)
+        if failure is not None:
+            raise failure from failure.cause
+        return tuned

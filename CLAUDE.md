@@ -42,7 +42,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator, and `select_rotator` for a satellite
 - `src/stams/station/frame.py` conversion between the antenna frame and a rotator's device frame using its calibration offsets
 - `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
-- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator commands and readback in the antenna frame with their limit check, `rotator_for` a satellite, and `replace_devices` restarting only changed devices
+- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator commands and readback in the antenna frame with their limit check, `rotator_for` a satellite, `assignment_for` giving each selected radio its roles and VFOs, and `replace_devices` restarting only changed devices
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
 - `src/stams/drivers/health.py` device connection state and health snapshot
@@ -57,6 +57,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
 - `src/stams/doppler/frames.py` pure frame arithmetic: `Passband` mapping between uplink and downlink in the satellite frame, Doppler scaling to and from radio frequencies, and `mode_for`
 - `src/stams/doppler/engine.py` `DopplerController`: per-tick correction with calibration, retune thresholds, and dial-turn intent detection that ignores Doppler drift and lagging readbacks, returning a `TuneDecision`
+- `src/stams/doppler/radios.py` `RadioControl` over the selected uplink, primary downlink, and followers through their supervisors: configure, modes, subtone, dial readback, and `tune` trying every radio before raising `RadioError`
 - `src/stams/tracker/__init__.py` rotator tracking package
 - `src/stams/tracker/path.py` `plan_path` choosing normal, overlap, or flip pointing for a pass
 - `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
