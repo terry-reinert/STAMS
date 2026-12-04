@@ -98,22 +98,22 @@ def _initial_status(
     return ScheduleStatus.QUEUED, None
 
 
-def _beats(a: ScheduledPass, b: ScheduledPass) -> str | None:
-    """The reason `a` wins the station over `b`, or None when `b` wins."""
-    a_forced = a.status is ScheduleStatus.FORCED
-    b_forced = b.status is ScheduleStatus.FORCED
-    a_earlier = (a.aos, a.norad_id) < (b.aos, b.norad_id)
-    if a_forced and b_forced:
-        return "forced, earlier" if a_earlier else None
-    if a_forced != b_forced:
-        return "forced" if a_forced else None
-    if a.priority != b.priority:
-        return f"priority {a.priority} > {b.priority}" if a.priority > b.priority else None
-    if a.max_elevation_deg != b.max_elevation_deg:
-        if a.max_elevation_deg < b.max_elevation_deg:
-            return None
-        return f"max elevation {a.max_elevation_deg:.1f}° > {b.max_elevation_deg:.1f}°"
-    return "earlier" if a_earlier else None
+def _strength(p: ScheduledPass) -> tuple[bool, int, float, datetime, int]:
+    """Sort key putting the strongest pass first; forced passes rank by AOS alone."""
+    if p.status is ScheduleStatus.FORCED:
+        return (False, 0, 0.0, p.aos, p.norad_id)
+    return (True, -p.priority, -p.max_elevation_deg, p.aos, p.norad_id)
+
+
+def _why_wins(winner: ScheduledPass, loser: ScheduledPass) -> str:
+    """The first rank criterion that separates a stronger pass from a weaker one."""
+    if winner.status is ScheduleStatus.FORCED:
+        return "forced, earlier" if loser.status is ScheduleStatus.FORCED else "forced"
+    if winner.priority != loser.priority:
+        return f"priority {winner.priority} > {loser.priority}"
+    if winner.max_elevation_deg != loser.max_elevation_deg:
+        return f"max elevation {winner.max_elevation_deg:.1f}° > {loser.max_elevation_deg:.1f}°"
+    return "earlier"
 
 
 def _skipped(p: ScheduledPass, winner: str, why: str) -> ScheduledPass:
@@ -133,23 +133,20 @@ def _running_blocker(
 def _resolve_overlaps(rows: Sequence[ScheduledPass], lead: timedelta) -> list[ScheduledPass]:
     result = list(rows)
     running = [r for r in rows if r.status is ScheduleStatus.RUNNING]
-    winners: list[int] = []
+    contenders = []
     for i, row in enumerate(rows):
-        if row.status not in _CONTENDERS:
-            continue
         blocker = _running_blocker(row, running, lead)
         if blocker is not None:
             result[i] = _skipped(row, blocker.name, "running")
-            continue
-        rivals = [w for w in winners if overlaps(result[w], row, lead)]
-        loss = next(((w, why) for w in rivals if (why := _beats(result[w], row))), None)
-        if loss is not None:
-            result[i] = _skipped(row, result[loss[0]].name, loss[1])
-            continue
-        for w in rivals:
-            result[w] = _skipped(result[w], row.name, _beats(row, result[w]) or "")
-        winners = [w for w in winners if w not in rivals]
-        winners.append(i)
+        elif row.status in _CONTENDERS:
+            contenders.append(i)
+    winners: list[int] = []
+    for i in sorted(contenders, key=lambda i: _strength(rows[i])):
+        rival = next((w for w in winners if overlaps(rows[w], rows[i], lead)), None)
+        if rival is None:
+            winners.append(i)
+        else:
+            result[i] = _skipped(rows[i], rows[rival].name, _why_wins(rows[rival], rows[i]))
     return result
 
 

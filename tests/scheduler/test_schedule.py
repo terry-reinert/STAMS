@@ -234,3 +234,27 @@ def test_result_sorted_by_aos_then_norad():
         )
     )
     assert [r.name for r in result] == ["Same3", "Same7", "Late"]
+
+
+def _never_demoted_passes() -> list[Pass]:
+    return [
+        make_pass(1, "A", T0, 20, 50),
+        make_pass(2, "B", T0 + timedelta(minutes=2), 6, 30),
+        make_pass(3, "C", T0 + timedelta(minutes=18), 12, 20),
+    ]
+
+
+def test_winner_is_never_demoted():
+    a, b, c = _never_demoted_passes()
+    got = run([a, b, c], forced={pass_key(c)})
+    assert (got["A"].status, got["A"].reason) == (S.SKIPPED, "overlaps C (forced)")
+    assert (got["B"].status, got["C"].status) == (S.QUEUED, S.FORCED)
+
+
+def test_rank_order_is_independent_of_aos():
+    a, b, c = _never_demoted_passes()
+    forward = run([a, b, c], forced={pass_key(c)})
+    backward = run([c, b, a], forced={pass_key(c)})
+    assert {k: (v.status, v.reason) for k, v in forward.items()} == {
+        k: (v.status, v.reason) for k, v in backward.items()
+    }
