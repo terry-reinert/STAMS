@@ -186,13 +186,11 @@ async def test_read_can_be_cancelled(server):
     await source.close()
 
 
-async def test_last_value_counts_frames(server):
+async def test_last_value_is_empty_until_a_frame_is_dropped(server):
     source = await connected(server)
     await server.send_frame(b"1")
-    await server.send_frame(b"2")
     await read(source)
-    await read(source)
-    assert source.health().last_value == "2 frames"
+    assert source.health().last_value is None
     assert source.health().state is DeviceState.CONNECTED
     await source.close()
 
@@ -213,7 +211,7 @@ async def test_dropped_frames_are_logged_and_counted_in_health(server, caplog):
     assert [r.levelname for r in drops] == ["WARNING", "DEBUG"]
     assert all("decoder" in r.getMessage() for r in drops)
     assert "(2 dropped)" in drops[1].getMessage()
-    assert source.health().last_value == "2 frames, 2 dropped"
+    assert source.health().last_value == "2 dropped"
     await source.close()
 
 

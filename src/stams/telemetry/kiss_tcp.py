@@ -73,7 +73,6 @@ class KissTcpSource:
         self._decoder = KissDecoder()
         self._queue: deque[KissFrame] = deque()
         self._pending_timestamp: datetime | None = None
-        self._frames = 0
         self._warned_dropped = False
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
@@ -144,10 +143,6 @@ class KissTcpSource:
             return None
         received_at = self._pending_timestamp or self._now()
         self._pending_timestamp = None
-        self._frames += 1
-        self._health = DeviceHealth(
-            state=self._health.state, since=self._health.since, last_value=self._status_text()
-        )
         return RawFrame(received_at=received_at, raw=frame.payload)
 
     def _remember_timestamp(self, payload: bytes) -> None:
@@ -164,18 +159,13 @@ class KissTcpSource:
         total = self._decoder.dropped
         level = logging.DEBUG if self._warned_dropped else logging.WARNING
         self._warned_dropped = True
-        _LOG.log(level, "%s: dropped a frame with an invalid escape (%d dropped)", self.name, total)
+        _LOG.log(level, "%s: dropped an invalid or oversized frame (%d dropped)", self.name, total)
         self._health = DeviceHealth(
             state=self._health.state, since=self._health.since, last_value=self._status_text()
         )
 
     def _status_text(self) -> str | None:
-        parts = []
-        if self._frames:
-            parts.append(f"{self._frames} frames")
-        if self._decoder.dropped:
-            parts.append(f"{self._decoder.dropped} dropped")
-        return ", ".join(parts) or None
+        return f"{self._decoder.dropped} dropped" if self._decoder.dropped else None
 
     async def _discard_writer(self) -> None:
         writer, self._reader, self._writer = self._writer, None, None

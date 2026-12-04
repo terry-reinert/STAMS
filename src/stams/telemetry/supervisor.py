@@ -61,6 +61,7 @@ class DecoderSupervisor:
         self._task: asyncio.Task[None] | None = None
         self._settled = asyncio.Event()
         self._frames = 0
+        self._failures = 0
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
     @property
@@ -97,7 +98,7 @@ class DecoderSupervisor:
         """
         if self._task is not None and not self._task.done():
             return
-        self._frames = 0
+        self._failures = 0
         self._settled = asyncio.Event()
         self._set_state(DeviceState.CONNECTING)
         self._task = asyncio.create_task(self._run(on_frame))
@@ -135,47 +136,46 @@ class DecoderSupervisor:
             _log.exception("%s: close failed", self.name)
 
     async def _run(self, on_frame: FrameCallback) -> None:
-        first = True
         while True:
-            await self._connect(wait_first=not first)
-            first = False
-            try:
-                await self._read_forever(on_frame)
-            except Exception as err:
-                if not isinstance(err, ConnectionError | OSError):
-                    _log.exception("%s: reading failed", self.name)
-                self._set_state(DeviceState.FAULTED, str(err) or type(err).__name__)
-                await self._close()
-
-    async def _connect(self, *, wait_first: bool) -> None:
-        attempt = 0
-        if wait_first:
-            await self._sleep(self._backoff_s[0])
-            self._set_state(DeviceState.CONNECTING)
-            attempt = 1
-        while True:
-            if attempt > 0:
-                self._set_state(DeviceState.CONNECTING)
             try:
                 await self.source.connect()
             except Exception as err:
                 self._set_state(DeviceState.FAULTED, str(err) or type(err).__name__)
                 self._settled.set()
-                delay = self._backoff_s[min(attempt, len(self._backoff_s) - 1)]
-                attempt += 1
-                await self._sleep(delay)
-                continue
-            self._set_state(DeviceState.CONNECTED, last_value=self._last_value())
-            self._settled.set()
-            return
+            else:
+                self._set_state(DeviceState.CONNECTED, last_value=self._last_value())
+                self._settled.set()
+                await self._read_until_fault(on_frame)
+            await self._back_off()
+
+    async def _read_until_fault(self, on_frame: FrameCallback) -> None:
+        try:
+            await self._read_forever(on_frame)
+        except Exception as err:
+            if not isinstance(err, ConnectionError | OSError):
+                _log.exception("%s: reading failed", self.name)
+            self._set_state(DeviceState.FAULTED, str(err) or type(err).__name__)
+            await self._close()
+
+    async def _back_off(self) -> None:
+        """Wait the next backoff delay; a frame read since the last wait restarted the delays."""
+        delay = self._backoff_s[min(self._failures, len(self._backoff_s) - 1)]
+        self._failures += 1
+        await self._sleep(delay)
+        self._set_state(DeviceState.CONNECTING)
 
     def _last_value(self) -> str | None:
-        return f"{self._frames} frames" if self._frames else None
+        parts = [f"{self._frames} frames"] if self._frames else []
+        reported = self.source.health().last_value
+        if reported:
+            parts.append(reported)
+        return ", ".join(parts) or None
 
     async def _read_forever(self, on_frame: FrameCallback) -> None:
         while True:
             frame = await self.source.read()
             self._frames += 1
+            self._failures = 0
             self._health = self._health.model_copy(update={"last_value": self._last_value()})
             try:
                 await on_frame(self.name, frame)

@@ -35,6 +35,7 @@ class ScriptedSource:
         self.connects = 0
         self.closes = 0
         self.cancelled = False
+        self.reported: str | None = None
 
     async def connect(self) -> None:
         self.connects += 1
@@ -58,7 +59,7 @@ class ScriptedSource:
         return RawFrame(received_at=datetime(2026, 12, 4, tzinfo=UTC), raw=item)
 
     def health(self) -> DeviceHealth:
-        return DeviceHealth(state=DeviceState.CONNECTED)
+        return DeviceHealth(state=DeviceState.CONNECTED, last_value=self.reported)
 
 
 def make(script: list[Any] | None = None, failures: int = 0, **kwargs: Any) -> DecoderSupervisor:
@@ -140,6 +141,70 @@ async def test_supervisor_faults_closes_and_reconnects_when_read_fails() -> None
         assert DeviceState.FAULTED in rec.states
     finally:
         await sup.stop()
+
+
+async def test_last_value_adds_what_the_source_reports() -> None:
+    sup = make([b"a"])
+    source_of(sup).reported = "1 dropped"
+    rec = Recorder()
+    sup.start(rec.on_frame)
+    try:
+        await wait_for(lambda: sup.health.last_value == "1 frames, 1 dropped")
+    finally:
+        await sup.stop()
+
+
+def script_each_connect(sup: DecoderSupervisor, scripts: Any) -> None:
+    """Give every connect its own read script, from ``scripts(connect_number)``."""
+    source = source_of(sup)
+    original = source.connect
+    connects = 0
+
+    async def connect() -> None:
+        nonlocal connects
+        connects += 1
+        source.script = scripts(connects)
+        await original()
+
+    source.connect = connect
+
+
+async def delays_until(sup: DecoderSupervisor, delays: list[float], count: int) -> None:
+    sup.start(Recorder().on_frame)
+    try:
+        await wait_for(lambda: len(delays) >= count)
+    finally:
+        await sup.stop()
+
+
+async def test_accept_then_close_backs_off_like_a_refused_connect() -> None:
+    delays: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+        await asyncio.sleep(0)
+
+    sup = make(backoff_s=(1, 2, 5, 10), sleep=sleep)
+    script_each_connect(sup, lambda _: [ConnectionResetError("closed")])
+    await delays_until(sup, delays, 4)
+    assert delays[:4] == [1, 2, 5, 10]
+
+
+async def test_a_frame_read_resets_the_backoff() -> None:
+    delays: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+        await asyncio.sleep(0)
+
+    def scripts(connect: int) -> list[Any]:
+        reset = ConnectionResetError("closed")
+        return [b"frame", reset] if connect == 3 else [reset]
+
+    sup = make(backoff_s=(1, 2, 5), sleep=sleep)
+    script_each_connect(sup, scripts)
+    await delays_until(sup, delays, 4)
+    assert delays[:4] == [1, 2, 1, 2]
 
 
 async def test_supervisor_counts_frames_in_last_value() -> None:
