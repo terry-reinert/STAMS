@@ -36,7 +36,10 @@ function and answer `RPRT -11` or `RPRT -4`. The driver then sends `+P` to
 parking works by one path or the other. The home position is in the device frame,
 sent without calibration offsets. A home outside the limits fails validation when
 the device is configured, at startup or when settings change, with a field error on the
-home setting.
+home setting. `park()` returns the home after the fallback and None after `+K`, whose
+home the daemon does not report, so a park by `+K` is verified by motion only and cannot
+tell a rotator already at home from a jammed one. A park that falls back to the
+configured home is followed to it, which is preferred.
 
 Set the four limit settings to match the rotator and the daemon's model. The tracker
 plans each pass from them: it chooses an overlap path past north from `az_max_deg` and
@@ -391,6 +394,14 @@ downlink role.
 6. **`settings_model` is a pydantic model.** Its JSON schema is served at the driver
    schema route and rendered by the UI as the device form, so give fields types,
    defaults, and descriptions. `__init__` receives an instance of it.
+7. **A rotator's `park()` returns where it is going.** Return the home position in
+   the device frame when the driver knows it, as a move to configured home settings
+   does, or None when a native park command does not say. At loss of signal the
+   tracker follows the readback until it is within `stall_deg` of that home, with the
+   stall watchdog running. For None it can verify the park only by motion: the
+   readback must move more than `stall_min_motion_deg` and then hold still for 2 s.
+   It cannot tell a rotator already at home from a jammed one, and records such a
+   park as unverified. Prefer returning a known home.
 
 ## How the supervisor treats exceptions
 

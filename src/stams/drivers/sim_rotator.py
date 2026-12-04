@@ -131,9 +131,15 @@ class SimRotator:
         self._advance()
         self._target = self._position()
 
-    async def park(self) -> None:
-        """Drive to azimuth 0, elevation 0."""
-        await self.set_position(AzEl(azimuth_deg=0, elevation_deg=0))
+    async def park(self) -> AzEl | None:
+        """Drive to azimuth 0, elevation 0.
+
+        Returns:
+            The home position.
+        """
+        home = AzEl(azimuth_deg=0, elevation_deg=0)
+        await self.set_position(home)
+        return home
 
     def health(self) -> DeviceHealth:
         """Return the current connection health."""

@@ -91,8 +91,13 @@ class Rotator(Protocol):
         """Halt movement where the rotator currently points."""
         ...
 
-    async def park(self) -> None:
-        """Move to the home position."""
+    async def park(self) -> AzEl | None:
+        """Move to the home position.
+
+        Returns:
+            The position moved to, in the device frame, or None when the device parks
+            natively and does not report where its home is.
+        """
         ...
 
     def health(self) -> DeviceHealth:
