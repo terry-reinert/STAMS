@@ -70,7 +70,7 @@ async def make_radio():
         rig: FakeCivRig,
         *,
         connect: bool = True,
-        timeout_s: float = 0.2,
+        timeout_s: float = 5.0,
         clock: Callable[[], float] = time.monotonic,
         **overrides,
     ) -> IcomCivRadio:
@@ -187,6 +187,7 @@ async def test_connect_with_a_mismatched_id_fails_naming_both_addresses(make_rig
 
 async def test_connect_to_a_silent_rig_times_out(rig, make_radio):
     rig.silent = True
+    # A silent rig is waited out in real time, so this limit stays short.
     radio = await make_radio(rig, connect=False, timeout_s=0.05)
     with pytest.raises(TimeoutError, match="no reply"):
         await radio.connect()
@@ -196,7 +197,7 @@ async def test_connect_to_a_silent_rig_times_out(rig, make_radio):
 async def test_connect_to_a_missing_port_raises_oserror(make_radio, rig):
     url = rig.url
     await rig.stop()
-    settings = IcomCivSettings(port=url, timeout_s=0.2)
+    settings = IcomCivSettings(port=url, timeout_s=5.0)
     radio = IcomCivRadio("rig", settings)
     with pytest.raises(OSError):
         await radio.connect()
@@ -538,6 +539,7 @@ async def test_endless_transceive_without_a_reply_times_out_within_the_limit(mak
 
 
 async def test_silent_rig_after_connect_times_out_and_faults(rig, make_radio):
+    # A silent rig is waited out in real time, so this limit stays short.
     radio = await make_radio(rig, timeout_s=0.05)
     rig.silent = True
     with pytest.raises(TimeoutError, match="no reply"):

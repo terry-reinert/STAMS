@@ -32,18 +32,25 @@ async def peer():
     await fake.stop()
 
 
+SILENT_TIMEOUT_S = 0.05  # silent peers are waited out in real time, so this limit stays short
+
+
 @pytest.fixture
 def sleeps() -> Sleeps:
     return Sleeps()
 
 
-def make_rotator(peer: FakeSerialPeer, sleeps: Sleeps, **overrides) -> Gs232Rotator:
-    settings = Gs232Settings(port=peer.url, timeout_s=0.05, **overrides)
+def make_rotator(
+    peer: FakeSerialPeer, sleeps: Sleeps, timeout_s: float = 5.0, **overrides
+) -> Gs232Rotator:
+    settings = Gs232Settings(port=peer.url, timeout_s=timeout_s, **overrides)
     return Gs232Rotator("rot", settings, sleep=sleeps)
 
 
-async def connected(peer: FakeSerialPeer, sleeps: Sleeps, **overrides) -> Gs232Rotator:
-    rotator = make_rotator(peer, sleeps, **overrides)
+async def connected(
+    peer: FakeSerialPeer, sleeps: Sleeps, timeout_s: float = 5.0, **overrides
+) -> Gs232Rotator:
+    rotator = make_rotator(peer, sleeps, timeout_s, **overrides)
     await rotator.connect()
     peer.received.clear()
     sleeps.calls.clear()
@@ -82,7 +89,7 @@ async def test_connect_issues_one_c2_and_close_is_idempotent(peer, sleeps):
 
 
 async def test_connect_to_missing_port_raises_and_faults(sleeps):
-    settings = Gs232Settings(port="/nonexistent/ttyUSB9", timeout_s=0.05)
+    settings = Gs232Settings(port="/nonexistent/ttyUSB9", timeout_s=5.0)
     rotator = Gs232Rotator("rot", settings, sleep=sleeps)
     with pytest.raises(OSError):
         await rotator.connect()
@@ -93,7 +100,7 @@ async def test_silent_c2_at_connect_raises_timeout_and_faults(sleeps):
     silent = FakeSerialPeer()
     await silent.start()
     try:
-        rotator = make_rotator(silent, sleeps)
+        rotator = make_rotator(silent, sleeps, timeout_s=SILENT_TIMEOUT_S)
         with pytest.raises(TimeoutError):
             await rotator.connect()
         assert rotator.health().state is DeviceState.FAULTED
@@ -199,7 +206,7 @@ async def test_variant_mismatch_is_unparseable(peer, sleeps):
 
 
 async def test_silent_c2_raises_timeout(peer, sleeps):
-    rotator = await connected(peer, sleeps)
+    rotator = await connected(peer, sleeps, SILENT_TIMEOUT_S)
     peer.replies.clear()
     with pytest.raises(TimeoutError):
         await rotator.get_position()
@@ -268,7 +275,7 @@ async def test_set_position_rounds_exact_halves_like_python_round(peer, sleeps):
 
 @pytest.mark.parametrize("port", ["bogus://x", "socket://127.0.0.1:1"])
 async def test_connect_failures_are_oserror_and_fault(sleeps, port):
-    rotator = Gs232Rotator("rot", Gs232Settings(port=port, timeout_s=0.05), sleep=sleeps)
+    rotator = Gs232Rotator("rot", Gs232Settings(port=port, timeout_s=5.0), sleep=sleeps)
     with pytest.raises(OSError):
         await rotator.connect()
     assert rotator.health().state is DeviceState.FAULTED
@@ -286,7 +293,7 @@ async def test_late_reply_to_stop_does_not_answer_next_c2(peer, sleeps):
 
 
 async def test_reconnect_after_fault_opens_a_fresh_link(peer, sleeps):
-    rotator = await connected(peer, sleeps)
+    rotator = await connected(peer, sleeps, SILENT_TIMEOUT_S)
     peer.replies.clear()
     with pytest.raises(TimeoutError):
         await rotator.get_position()
@@ -328,7 +335,7 @@ async def test_close_failure_is_oserror_and_still_disconnects(peer, sleeps):
 
 async def test_connect_keeps_original_error_when_close_also_fails(peer, sleeps, monkeypatch):
     peer.replies.clear()
-    rotator = make_rotator(peer, sleeps)
+    rotator = make_rotator(peer, sleeps, SILENT_TIMEOUT_S)
 
     async def failing_close(self) -> None:
         raise serialx.SerialException("close failed")

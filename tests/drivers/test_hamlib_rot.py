@@ -23,7 +23,7 @@ async def server():
 
 
 def make_rotator(server: FakeHamlibDaemon, **overrides) -> HamlibRotator:
-    settings = HamlibRotSettings(port=server.port, timeout_s=0.5, **overrides)
+    settings = HamlibRotSettings(port=server.port, timeout_s=5.0, **overrides)
     return HamlibRotator("rot", settings)
 
 
@@ -169,7 +169,7 @@ async def test_malformed_position_reply_is_link_fault(server):
 async def test_connect_failure_leaves_faulted_health(server):
     port = server.port
     await server.stop()
-    rotator = HamlibRotator("rot", HamlibRotSettings(port=port, timeout_s=0.5))
+    rotator = HamlibRotator("rot", HamlibRotSettings(port=port, timeout_s=5.0))
     with pytest.raises(OSError):
         await rotator.connect()
     assert rotator.health().state is DeviceState.FAULTED
