@@ -20,7 +20,6 @@ import { connectEvents, eventsUrl } from "@/lib/ws";
 type Action =
   | { type: "event"; event: StationEvent }
   | { type: "snapshot"; snapshot: Snapshot }
-  | { type: "devices"; devices: DeviceOut[] }
   | { type: "track"; track: TrackStatus }
   | { type: "connected"; connected: boolean };
 
@@ -65,8 +64,6 @@ function reduce(state: StationState, action: Action): StationState {
       return applyEvent(state, action.event);
     case "snapshot":
       return applySnapshot(state, action.snapshot);
-    case "devices":
-      return { ...state, devices: keyed(action.devices, byDeviceName) };
     case "track":
       return { ...state, track: action.track };
     case "connected":
@@ -143,7 +140,8 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
    * Request a snapshot unless one is in flight.
    *
    * During a flight, `rerun` asks for one more request after it lands, for callers that need
-   * state newer than their own change; otherwise the caller shares the flight.
+   * state newer than their own change; otherwise the caller shares the flight. A failed
+   * request is reported once, here, and the returned promise always resolves.
    */
   const loadSnapshot = useCallback(
     (rerun: boolean): Promise<void> => {
@@ -153,7 +151,11 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
       }
       const run = async (): Promise<void> => {
         again.current = false;
-        await fetchSnapshot();
+        try {
+          await fetchSnapshot();
+        } catch (error) {
+          reportError(error);
+        }
         if (again.current) {
           await run();
         }
@@ -185,7 +187,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
         onStatus: (status) => {
           dispatch({ type: "connected", connected: status === "connected" });
           if (status === "connected") {
-            loadRef.current(reconnected.current).catch(reportError);
+            void loadRef.current(reconnected.current);
             reconnected.current = true;
           }
         },
@@ -194,18 +196,14 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
   );
 
   useEffect(() => {
-    loadRef.current(false).catch(reportError);
+    void loadRef.current(false);
   }, []);
 
   useEffect(() => {
-    if (state.settingsVersion === 0) {
-      return;
+    if (state.settingsVersion !== 0) {
+      void loadRef.current(true);
     }
-    Promise.all([
-      reloadSettings(),
-      get<DeviceOut[]>("/devices").then((devices) => dispatch({ type: "devices", devices })),
-    ]).catch(reportError);
-  }, [state.settingsVersion, reloadSettings]);
+  }, [state.settingsVersion]);
 
   const { track, devices, sources, log, catalogVersion, settingsVersion, connected } = state;
   const view = useMemo(
