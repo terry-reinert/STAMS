@@ -415,6 +415,9 @@ pass collected.
 | `sim` | `interval_s = 10.0`, `length = 32` |
 
 `GET /api/v1/schema/decoders` returns the settings schema of every installed driver.
+The Station page lists decoders in a table with an enable switch, test, edit, and remove
+actions, and an add dialog built from that schema; the Log page expands a pass's frame
+count into its stored frames.
 
 ```toml
 [[decoders]]
