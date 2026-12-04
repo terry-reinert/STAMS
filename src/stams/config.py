@@ -10,7 +10,15 @@ from pathlib import Path
 from typing import Any, Literal
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from stams.drivers.radio import FrequencyRange, Role
 from stams.errors import ConfigError
@@ -39,6 +47,14 @@ class DeviceConfig(_StrictModel):
     settings: dict[str, Any] = Field(default_factory=dict)
     roles: list[Role] = Field(default_factory=list)
     coverage: dict[Role, list[FrequencyRange]] | None = None
+    az_offset_deg: float = 0.0
+    el_offset_deg: float = 0.0
+
+    @model_validator(mode="after")
+    def _offsets_need_rotator_role(self) -> DeviceConfig:
+        if (self.az_offset_deg or self.el_offset_deg) and Role.ROTATOR not in self.roles:
+            raise ValueError("offsets apply only to rotators")
+        return self
 
 
 class RolesConfig(_StrictModel):
@@ -106,6 +122,41 @@ class SchedulerConfig(_StrictModel):
     park_at_los: bool = True
 
 
+class DeadbandBand(_StrictModel):
+    """A deadband that applies from a minimum elevation upward."""
+
+    min_elevation_deg: float = Field(ge=0, le=90)
+    deadband_deg: float = Field(gt=0)
+
+
+class TrackerConfig(_StrictModel):
+    """Rotator tracking behavior."""
+
+    deadband_deg: float = Field(default=2.0, gt=0)
+    deadband_bands: list[DeadbandBand] = Field(default_factory=list)
+    flip_elevation_deg: float = Field(default=75.0, gt=0, le=90)
+    stall_deg: float = Field(default=5.0, gt=0)
+    stall_min_motion_deg: float = Field(default=1.0, gt=0)
+    stall_seconds: float = Field(default=15.0, gt=0)
+
+
+def deadband_for(config: TrackerConfig, elevation_deg: float) -> float:
+    """Return the deadband in degrees that applies at an elevation.
+
+    Args:
+        config: Tracker settings.
+        elevation_deg: Target elevation in degrees.
+
+    Returns:
+        The ``deadband_deg`` of the band with the highest ``min_elevation_deg`` at or below
+        the elevation, or ``config.deadband_deg`` when no band applies.
+    """
+    applicable = [b for b in config.deadband_bands if b.min_elevation_deg <= elevation_deg]
+    if not applicable:
+        return config.deadband_deg
+    return max(applicable, key=lambda b: b.min_elevation_deg).deadband_deg
+
+
 class ServerConfig(_StrictModel):
     """HTTP server settings."""
 
@@ -129,9 +180,10 @@ class Settings(_StrictModel):
     satellites: list[SatelliteConfig] = Field(default_factory=list)
     sources: list[SourceConfig] = Field(default_factory=list)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    tracker: TrackerConfig = Field(default_factory=TrackerConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     ptt_policy: PttPolicy = PttPolicy.NEVER
-    tick_rate_hz: float = Field(default=1.0, gt=0)
+    tick_rate_hz: float = Field(default=1.0, gt=0, le=5)
 
 
 DEFAULT_SOURCES = ("celestrak", "satnogs_tle", "satnogs_transmitters", "amsat", "je9pel")

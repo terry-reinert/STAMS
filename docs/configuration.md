@@ -77,7 +77,7 @@ only the first.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ptt_policy` | `"never"` | `"never"` refuses every request to key a transmitter. `"manual"` and `"auto"` allow keying. Unkeying is always allowed. |
-| `tick_rate_hz` | `1.0` | Must be greater than 0. Accepted and saved; nothing uses it yet. |
+| `tick_rate_hz` | `1.0` | Greater than 0 and at most 5. How many times per second the tracker updates the rotator. |
 
 ## `[location]`
 
@@ -116,6 +116,8 @@ One table per radio or rotator.
 | `settings` | `{}` | Driver-specific settings table |
 | `roles` | `[]` | Any of `"uplink"`, `"downlink"`, `"rotator"` |
 | `coverage` | unset | Tunable ranges per role, as `{ low_hz, high_hz }` |
+| `az_offset_deg` | `0.0` | Azimuth calibration offset in degrees; rotators only, non-zero is rejected on any other device |
+| `el_offset_deg` | `0.0` | Elevation calibration offset in degrees; rotators only, non-zero is rejected on any other device |
 
 A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique
@@ -207,8 +209,19 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 | --- | --- | --- |
 | `horizon_hours` | `48` | Default length of the window searched for passes; greater than 0 and at most 168 |
 | `auto` | `false` | Accepted and saved; nothing uses it yet |
-| `lead_seconds` | `120` | Greater than 0. Accepted and saved; nothing uses it yet |
-| `park_at_los` | `true` | Accepted and saved; nothing uses it yet |
+| `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator |
+| `park_at_los` | `true` | Whether the tracker parks the rotator at loss of signal |
+
+## `[tracker]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `deadband_deg` | `2.0` | Greater than 0. Angular error below which the rotator is not commanded |
+| `deadband_bands` | `[]` | Elevation-dependent deadbands, each `{ min_elevation_deg, deadband_deg }` with `min_elevation_deg` from 0 to 90 and `deadband_deg` greater than 0. The band with the highest `min_elevation_deg` at or below the target elevation wins; below every band `deadband_deg` applies |
+| `flip_elevation_deg` | `75.0` | Greater than 0 and at most 90. Peak elevation above which the tracker flips the pass |
+| `stall_deg` | `5.0` | Greater than 0. Position error that counts toward a stall |
+| `stall_min_motion_deg` | `1.0` | Greater than 0. Motion within `stall_seconds` below which the rotator is considered stalled |
+| `stall_seconds` | `15.0` | Greater than 0. Time window for stall detection |
 
 ## Example
 

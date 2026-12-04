@@ -8,14 +8,18 @@ import pytest
 from pydantic import ValidationError
 
 from stams.config import (
+    DeadbandBand,
+    DeviceConfig,
     PttPolicy,
     Settings,
+    TrackerConfig,
+    deadband_for,
     default_data_dir,
     default_settings,
     load_settings,
     save_settings,
 )
-from stams.drivers.radio import FrequencyRange
+from stams.drivers.radio import FrequencyRange, Role
 from stams.errors import ConfigError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "stams.toml"
@@ -273,3 +277,92 @@ def test_scheduler_accepts_a_week_horizon() -> None:
     data = default_settings().model_dump(mode="json")
     data["scheduler"] = {"horizon_hours": 168, "lead_seconds": 1}
     assert Settings.model_validate(data).scheduler.horizon_hours == 168
+
+
+def test_deadband_for_picks_highest_band_at_or_below_elevation() -> None:
+    cfg = TrackerConfig(
+        deadband_bands=[
+            DeadbandBand(min_elevation_deg=60, deadband_deg=1.0),
+            DeadbandBand(min_elevation_deg=30, deadband_deg=1.5),
+        ]
+    )
+    assert deadband_for(cfg, 10) == 2.0
+    assert deadband_for(cfg, 45) == 1.5
+    assert deadband_for(cfg, 60) == 1.0
+
+
+def test_deadband_for_without_bands_uses_the_default() -> None:
+    assert deadband_for(TrackerConfig(deadband_deg=3.0), 80) == 3.0
+
+
+def test_radio_offset_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="offsets apply only to rotators"):
+        DeviceConfig(name="r", driver="sim", roles=[Role.DOWNLINK], az_offset_deg=1.0)
+
+
+def test_rotator_offsets_are_accepted() -> None:
+    device = DeviceConfig(
+        name="g", driver="sim", roles=[Role.ROTATOR], az_offset_deg=2.5, el_offset_deg=-1.0
+    )
+    assert (device.az_offset_deg, device.el_offset_deg) == (2.5, -1.0)
+
+
+def test_zero_offsets_are_accepted_on_a_radio() -> None:
+    device = DeviceConfig(name="r", driver="sim", roles=[Role.DOWNLINK])
+    assert (device.az_offset_deg, device.el_offset_deg) == (0.0, 0.0)
+
+
+def test_rotator_offsets_and_tracker_round_trip_through_toml(tmp_path: Path) -> None:
+    settings = Settings(
+        devices=[
+            DeviceConfig(
+                name="g", driver="sim", roles=[Role.ROTATOR], az_offset_deg=2.5, el_offset_deg=-1.0
+            )
+        ],
+        tracker=TrackerConfig(
+            deadband_bands=[DeadbandBand(min_elevation_deg=30, deadband_deg=1.5)],
+            flip_elevation_deg=80.0,
+        ),
+    )
+    path = tmp_path / "stams.toml"
+    save_settings(settings, path)
+    loaded = load_settings(path)
+    assert loaded == settings
+    assert loaded.devices[0].az_offset_deg == 2.5
+    assert loaded.devices[0].el_offset_deg == -1.0
+
+
+@pytest.mark.parametrize("rate", [5.1, 10.0])
+def test_tick_rate_above_five_is_rejected(rate: float) -> None:
+    data = default_settings().model_dump(mode="json")
+    data["tick_rate_hz"] = rate
+    with pytest.raises(ValidationError):
+        Settings.model_validate(data)
+
+
+def test_tick_rate_of_five_is_accepted() -> None:
+    data = default_settings().model_dump(mode="json")
+    data["tick_rate_hz"] = 5.0
+    assert Settings.model_validate(data).tick_rate_hz == 5.0
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("deadband_deg", 0),
+        ("flip_elevation_deg", 0),
+        ("flip_elevation_deg", 91),
+        ("stall_deg", 0),
+        ("stall_min_motion_deg", 0),
+        ("stall_seconds", 0),
+    ],
+)
+def test_tracker_bounds(key: str, value: float) -> None:
+    with pytest.raises(ValidationError):
+        TrackerConfig.model_validate({key: value})
+
+
+@pytest.mark.parametrize("band", [(-1, 1.0), (91, 1.0), (30, 0)])
+def test_deadband_band_bounds(band: tuple[float, float]) -> None:
+    with pytest.raises(ValidationError):
+        DeadbandBand(min_elevation_deg=band[0], deadband_deg=band[1])
