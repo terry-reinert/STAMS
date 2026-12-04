@@ -37,6 +37,28 @@ it("renders one dot per device with its state", async () => {
 
 it("shows LINK LOST until the socket connects", async () => {
   await mount({}, false);
+  expect(await screen.findByText("LINK LOST")).toBeInTheDocument();
+});
+
+it("shows neither LINK LOST nor location unset before the first snapshot lands", async () => {
+  const fetchMock = stubSnapshot({});
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  const releases: Array<() => void> = [];
+  const gate = new Promise<void>((resolve) => releases.push(resolve));
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    gate.then(() => answer(path, init)),
+  );
+  render(
+    <MemoryRouter>
+      <StationProvider connect={fakeConnector().connect}>
+        <Header />
+      </StationProvider>
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText("LINK LOST")).not.toBeInTheDocument();
+  expect(screen.queryByText("location unset")).not.toBeInTheDocument();
+  releases.forEach((release) => release());
+  expect(await screen.findByText("location unset")).toBeInTheDocument();
   expect(screen.getByText("LINK LOST")).toBeInTheDocument();
 });
 
@@ -70,4 +92,21 @@ it("shows a UTC clock that advances each second", async () => {
   expect(screen.getByText("12:34:56 UTC")).toBeInTheDocument();
   act(() => vi.advanceTimersByTime(1000));
   expect(screen.getByText("12:34:57 UTC")).toBeInTheDocument();
+});
+
+it("shows LINK LOST when the service is down at load", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(new Response("{}", { status: 500 }))),
+  );
+  const connector = fakeConnector();
+  render(
+    <MemoryRouter>
+      <StationProvider connect={connector.connect}>
+        <Header />
+      </StationProvider>
+    </MemoryRouter>,
+  );
+  await act(async () => connector.options().onStatus("disconnected"));
+  expect(screen.getByText("LINK LOST")).toBeInTheDocument();
 });

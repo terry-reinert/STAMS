@@ -1,8 +1,10 @@
+import type { KeyboardEvent } from "react";
+
 import { ACTIVE_STATES } from "@/api/types";
 import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { samePass } from "@/lib/passes";
+import { PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
 import { formatDuration, formatUtcTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -17,6 +19,30 @@ interface PassListProps {
   query: string;
   onQuery: (value: string) => void;
   satellites?: Record<number, SatelliteOut>;
+  /** True while the first pass list is loading, so the empty message waits. */
+  loading?: boolean;
+  /** The failure of the last pass request; the empty message is not shown while it is set. */
+  error?: string | null;
+}
+
+function emptyText(minElevation: number, query: string): string {
+  return query.trim() === ""
+    ? `No passes above ${minElevation}° in the next ${PASS_WINDOW_HOURS} hours`
+    : `No passes match "${query.trim()}" above ${minElevation}°`;
+}
+
+/** The row to move from: the focused one, else the selected one; -1 when neither is listed. */
+function moveSelection(event: KeyboardEvent<HTMLElement>, passes: Pass[], selected: Pass | null) {
+  const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+  if (step === 0 || passes.length === 0) {
+    return null;
+  }
+  event.preventDefault();
+  const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]')];
+  const focused = rows.indexOf(document.activeElement as HTMLElement);
+  const current = focused === -1 ? passes.findIndex((pass) => samePass(selected, pass)) : focused;
+  const index = Math.min(Math.max(current + step, 0), passes.length - 1);
+  return { pass: passes[index] as Pass, row: rows[index] };
 }
 
 function transponderText(pass: Pass, satellites: Record<number, SatelliteOut>): string {
@@ -64,7 +90,7 @@ export function PassList(props: PassListProps) {
   const running = props.track != null && ACTIVE_STATES.has(props.track.state) ? props.track : null;
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-3">
-      <h2 className="label">UPCOMING PASSES · 24H</h2>
+      <h2 className="label">UPCOMING PASSES · {PASS_WINDOW_HOURS}H · UTC</h2>
       <div className="flex gap-2">
         <Input
           type="number"
@@ -81,7 +107,21 @@ export function PassList(props: PassListProps) {
           onChange={(event) => onQuery(event.target.value)}
         />
       </div>
-      <div role="listbox" aria-label="Upcoming passes" className="flex flex-col">
+      {passes.length === 0 && props.loading !== true && (props.error ?? null) === null && (
+        <p className="px-3 py-2 text-sm text-muted">{emptyText(minElevation, query)}</p>
+      )}
+      <div
+        role="listbox"
+        aria-label="Upcoming passes"
+        className="flex flex-col"
+        onKeyDown={(event) => {
+          const move = moveSelection(event, passes, selected);
+          if (move !== null) {
+            onSelect(move.pass);
+            move.row?.focus();
+          }
+        }}
+      >
         {passes.map((pass) => (
           <PassRow
             key={`${pass.norad_id}|${pass.aos}`}

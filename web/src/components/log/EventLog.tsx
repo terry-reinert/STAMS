@@ -32,7 +32,7 @@ const TYPES = [
 /** The recent server events merged with the live ones, filterable by type. */
 export function EventLog() {
   const { state } = useStation();
-  const [recent, setRecent] = useState<StationEvent[]>([]);
+  const [recent, setRecent] = useState<StationEvent[] | null>(null);
   const [type, setType] = useState<string>(ALL);
 
   useEffect(() => {
@@ -40,7 +40,7 @@ export function EventLog() {
   }, []);
 
   const events = useMemo(() => {
-    const merged = mergeEvents(recent, state.log);
+    const merged = mergeEvents(recent ?? [], state.log);
     return type === ALL ? merged : merged.filter((event) => event.type === type);
   }, [recent, state.log, type]);
 
@@ -59,6 +59,13 @@ export function EventLog() {
           </TableRow>
         </TableHeader>
         <TableBody>
+          {recent !== null && events.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={3} className="text-muted">
+                {type === ALL ? "No events yet" : `No ${type} events yet`}
+              </TableCell>
+            </TableRow>
+          )}
           {events.map((event) => (
             <TableRow key={`${event.time}${event.type}${JSON.stringify(event.data)}`}>
               <TableCell className="num text-muted">{formatUtcTime(event.time)}</TableCell>

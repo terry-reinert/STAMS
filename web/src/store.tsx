@@ -76,6 +76,8 @@ export type StationView = Omit<StationState, "track">;
 
 interface StationContext {
   state: StationView;
+  /** False until the first snapshot lands or the event socket reports it is down. */
+  settled: boolean;
   settings: Settings | null;
   refresh: () => Promise<void>;
   /** Replace the track status with an API reply that no event announces. */
@@ -111,6 +113,7 @@ interface ProviderProps {
 export function StationProvider({ children, connect = connectEvents }: ProviderProps) {
   const [state, dispatch] = useReducer(reduce, EMPTY_STATE);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [settled, setSettled] = useState(false);
 
   const reloadSettings = useCallback(async () => {
     setSettings(await get<Settings>("/settings"));
@@ -131,6 +134,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
         reloadSettings(),
       ]);
       dispatch({ type: "snapshot", snapshot: { track, devices, sources, events } });
+      setSettled(true);
     } finally {
       buffered.current = null;
     }
@@ -189,6 +193,8 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
           if (status === "connected") {
             void loadRef.current(reconnected.current);
             reconnected.current = true;
+          } else {
+            setSettled(true);
           }
         },
       }),
@@ -211,8 +217,8 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     [devices, sources, log, catalogVersion, settingsVersion, connected],
   );
   const value = useMemo(
-    () => ({ state: view, settings, refresh, setTrack, reloadSettings }),
-    [view, settings, refresh, setTrack, reloadSettings],
+    () => ({ state: view, settled, settings, refresh, setTrack, reloadSettings }),
+    [view, settled, settings, refresh, setTrack, reloadSettings],
   );
 
   return (

@@ -101,3 +101,79 @@ it("reports a typed minimum elevation and query", async () => {
   await userEvent.type(screen.getByLabelText("Minimum elevation"), "5");
   expect(onMinElevation).toHaveBeenCalledWith(105);
 });
+
+it("labels the list times as UTC once in the header", () => {
+  mount();
+  expect(screen.getByRole("heading", { name: /UTC/ })).toBeInTheDocument();
+  expect(screen.getAllByText(/UTC/)).toHaveLength(1);
+});
+
+function mountEmpty(loading: boolean, extra: { query?: string; error?: string } = {}) {
+  render(
+    <PassList
+      passes={[]}
+      selected={null}
+      onSelect={vi.fn()}
+      minElevation={25}
+      onMinElevation={vi.fn()}
+      query={extra.query ?? ""}
+      onQuery={vi.fn()}
+      loading={loading}
+      error={extra.error ?? null}
+    />,
+  );
+}
+
+it("says why the list is empty", () => {
+  mountEmpty(false);
+  expect(screen.getByText("No passes above 25° in the next 24 hours")).toBeInTheDocument();
+});
+
+it("holds the empty message while loading", () => {
+  mountEmpty(true);
+  expect(screen.queryByText(/No passes above/)).not.toBeInTheDocument();
+});
+
+it("moves the selection with the arrow keys and picks with Enter", async () => {
+  const onSelect = mount(first);
+  const rows = screen.getAllByRole("option");
+  rows[0]?.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(onSelect).toHaveBeenLastCalledWith(second);
+  expect(rows[1]).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(onSelect).toHaveBeenCalledTimes(2);
+  expect(onSelect).toHaveBeenLastCalledWith(second);
+});
+
+it("does not move past either end of the list", async () => {
+  const onSelect = mount(first);
+  screen.getAllByRole("option")[0]?.focus();
+  await userEvent.keyboard("{ArrowUp}");
+  expect(onSelect).toHaveBeenLastCalledWith(first);
+});
+
+it("words the empty message for a search that filtered everything", () => {
+  mountEmpty(false, { query: "zzz" });
+  expect(screen.getByText('No passes match "zzz" above 25°')).toBeInTheDocument();
+});
+
+it("does not claim an empty window when the request failed", () => {
+  mountEmpty(false, { error: "service unreachable" });
+  expect(screen.queryByText(/No passes/)).not.toBeInTheDocument();
+});
+
+it("moves from the focused row rather than the selected one", async () => {
+  const onSelect = mount(first);
+  screen.getAllByRole("option")[1]?.focus();
+  await userEvent.keyboard("{ArrowUp}");
+  expect(onSelect).toHaveBeenLastCalledWith(first);
+  expect(screen.getAllByRole("option")[0]).toHaveFocus();
+});
+
+it("leaves the selection alone when arrows are pressed in the elevation input", async () => {
+  const onSelect = mount(first);
+  screen.getByLabelText("Minimum elevation").focus();
+  await userEvent.keyboard("{ArrowDown}{ArrowUp}");
+  expect(onSelect).not.toHaveBeenCalled();
+});

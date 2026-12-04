@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -76,7 +76,32 @@ it("starts from the stored minimum elevation and saves changes", async () => {
   expect(callsTo(fetchMock, "/api/v1/passes?hours=24&min_elevation=20")).toBe(1);
   expect(screen.getByLabelText("Minimum elevation")).toHaveValue(20);
   await userEvent.type(screen.getByLabelText("Minimum elevation"), "5");
-  expect(localStorage.getItem("stams.minElevation")).toBe("205");
+  expect(localStorage.getItem("stams.minElevation")).toBe("90");
+});
+
+it("clamps the minimum elevation to 0..90 and stores the clamped value", async () => {
+  mount();
+  await screen.findAllByRole("option");
+  const input = screen.getByLabelText("Minimum elevation");
+  await userEvent.type(input, "5");
+  expect(input).toHaveValue(90);
+  expect(localStorage.getItem("stams.minElevation")).toBe("90");
+  fireEvent.change(input, { target: { value: "-5" } });
+  expect(input).toHaveValue(0);
+  expect(localStorage.getItem("stams.minElevation")).toBe("0");
+});
+
+it("forgets a picked pass once it leaves the list", async () => {
+  mount();
+  const rows = await screen.findAllByRole("option");
+  await userEvent.click(rows[1] as HTMLElement);
+  const search = screen.getByLabelText("Search passes");
+  await userEvent.type(search, "iss");
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  await userEvent.clear(search);
+  const again = await screen.findAllByRole("option");
+  expect(again[0]).toHaveAttribute("aria-selected", "true");
+  expect(again[1]).toHaveAttribute("aria-selected", "false");
 });
 
 it("falls back to 10 for an unusable stored minimum", async () => {
@@ -102,7 +127,7 @@ it("keeps the typed minimum when storage cannot be written", async () => {
   mount();
   await screen.findAllByRole("option");
   await userEvent.type(screen.getByLabelText("Minimum elevation"), "5");
-  expect(screen.getByLabelText("Minimum elevation")).toHaveValue(105);
+  expect(screen.getByLabelText("Minimum elevation")).toHaveValue(90);
 });
 
 it("shows the live panel while a track is active", async () => {
