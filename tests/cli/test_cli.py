@@ -225,7 +225,9 @@ def test_radio_freq_and_mode() -> None:
     assert json.loads(mode.calls.last.request.content) == {"vfo": "main", "mode": "fm"}
 
 
-def make_status(state: str = "armed", rotator: str | None = "rot") -> dict[str, Any]:
+def make_status(
+    state: str = "armed", rotator: str | None = "rot", reason: str | None = None
+) -> dict[str, Any]:
     p = make_pass()
     idle = state == "idle"
     return {
@@ -242,7 +244,7 @@ def make_status(state: str = "armed", rotator: str | None = "rot") -> dict[str, 
         "readback": None,
         "look": None,
         "command_count": 0,
-        "reason": None,
+        "reason": reason,
         "pass_id": None if idle else 1,
     }
 
@@ -316,8 +318,9 @@ def test_track_json_passthrough() -> None:
     assert json.loads(result.stdout) == status
 
 
-def test_stop_deletes_the_track() -> None:
+def test_stop_deletes_a_running_track() -> None:
     with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=make_status("tracking"))
         route = respx.delete(f"{BASE}/track").respond(204)
         result = runner.invoke(app, ["stop"])
         quiet = runner.invoke(app, ["--json", "stop"])
@@ -326,6 +329,17 @@ def test_stop_deletes_the_track() -> None:
     assert result.stdout.strip() == "Track stopped."
     assert quiet.exit_code == 0
     assert quiet.stdout == ""
+
+
+@pytest.mark.parametrize("state", ["idle", "done", "aborted"])
+def test_stop_without_a_running_track_sends_nothing(state: str) -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=make_status(state))
+        route = respx.delete(f"{BASE}/track").respond(204)
+        result = runner.invoke(app, ["stop"])
+    assert result.exit_code == 0, result.output
+    assert not route.called
+    assert result.stdout.strip() == "No track running."
 
 
 def test_status_prints_the_state_line() -> None:
@@ -345,6 +359,17 @@ def test_status_when_idle_says_no_track_is_running() -> None:
     assert result.exit_code == 0, result.output
     assert result.stdout.strip() == "No track running."
     assert json.loads(raw.stdout) == make_status("idle")
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"), [("aborted", "stopped by operator"), ("done", "parked")]
+)
+def test_status_after_a_track_names_the_last_track(state: str, reason: str) -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=make_status(state, reason=reason))
+        result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == f"Last track ISS: {state}, {reason}"
 
 
 def make_record(outcome: str | None, reason: str | None) -> dict[str, Any]:
@@ -672,3 +697,13 @@ def test_passes_without_location_prints_the_field_error() -> None:
 def test_history_limit_outside_1_to_500_is_refused() -> None:
     result = runner.invoke(app, ["history", "--limit", "0"])
     assert result.exit_code == 2
+
+
+def test_track_accepts_the_aos_as_printed_by_passes() -> None:
+    printed = "2026-12-03 19:01:38"
+    expected = datetime.fromisoformat(printed).astimezone().astimezone(UTC).isoformat()
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=make_status())
+        result = runner.invoke(app, ["track", "25544", "--aos", printed])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content)["aos"] == expected

@@ -101,9 +101,18 @@ stams track <NORAD>
 stams status
 ```
 
-To choose a later pass, give its AOS from `stams passes` with
-`--aos <YYYY-MM-DDTHH:MM:SS>`, read as local time. `stams stop` aborts the track and
-halts the rotator, and `stams history` shows how the pass ended.
+To choose a later pass, copy its `AOS (local)` value from `stams passes` into
+`--aos`. The time is read as local time and must reach the command as one argument, so
+quote it or join the date and time with `T`. For a pass listed with AOS
+`2026-12-03 19:01:38`:
+
+```sh
+stams track <NORAD> --aos "2026-12-03 19:01:38"
+stams track <NORAD> --aos 2026-12-03T19:01:38
+```
+
+`stams stop` aborts the track and halts the rotator, and `stams history` shows how the
+pass ended.
 
 Confirm all of these:
 

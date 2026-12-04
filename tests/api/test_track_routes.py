@@ -5,6 +5,7 @@ from datetime import timedelta
 import httpx
 import pytest
 
+from stams.service import Service
 from tests.api.conftest import NOW, SETTINGS
 
 ROTATOR = '[[devices]]\nname = "rot"\ndriver = "sim"\nroles = ["rotator"]\n'
@@ -118,6 +119,33 @@ async def test_preposition_unknown_satellite_is_404(api: httpx.AsyncClient) -> N
     response = await api.post("/track/preposition", json={"norad_id": 99999})
     assert response.status_code == 404
     assert response.json() == {"detail": "unknown satellite 99999"}
+
+
+async def test_preposition_unknown_pass_is_404(api: httpx.AsyncClient) -> None:
+    aos = NOW + timedelta(days=30)
+    response = await api.post(
+        "/track/preposition", json={"norad_id": 25544, "aos": aos.isoformat()}
+    )
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"no pass of 25544 at {aos}"}
+
+
+@pytest.mark.parametrize("settings_toml", [WITHOUT_LOCATION])
+async def test_preposition_without_location_is_409(api: httpx.AsyncClient) -> None:
+    response = await api.post("/track/preposition", json={"norad_id": 25544})
+    assert response.status_code == 409
+    assert response.json()["detail"][0]["field"] == "location"
+
+
+async def test_an_internal_key_error_is_not_a_404(
+    api: httpx.AsyncClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*args: object) -> None:
+        raise KeyError("internal")
+
+    monkeypatch.setattr(service.tracker, "start", broken)
+    with pytest.raises(KeyError, match="internal"):
+        await api.post("/track", json={"norad_id": 25544})
 
 
 @pytest.mark.parametrize("settings_toml", [WITHOUT_ROTATOR])

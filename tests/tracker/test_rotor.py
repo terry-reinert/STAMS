@@ -115,6 +115,14 @@ async def test_deadband_suppresses_small_changes(stack):
     assert control.command_count == 2
 
 
+async def test_targets_past_the_stop_are_sent_once(stack):
+    control, supervisor = stack
+    assert await control.command(AzEl(azimuth_deg=455, elevation_deg=10), 10)
+    assert not await control.command(AzEl(azimuth_deg=460, elevation_deg=10), 10)
+    assert control.command_count == 1
+    assert target_of(supervisor).azimuth_deg == 450
+
+
 async def test_one_axis_beyond_the_band_sends(stack):
     control, supervisor = stack
     await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)

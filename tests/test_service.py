@@ -22,11 +22,12 @@ from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset
 from stams.predict.passes import Pass
-from stams.service import Service
+from stams.service import PassNotFound, Service
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES
 from stams.tracker.history import PassHistory, PassRecord
 from stams.tracker.status import TrackBusy, TrackState
+from tests.fake_sleep import BoundedSleep
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -61,7 +62,7 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 def make_service(data_dir: Path, client: httpx.AsyncClient) -> Service:
-    return Service(data_dir, http_client=client, now=lambda: NOW)
+    return Service(data_dir, http_client=client, now=lambda: NOW, tracker_sleep=BoundedSleep())
 
 
 async def test_start_creates_default_toml_when_missing(
@@ -768,18 +769,18 @@ async def test_start_track_refuses_an_aos_without_a_pass(two_devices: Service) -
     await load_elements(service)
     first = (await iss_passes(service))[0]
     aos = first.aos + timedelta(seconds=2)
-    with pytest.raises(KeyError, match=re.escape(f"no pass of 25544 at {aos}")):
+    with pytest.raises(PassNotFound, match=re.escape(f"no pass of 25544 at {aos}")):
         await service.start_track(25544, aos)
     assert service.track_status().state is TrackState.IDLE
 
 
 async def test_start_track_refuses_an_unknown_satellite(two_devices: Service) -> None:
-    with pytest.raises(KeyError, match="unknown satellite 99999"):
+    with pytest.raises(PassNotFound, match="unknown satellite 99999"):
         await two_devices.start_track(99999, None)
 
 
 async def test_start_track_refuses_a_satellite_without_elements(two_devices: Service) -> None:
-    with pytest.raises(KeyError, match="no elements for satellite 25544"):
+    with pytest.raises(PassNotFound, match="no elements for satellite 25544"):
         await two_devices.start_track(25544, None)
 
 
@@ -880,11 +881,17 @@ async def test_changing_another_device_keeps_the_track(two_devices: Service) -> 
 
 
 async def started_at(
-    data_dir: Path, client: httpx.AsyncClient, now: datetime, toml: str
+    data_dir: Path,
+    client: httpx.AsyncClient,
+    now: datetime,
+    toml: str,
+    sleep: BoundedSleep | None = None,
 ) -> Service:
     data_dir.mkdir(exist_ok=True)
     (data_dir / "stams.toml").write_text(toml)
-    service = Service(data_dir, http_client=client, now=lambda: now)
+    service = Service(
+        data_dir, http_client=client, now=lambda: now, tracker_sleep=sleep or BoundedSleep()
+    )
     await service.start()
     await load_elements(service)
     return service
@@ -899,11 +906,17 @@ async def test_start_track_takes_a_pass_already_in_progress(
     finally:
         await service.stop()
     during = first.aos + timedelta(minutes=2)
-    service = await started_at(tmp_path / "during", client, during, TWO_DEVICES)
+    sleep = BoundedSleep(ticks=1)
+    service = await started_at(tmp_path / "during", client, during, TWO_DEVICES, sleep)
     try:
         status = await service.start_track(25544, None)
         assert status.aos is not None
         assert abs(status.aos - first.aos) < timedelta(seconds=1)
+        while sleep.calls < 2:
+            await asyncio.sleep(0)
+        tracking = service.track_status()
+        assert tracking.state is TrackState.TRACKING
+        assert tracking.commanded is not None
     finally:
         await service.stop()
 
@@ -914,7 +927,43 @@ async def test_start_track_without_a_pass_in_the_horizon_names_the_horizon(
     toml = TWO_DEVICES + "\n[scheduler]\nhorizon_hours = 1\n"
     service = await started_at(tmp_path, client, NOW + timedelta(minutes=53), toml)
     try:
-        with pytest.raises(KeyError, match="no pass of 25544 in the next 1 hours"):
+        with pytest.raises(PassNotFound, match="no pass of 25544 in the next 1 hours"):
             await service.start_track(25544, None)
     finally:
         await service.stop()
+
+
+async def test_service_stop_finishes_when_the_tracker_stop_fails(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "stams.toml").write_text(TWO_DEVICES)
+    service = make_service(tmp_path, client)
+    await service.start()
+    station = service.station
+
+    async def broken(reason: str = "") -> None:
+        raise RuntimeError("tracker stop failed")
+
+    monkeypatch.setattr(service.tracker, "stop", broken)
+    with pytest.raises(RuntimeError, match="tracker stop failed"):
+        await service.stop()
+    assert not service.started
+    assert all(s.health.state.value == "disconnected" for s in station.devices)
+    with pytest.raises(RuntimeError, match="not started"):
+        _ = service.history
+
+
+async def test_stop_track_racing_service_stop_does_nothing(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(TWO_DEVICES)
+    service = make_service(tmp_path, client)
+    await service.start()
+    await load_elements(service)
+    await service.start_track(25544, None)
+
+    await asyncio.gather(service.stop(), service.stop_track())
+    await service.stop_track()
+
+    [record] = await recorded(tmp_path)
+    assert record.outcome_reason == "service stopping"

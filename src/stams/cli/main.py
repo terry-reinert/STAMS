@@ -26,9 +26,11 @@ from stams.cli.server import (
 from stams.config import default_data_dir, save_settings
 from stams.drivers.radio import Mode, Vfo
 from stams.service import Service
+from stams.tracker.status import ACTIVE_STATES, TrackState
 
 DEFAULT_URL = "http://127.0.0.1:8730"
 STALE_FOOTNOTE = "* elements older than 30 days"
+NO_TRACK = "No track running."
 
 app = typer.Typer(no_args_is_help=True, help="Control a STAMS satellite ground station.")
 sats = typer.Typer(no_args_is_help=True, help="List satellites and choose which are tracked.")
@@ -176,9 +178,16 @@ def _aos_body(norad_id: int, aos: str | None) -> dict[str, Any]:
     return body
 
 
+def _running(status: dict[str, Any]) -> bool:
+    return TrackState(status["state"]) in ACTIVE_STATES
+
+
 def _render_track(status: dict[str, Any]) -> None:
-    if status["state"] == "idle":
-        typer.echo("No track running.")
+    if status["state"] == TrackState.IDLE:
+        typer.echo(NO_TRACK)
+        return
+    if not _running(status):
+        typer.echo(f"Last track {status['name']}: {status['state']}, {status['reason']}")
         return
     typer.echo(
         f"Tracking {status['name']}: {status['state']}, AOS {_local(status['aos'])}, "
@@ -211,6 +220,9 @@ def track(
 def stop(ctx: typer.Context) -> None:
     """Abort the running track and halt its rotator."""
     with _api(ctx) as api:
+        if not _running(api.get("/track")):
+            _confirm(ctx, NO_TRACK)
+            return
         api.delete("/track")
     _confirm(ctx, "Track stopped.")
 

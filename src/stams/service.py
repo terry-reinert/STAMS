@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -57,6 +57,10 @@ USER_AGENT = f"stams/{__version__} (+https://github.com/terry-reinert/stams)"
 HTTP_TIMEOUT_S = 30.0
 SETTINGS_POLL_S = 2.0
 _AOS_TOLERANCE = timedelta(seconds=1)
+
+
+class PassNotFound(LookupError):  # noqa: N818 - names the condition, like LocationUnset
+    """The requested satellite, its elements, or the requested pass do not exist."""
 
 
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -183,6 +187,7 @@ class Service:
         settings_path: Path | None = None,
         http_client: httpx.AsyncClient | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        tracker_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """Create a stopped service.
 
@@ -192,11 +197,13 @@ class Service:
             http_client: Client shared by sources. When omitted the service builds one
                 and closes it on ``stop``; an injected client is never closed.
             now: Clock returning the current UTC time.
+            tracker_sleep: Awaitable sleep the tracker waits on between ticks.
         """
         self._data_dir = data_dir
         self._settings_path = settings_path or data_dir / "stams.toml"
         self._injected_client = http_client
         self._now = now
+        self._tracker_sleep = tracker_sleep
         self.events = EventHub()
         self._db: aiosqlite.Connection | None = None
         self._station: Station | None = None
@@ -267,6 +274,7 @@ class Service:
             settings=lambda: self.settings,
             now=self._now,
             monotonic=time.monotonic,
+            sleep=self._tracker_sleep,
         )
 
     def _load_settings(self) -> None:
@@ -369,16 +377,25 @@ class Service:
         async with self._update_lock:
             self._started = False
             try:
-                tracker, self._tracker = self._tracker, None
-                if tracker is not None:
-                    await tracker.stop("service stopping")
-                await self._stop_watch()
-                await self._stop_refresh()
-                station, self._station = self._station, None
-                if station is not None:
-                    await station.stop()
+                await self._stop_tracker()
             finally:
-                await self._close_resources()
+                await self._stop_loops_and_station()
+
+    async def _stop_tracker(self) -> None:
+        tracker, self._tracker = self._tracker, None
+        if tracker is not None:
+            await tracker.stop("service stopping")
+
+    async def _stop_loops_and_station(self) -> None:
+        """Stop the watcher, refresh loop, and station, then close resources."""
+        try:
+            await self._stop_watch()
+            await self._stop_refresh()
+            station, self._station = self._station, None
+            if station is not None:
+                await station.stop()
+        finally:
+            await self._close_resources()
 
     async def _stop_refresh(self) -> None:
         task, self._refresh_task = self._refresh_task, None
@@ -615,16 +632,16 @@ class Service:
 
         Raises:
             LocationUnset: The station location is not set.
-            KeyError: The satellite is unknown, has no elements, or has no matching pass.
+            PassNotFound: The satellite is unknown, has no elements, or has no matching pass.
         """
         observer = self.observer
         if observer is None:
             raise LocationUnset
         satellite = await self.catalog.satellite(norad_id)
         if satellite is None:
-            raise KeyError(f"unknown satellite {norad_id}")
+            raise PassNotFound(f"unknown satellite {norad_id}")
         if satellite.elements is None:
-            raise KeyError(f"no elements for satellite {norad_id}")
+            raise PassNotFound(f"no elements for satellite {norad_id}")
         now = self._now()
         hours = self.settings.scheduler.horizon_hours
         found = await asyncio.to_thread(
@@ -637,7 +654,7 @@ class Service:
             chosen = next((p for p in found if abs(p.aos - aos) <= _AOS_TOLERANCE), None)
             missing = f"no pass of {norad_id} at {aos}"
         if chosen is None:
-            raise KeyError(missing)
+            raise PassNotFound(missing)
         return satellite, chosen
 
     async def start_track(self, norad_id: int, aos: datetime | None) -> TrackStatus:
@@ -652,7 +669,7 @@ class Service:
             The tracker status after arming.
 
         Raises:
-            KeyError: The satellite is unknown, has no elements, or has no such pass
+            PassNotFound: The satellite is unknown, has no elements, or has no such pass
                 within the scheduler horizon.
             LocationUnset: The station location is not set.
             TrackBusy: A track is already running.
@@ -666,11 +683,11 @@ class Service:
     async def stop_track(self) -> None:
         """Abort the running track, if any, and halt its rotator.
 
-        Raises:
-            RuntimeError: The service is not started.
+        Does nothing while the service is stopped or stopping.
         """
-        self._require_started()
-        await self.tracker.stop()
+        async with self._update_lock:
+            if self._tracker is not None:
+                await self._tracker.stop()
 
     async def preposition(self, norad_id: int, aos: datetime | None) -> AzEl:
         """Point a satellite's rotator where one of its passes will rise, without tracking.
@@ -683,7 +700,7 @@ class Service:
             The commanded position in the antenna frame.
 
         Raises:
-            KeyError: The satellite is unknown, has no elements, or has no such pass.
+            PassNotFound: The satellite is unknown, has no elements, or has no such pass.
             LocationUnset: The station location is not set.
             TrackBusy: A track is running.
             CommandRejected: No rotator serves the satellite.

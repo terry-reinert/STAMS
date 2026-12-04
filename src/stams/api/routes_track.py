@@ -1,10 +1,8 @@
 """Pass tracking and pass history routes."""
 
-from collections.abc import Generator
-from contextlib import contextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Query, Response
 from pydantic import AwareDatetime, BaseModel
 
 from stams.api.deps import ServiceDep
@@ -31,15 +29,6 @@ class TrackRequest(BaseModel):
     aos: AwareDatetime | None = None
 
 
-@contextmanager
-def _not_found() -> Generator[None]:
-    """Answer 404 for an unknown satellite or pass."""
-    try:
-        yield
-    except KeyError as err:
-        raise HTTPException(status_code=404, detail=str(err.args[0])) from err
-
-
 @router.get("/track")
 async def get_track(service: ServiceDep) -> TrackStatus:
     """Return what the tracker is doing; ``state`` is ``idle`` before the first track."""
@@ -53,8 +42,7 @@ async def start_track(service: ServiceDep, request: TrackRequest) -> TrackStatus
     Answers 404 for an unknown satellite or pass, and 409 while a track is running or
     the station location is not set.
     """
-    with _not_found():
-        return await service.start_track(request.norad_id, request.aos)
+    return await service.start_track(request.norad_id, request.aos)
 
 
 @router.delete("/track", status_code=204)
@@ -71,8 +59,7 @@ async def preposition(service: ServiceDep, request: TrackRequest) -> AzEl:
     Answers 404 for an unknown satellite or pass, 409 while a track is running or the
     station location is not set, and 422 when no rotator serves the satellite.
     """
-    with _not_found():
-        return await service.preposition(request.norad_id, request.aos)
+    return await service.preposition(request.norad_id, request.aos)
 
 
 @router.get("/history")

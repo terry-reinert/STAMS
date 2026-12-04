@@ -39,17 +39,39 @@ class RotatorControl:
         self.commanded: AzEl | None = None
         self.command_count = 0
 
+    def _device_target(self, target: AzEl) -> AzEl:
+        """Return ``target`` in the device frame, clamped to the rotator's stops."""
+        return AzEl(
+            azimuth_deg=_clamp(
+                target.azimuth_deg + self._config.az_offset_deg,
+                self.caps.az_min_deg,
+                self.caps.az_max_deg,
+            ),
+            elevation_deg=_clamp(
+                target.elevation_deg + self._config.el_offset_deg,
+                self.caps.el_min_deg,
+                self.caps.el_max_deg,
+            ),
+        )
+
+    def _antenna_frame(self, position: AzEl) -> AzEl:
+        return AzEl(
+            azimuth_deg=position.azimuth_deg - self._config.az_offset_deg,
+            elevation_deg=position.elevation_deg - self._config.el_offset_deg,
+        )
+
     def _within_deadband(self, target: AzEl, elevation_deg: float) -> bool:
         if self.commanded is None:
             return False
+        reachable = self._antenna_frame(self._device_target(target))
         band = deadband_for(self._tracker, elevation_deg)
         return (
-            abs(target.azimuth_deg - self.commanded.azimuth_deg) <= band
-            and abs(target.elevation_deg - self.commanded.elevation_deg) <= band
+            abs(reachable.azimuth_deg - self.commanded.azimuth_deg) <= band
+            and abs(reachable.elevation_deg - self.commanded.elevation_deg) <= band
         )
 
     async def command(self, target: AzEl, elevation_deg: float) -> bool:
-        """Send ``target`` unless both axes are inside the deadband of the last command.
+        """Send ``target`` unless, clamped to the stops, both axes are inside the deadband.
 
         Args:
             target: Desired pointing in the antenna frame.
@@ -69,32 +91,15 @@ class RotatorControl:
         ``commanded`` becomes the position actually sent, back in the antenna frame,
         so a target clamped at a limit is the one the rotator can reach.
         """
-        sent = AzEl(
-            azimuth_deg=_clamp(
-                target.azimuth_deg + self._config.az_offset_deg,
-                self.caps.az_min_deg,
-                self.caps.az_max_deg,
-            ),
-            elevation_deg=_clamp(
-                target.elevation_deg + self._config.el_offset_deg,
-                self.caps.el_min_deg,
-                self.caps.el_max_deg,
-            ),
-        )
+        sent = self._device_target(target)
         await self._supervisor.call(lambda device: device.set_position(sent))
         self.command_count += 1
-        self.commanded = AzEl(
-            azimuth_deg=sent.azimuth_deg - self._config.az_offset_deg,
-            elevation_deg=sent.elevation_deg - self._config.el_offset_deg,
-        )
+        self.commanded = self._antenna_frame(sent)
 
     async def readback(self) -> AzEl:
         """Return the current pointing in the antenna frame."""
         position: AzEl = await self._supervisor.call(lambda device: device.get_position())
-        return AzEl(
-            azimuth_deg=position.azimuth_deg - self._config.az_offset_deg,
-            elevation_deg=position.elevation_deg - self._config.el_offset_deg,
-        )
+        return self._antenna_frame(position)
 
     async def stop(self) -> None:
         """Halt the rotator where it points and forget the last command."""
