@@ -25,18 +25,27 @@ class Sleeps:
         self.calls.append(seconds)
 
 
+WAIT = 5.0  # long enough for the loopback peer to answer; never reached when it does
+EXPIRE = 0.0  # expires on the next loop iteration, for a wait the peer never answers
+
+
 class Timeouts:
-    """Stands in for ``asyncio.timeout``: the first ``generous`` calls wait long enough
-    for the loopback peer, and every later call expires at once instead of after the delay.
+    """Stands in for ``asyncio.timeout`` with one scripted delay per call, in order.
+
+    Each call records the delay the driver asked for and returns ``asyncio.timeout`` with
+    the next scripted delay instead. A call beyond the schedule fails the test, so a
+    change in how many waits the driver makes cannot silently shift which one expires.
     """
 
-    def __init__(self, generous: int = 0) -> None:
+    def __init__(self, *schedule: float) -> None:
         self.delays: list[float] = []
-        self.generous = generous
+        self._schedule = list(schedule)
 
     def __call__(self, delay: float) -> asyncio.Timeout:
         self.delays.append(delay)
-        return asyncio.timeout(5 if len(self.delays) <= self.generous else 0)
+        if len(self.delays) > len(self._schedule):
+            raise AssertionError(f"timeout call {len(self.delays)} is beyond {self._schedule}")
+        return asyncio.timeout(self._schedule[len(self.delays) - 1])
 
 
 @pytest.fixture
@@ -117,7 +126,7 @@ async def test_connect_to_missing_port_raises_and_faults(sleeps):
 async def test_silent_c2_at_connect_raises_timeout_and_faults(sleeps):
     silent = FakeSerialPeer()
     await silent.start()
-    timeouts = Timeouts(generous=1)
+    timeouts = Timeouts(WAIT, EXPIRE)
     try:
         rotator = make_rotator(silent, sleeps, timeouts)
         with pytest.raises(TimeoutError):
@@ -146,7 +155,7 @@ async def test_set_position_rounds_to_nearest_whole_degree(peer, sleeps):
 
 async def test_set_position_succeeds_when_controller_is_silent(peer, sleeps):
     peer.move_reply = b""
-    timeouts = Timeouts(generous=2)
+    timeouts = Timeouts(WAIT, WAIT, EXPIRE)
     rotator = await connected(peer, sleeps, timeouts)
     await rotator.set_position(AzEl(azimuth_deg=10, elevation_deg=20))
     assert timeouts.delays == [0.05, 0.05, 0.05]
@@ -229,7 +238,7 @@ async def test_variant_mismatch_is_unparseable(peer, sleeps):
 
 
 async def test_silent_c2_raises_timeout(peer, sleeps):
-    timeouts = Timeouts(generous=2)
+    timeouts = Timeouts(WAIT, WAIT, EXPIRE)
     rotator = await connected(peer, sleeps, timeouts)
     peer.replies.clear()
     with pytest.raises(TimeoutError):
@@ -257,15 +266,16 @@ async def test_park_moves_to_home(peer, sleeps):
 
 
 async def test_park_defaults_to_zero_zero(peer, sleeps):
-    rotator = await connected(peer, sleeps)
+    rotator = await connected(peer, sleeps, Timeouts(WAIT, WAIT, EXPIRE))
     target = await rotator.park()
+    await peer.wait_for_commands(1)
     await rotator.close()
     assert peer.received == [b"W000 000\r"]
     assert target == AzEl(azimuth_deg=0, elevation_deg=0)
 
 
 async def test_fifty_ms_delay_follows_every_write(peer, sleeps):
-    rotator = make_rotator(peer, sleeps)
+    rotator = make_rotator(peer, sleeps, Timeouts(WAIT, WAIT, WAIT, EXPIRE))
     await rotator.connect()
     await rotator.get_position()
     await rotator.set_position(AzEl(azimuth_deg=1, elevation_deg=2))
@@ -320,18 +330,19 @@ async def test_late_reply_to_stop_does_not_answer_next_c2(peer, sleeps):
 
 
 async def test_reconnect_after_fault_opens_a_fresh_link(peer, sleeps):
-    timeouts = Timeouts(generous=2)
+    timeouts = Timeouts(WAIT, WAIT, EXPIRE, WAIT, WAIT)
     rotator = await connected(peer, sleeps, timeouts)
     peer.replies.clear()
     with pytest.raises(TimeoutError):
         await rotator.get_position()
     await rotator.close()
-    timeouts.generous = len(timeouts.delays) + 2
+    await peer.wait_for_commands(1)
     peer.replies[b"C2\r"] = B_REPLY
     peer.received.clear()
     await rotator.connect()
     await rotator.close()
     assert peer.received == [b"C2\r"]
+    assert timeouts.delays == [0.05] * 5
     assert rotator.health().state is DeviceState.DISCONNECTED
 
 
@@ -364,7 +375,7 @@ async def test_close_failure_is_oserror_and_still_disconnects(peer, sleeps):
 
 async def test_connect_keeps_original_error_when_close_also_fails(peer, sleeps, monkeypatch):
     peer.replies.clear()
-    rotator = make_rotator(peer, sleeps)
+    rotator = make_rotator(peer, sleeps, Timeouts(WAIT, EXPIRE))
 
     async def failing_close(self) -> None:
         raise serialx.SerialException("close failed")
