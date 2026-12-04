@@ -1711,6 +1711,27 @@ async def test_next_tick_waits_for_a_tick_that_began_after_the_call(rig, fm_sate
     assert await waiter is True
 
 
+@pytest.mark.parametrize("driver_cls", [Gated])
+async def test_next_tick_skips_the_tick_already_running(rig, satellite, p):
+    sim = rig.sim
+    assert isinstance(sim, Gated)
+    await rig.to_prepositioning(satellite, p)
+    sim.gate, sim.entered = asyncio.Event(), asyncio.Event()
+    running = asyncio.create_task(rig.tick())
+    await sim.entered.wait()
+
+    waiter = asyncio.create_task(rig.tracker.next_tick(60))
+    await asyncio.sleep(0)
+    sim.gate.set()
+    await running
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not waiter.done()
+    await rig.tick()
+
+    assert await waiter is True
+
+
 @pytest.mark.parametrize("settings", [RADIO_SETTINGS])
 async def test_next_tick_gives_up_when_the_wait_runs_out(rig):
     async def instant(_: float) -> None:

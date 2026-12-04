@@ -1109,7 +1109,6 @@ async def tracking_iss(
     tmp_path: Path,
     client: httpx.AsyncClient,
     toml: str = TWO_DEVICES,
-    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> tuple[Service, list[str]]:
     """Start a service two minutes into the first ISS pass, with two ISS transponders."""
     service = await started_at(tmp_path, client, NOW, toml)
@@ -1117,9 +1116,7 @@ async def tracking_iss(
         first = (await iss_passes(service))[0]
     finally:
         await service.stop()
-    service = await started_at(
-        tmp_path / "during", client, first.aos + timedelta(minutes=2), toml, sleep
-    )
+    service = await started_at(tmp_path / "during", client, first.aos + timedelta(minutes=2), toml)
     uuids = ["t-1", "t-2"]
     await service.store.upsert_transponders(
         [make_transponder(uuid) for uuid in uuids], source="catalog-a"
@@ -1174,7 +1171,7 @@ async def test_set_dial_replies_with_the_retuned_radio_frequencies(
 async def test_set_dial_replies_at_once_when_no_tick_completes(
     tmp_path: Path, client: httpx.AsyncClient
 ) -> None:
-    service, _ = await tracking_iss(tmp_path, client, sleep=ParkTickSleep())
+    service, _ = await tracking_iss(tmp_path, client)
     try:
         await service.start_track(25544, None)
         await service.tracker.tick()

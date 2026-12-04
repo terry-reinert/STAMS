@@ -402,7 +402,8 @@ and `stams cal --down HZ --up HZ` or `PATCH /api/v1/track/calibration` sets the 
 offsets for the running transponder. The offsets are saved as that transponder's
 `cal_down_hz` and `cal_up_hz` under its `[[satellites]]` entry, which is created when
 missing. The reply of either carries the track status after the next tick, so its
-radio frequencies already show the change. Both work from arming until LOS; once the
+radio frequencies already show the change. When no tick completes within two tick
+periods, the reply carries the current status instead. Both work from arming until LOS; once the
 rotator is parking they answer 409.
 A dial frequency must be greater than 0 and, for a transponder with downlink edges,
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
