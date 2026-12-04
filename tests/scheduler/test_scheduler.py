@@ -1,0 +1,674 @@
+"""Tests for the scheduler loop against a fake tracker, a real catalog, and a real history."""
+
+import asyncio
+import itertools
+import logging
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+import pytest
+
+from stams.api.events import EventHub
+from stams.catalog.catalog import Catalog
+from stams.catalog.models import Satellite
+from stams.catalog.omm import parse_omm_csv
+from stams.catalog.store import CatalogStore
+from stams.config import SatelliteConfig, SchedulerConfig, Settings, TuningMode
+from stams.db import open_db
+from stams.drivers.errors import CommandRejected
+from stams.predict import passes as predict_passes
+from stams.predict.observer import LocationUnset, Observer
+from stams.predict.passes import Pass
+from stams.scheduler.schedule import ScheduledPass, ScheduleStatus, pass_key
+from stams.scheduler.scheduler import (
+    REPREDICT_SECONDS,
+    PassNotInTable,
+    Scheduler,
+    ScheduleRejected,
+)
+from stams.tracker.history import PassHistory
+from stams.tracker.status import TrackBusy, TrackOrigin, TrackState, TrackStatus
+from tests.catalog.test_store import make_transponder
+from tests.fake_sleep import BoundedSleep
+from tests.scheduler.test_schedule import make_pass
+from tests.tracker.test_tracker import FETCHED, FIXTURE, STATION, Events, FakeClock
+
+ISS = 25544
+SO50 = 27607
+LEAD = timedelta(seconds=120)
+SECOND = timedelta(seconds=1)
+T0 = FETCHED
+S = ScheduleStatus
+
+
+def track_status(
+    state: TrackState,
+    p: Pass | None = None,
+    pass_id: int | None = None,
+    origin: TrackOrigin = TrackOrigin.MANUAL,
+) -> TrackStatus:
+    return TrackStatus(
+        state=state,
+        norad_id=p.norad_id if p else None,
+        name=p.name if p else None,
+        aos=p.aos if p else None,
+        los=p.los if p else None,
+        max_elevation_deg=p.max_elevation_deg if p else None,
+        rotator=None,
+        path_mode=None,
+        crosses_stop=False,
+        commanded=None,
+        readback=None,
+        look=None,
+        command_count=0,
+        reason=None,
+        pass_id=pass_id,
+        transponder_uuid=None,
+        uplink=None,
+        downlink=None,
+        followers=[],
+        f_down_sat=None,
+        f_up_sat=None,
+        f_down_radio=None,
+        f_up_radio=None,
+        retune_count=0,
+        tuning=TuningMode.FULL,
+        cal_down_hz=None,
+        cal_up_hz=None,
+        origin=origin,
+    )
+
+
+class FakeTracker:
+    """A tracker that records starts and stops and can refuse a start."""
+
+    def __init__(self, first_pass_id: int = 1) -> None:
+        self.status = track_status(TrackState.IDLE)
+        self.started: list[tuple[int, datetime, TrackOrigin]] = []
+        self.stopped: list[str] = []
+        self.busy = 0
+        self.error: Exception | None = None
+        self._ids = itertools.count(first_pass_id)
+
+    async def start(
+        self,
+        satellite: Satellite,
+        p: Pass,
+        *,
+        transponder_uuid: str | None = None,
+        origin: TrackOrigin = TrackOrigin.MANUAL,
+    ) -> TrackStatus:
+        assert satellite.norad_id == p.norad_id
+        if self.busy:
+            self.busy -= 1
+            raise TrackBusy
+        if self.error is not None:
+            raise self.error
+        self.started.append((p.norad_id, p.aos, origin))
+        self.status = track_status(TrackState.ARMED, p, next(self._ids), origin)
+        return self.status
+
+    async def stop(self, reason: str = "stopped by operator") -> None:
+        self.stopped.append(reason)
+        self.status = self.status.model_copy(update={"state": TrackState.ABORTED})
+
+    def set_state(self, state: TrackState) -> None:
+        self.status = self.status.model_copy(update={"state": state})
+
+
+class FakePredict:
+    """Counts predictions; returns canned passes when given, else predicts for real."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.fail = 0
+        self.canned: dict[int, list[Pass]] | None = None
+        self.on_call: Callable[[], None] | None = None
+        self._real = predict_passes.find_passes
+
+    def __call__(
+        self,
+        observer: Observer,
+        satellite: Satellite,
+        start: datetime,
+        horizon: timedelta,
+        min_elevation_deg: float,
+    ) -> list[Pass]:
+        self.calls += 1
+        if self.on_call is not None:
+            self.on_call()
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("prediction failed")
+        if self.canned is None:
+            return self._real(observer, satellite, start, horizon, min_elevation_deg)
+        return list(self.canned.get(satellite.norad_id, []))
+
+
+@dataclass
+class Env:
+    clock: FakeClock
+    tracker: FakeTracker
+    history: PassHistory
+    events: Events
+    predict: FakePredict
+    holder: list[Settings]
+    lock: asyncio.Lock
+    make: Callable[..., Scheduler]
+    scheduler: Scheduler
+
+    def set_auto(self, auto: bool) -> None:
+        settings = self.holder[0]
+        scheduler = settings.scheduler.model_copy(update={"auto": auto})
+        self.holder[0] = settings.model_copy(update={"scheduler": scheduler})
+
+    def row(self, p: Pass) -> ScheduledPass:
+        return next(r for r in self.scheduler.table if pass_key(r) == pass_key(p))
+
+    def reasons(self) -> list[str]:
+        return [e["data"]["reason"] for e in self.events.of("schedule.updated")]
+
+    async def tick_at(self, when: datetime) -> None:
+        self.clock.set(when)
+        await self.scheduler.tick()
+
+    async def skipped(self) -> list[tuple[int, datetime, str | None]]:
+        return [
+            (r.norad_id, r.aos, r.outcome_reason)
+            for r in await self.history.recent()
+            if r.outcome == "skipped"
+        ]
+
+
+def settings_with(*, auto: bool = True) -> Settings:
+    return Settings(
+        location=STATION,
+        satellites=[SatelliteConfig(norad_id=ISS), SatelliteConfig(norad_id=SO50, priority=2)],
+        scheduler=SchedulerConfig(auto=auto, lead_seconds=120, horizon_hours=24),
+    )
+
+
+@pytest.fixture
+def predict(monkeypatch: pytest.MonkeyPatch) -> FakePredict:
+    fake = FakePredict()
+    monkeypatch.setattr(predict_passes, "find_passes", fake)
+    return fake
+
+
+async def seeded_store(db: aiosqlite.Connection) -> CatalogStore:
+    store = CatalogStore(db)
+    parsed, _ = parse_omm_csv(FIXTURE.read_text(), "fixture", FETCHED)
+    await store.upsert_elements([e for e in parsed if e.norad_id in {ISS, SO50}], source="fixture")
+    transponders = [make_transponder("iss-1", ISS), make_transponder("so50-1", SO50)]
+    await store.upsert_transponders(transponders, source="catalog-a")
+    return store
+
+
+@pytest.fixture
+async def env(tmp_path: Path, predict: FakePredict) -> AsyncIterator[Env]:
+    db = await open_db(tmp_path / "stams.db")
+    built: Env | None = None
+    try:
+        holder = [settings_with()]
+        clock = FakeClock(T0)
+        tracker = FakeTracker()
+        hub = EventHub()
+        history = PassHistory(db)
+        lock = asyncio.Lock()
+        observer = Observer.from_location(STATION)
+        catalog = Catalog(await seeded_store(db), lambda: holder[0])
+
+        def make(**overrides: Any) -> Scheduler:
+            args: dict[str, Any] = {
+                "catalog": catalog,
+                "observer": lambda: observer,
+                "tracker": lambda: tracker,
+                "history": history,
+                "events": hub,
+                "settings": lambda: holder[0],
+                "lock": lock,
+                "now": clock.now,
+            }
+            return Scheduler(**(args | overrides))
+
+        built = Env(clock, tracker, history, Events(hub), predict, holder, lock, make, make())
+        yield built
+    finally:
+        if built is not None:
+            await built.scheduler.stop()
+        await db.close()
+
+
+def iss(aos: datetime, minutes: float = 10, max_el: float = 40.0, **kw: bool) -> Pass:
+    return make_pass(ISS, "ISS (ZARYA)", aos, minutes, max_el, **kw)
+
+
+def so50(aos: datetime, minutes: float = 10, max_el: float = 40.0) -> Pass:
+    return make_pass(SO50, "SO-50", aos, minutes, max_el)
+
+
+def can(env: Env, *passes: Pass) -> None:
+    canned: dict[int, list[Pass]] = {}
+    for p in passes:
+        canned.setdefault(p.norad_id, []).append(p)
+    env.predict.canned = canned
+
+
+async def test_first_tick_predicts_and_publishes(env):
+    await env.scheduler.tick()
+    table = env.scheduler.table
+    assert table
+    assert table == sorted(table, key=lambda r: (r.aos, r.norad_id))
+    assert {r.norad_id for r in table} == {ISS, SO50}
+    updates = env.events.of("schedule.updated")
+    assert [e["data"]["reason"] for e in updates].count("predicted") == 1
+    data = updates[0]["data"]
+    assert data["reason"] == "predicted"
+    assert data["count"] == len(table)
+    next_pass = env.scheduler.next_pass
+    assert next_pass is not None
+    assert next_pass.status in {S.QUEUED, S.FORCED}
+    assert data["next"] == next_pass.model_dump(mode="json")
+
+
+async def test_queued_pass_starts_at_its_lead_time(env):
+    await env.scheduler.tick()
+    env.tracker.set_state(TrackState.DONE)
+    env.tracker.started.clear()
+    p = next(r for r in env.scheduler.table if r.status is S.QUEUED and r.aos - LEAD > T0)
+    await env.tick_at(p.aos - LEAD - SECOND)
+    assert env.tracker.started == []
+    await env.tick_at(p.aos - LEAD)
+    assert len(env.tracker.started) == 1
+    norad_id, aos, origin = env.tracker.started[0]
+    assert norad_id == p.norad_id
+    assert abs(aos - p.aos) <= SECOND
+    assert origin is TrackOrigin.SCHEDULER
+    assert env.reasons()[-1] == f"started {p.name}"
+
+
+async def test_auto_off_never_starts(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    assert env.row(p).status is S.CANDIDATE
+    assert env.row(p).reason == "auto off"
+    for offset in (-LEAD, SECOND, timedelta(minutes=5)):
+        await env.tick_at(p.aos + offset)
+    assert env.tracker.started == []
+
+
+async def test_forced_pass_starts_with_auto_off(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    row = await env.scheduler.force(ISS, p.aos + timedelta(milliseconds=400), True)
+    assert row.status is S.FORCED
+    assert env.reasons()[-1] == "forced"
+    await env.tick_at(p.aos - LEAD)
+    assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
+
+
+async def test_forced_pass_preempts_a_parking_automatic_pass(env):
+    first = so50(T0 + timedelta(hours=1))
+    forced = iss(first.los + timedelta(seconds=60))
+    can(env, first, forced)
+    await env.tick_at(first.aos - LEAD)
+    assert env.tracker.started == [(SO50, first.aos, TrackOrigin.SCHEDULER)]
+    env.tracker.set_state(TrackState.PARKING)
+    await env.scheduler.force(ISS, forced.aos, True)
+    await env.tick_at(forced.aos - LEAD)
+    assert env.tracker.stopped == ["preempted by ISS (ZARYA)"]
+    assert env.tracker.started[-1] == (ISS, forced.aos, TrackOrigin.SCHEDULER)
+    assert env.row(first).status is S.DONE
+    assert env.row(forced).status is S.RUNNING
+    assert env.reasons()[-2:] == ["preempted SO-50", "started ISS (ZARYA)"]
+
+
+async def test_forced_pass_waits_for_a_manual_track(env):
+    manual = so50(T0 + timedelta(hours=1), minutes=30)
+    forced = iss(manual.aos + timedelta(minutes=5))
+    can(env, manual, forced)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    env.tracker.status = track_status(TrackState.TRACKING, manual, 99, TrackOrigin.MANUAL)
+    await env.scheduler.force(ISS, forced.aos, True)
+    for offset in (-LEAD, SECOND, timedelta(minutes=9)):
+        await env.tick_at(forced.aos + offset)
+    assert env.tracker.started == []
+    assert env.row(forced).status is S.FORCED
+    await env.tick_at(forced.los + SECOND)
+    assert env.row(forced).status is S.SKIPPED
+    assert env.row(forced).reason == "manual track in progress"
+    assert await env.skipped() == [(ISS, forced.aos, "manual track in progress")]
+    await env.tick_at(forced.los + 2 * SECOND)
+    assert len(await env.skipped()) == 1
+
+
+async def test_queued_pass_waits_for_a_busy_tracker_then_starts(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.busy = 1
+    await env.tick_at(p.aos - LEAD)
+    assert env.tracker.started == []
+    assert env.row(p).status is S.QUEUED
+    await env.tick_at(p.aos - LEAD + SECOND)
+    assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
+
+
+async def test_skipped_pass_is_recorded_when_its_aos_arrives(env):
+    loser = iss(T0 + timedelta(hours=1))
+    winner = so50(loser.aos + timedelta(minutes=3))
+    can(env, loser, winner)
+    await env.scheduler.tick()
+    reason = env.row(loser).reason
+    assert env.row(loser).status is S.SKIPPED
+    assert reason == "overlaps SO-50 (priority 2 > 0)"
+    await env.tick_at(loser.aos - SECOND)
+    assert await env.skipped() == []
+    await env.tick_at(loser.aos)
+    for _ in range(5):
+        env.clock.advance(30)
+        await env.scheduler.tick()
+    assert await env.skipped() == [(ISS, loser.aos, reason)]
+
+
+async def test_start_failure_marks_the_pass_skipped(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = CommandRejected("rotator busy")
+    await env.tick_at(p.aos - LEAD)
+    assert env.row(p).status is S.SKIPPED
+    assert env.row(p).reason == "rotator busy"
+    assert await env.skipped() == [(ISS, p.aos, "rotator busy")]
+    assert env.reasons()[-1] == "skipped ISS (ZARYA)"
+    env.tracker.error = None
+    await env.tick_at(p.aos)
+    assert env.tracker.started == []
+    assert len(await env.skipped()) == 1
+
+
+async def test_start_failure_survives_a_new_prediction(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = CommandRejected("rotator busy")
+    await env.tick_at(p.aos - LEAD)
+    env.tracker.error = None
+    shifted = iss(p.aos + 3 * SECOND)
+    can(env, shifted)
+    env.scheduler.invalidate("catalog")
+    await env.tick_at(shifted.aos + SECOND)
+    assert (env.row(shifted).status, env.row(shifted).reason) == (S.SKIPPED, "rotator busy")
+    assert env.tracker.started == []
+    assert len(await env.skipped()) == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (KeyError("no transponder t-9"), "no transponder t-9"),
+        (LocationUnset(), "location is not set"),
+    ],
+)
+async def test_start_failure_reason_reads_cleanly(env, error, reason):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = error
+    await env.tick_at(p.aos - LEAD)
+    assert (env.row(p).status, env.row(p).reason) == (S.SKIPPED, reason)
+
+
+async def test_queued_pass_is_not_started_after_its_los(env):
+    p = iss(T0 + timedelta(minutes=5))
+    can(env, p)
+    env.tracker.busy = 1
+    await env.tick_at(p.aos - LEAD)
+    await env.tick_at(p.los)
+    assert env.tracker.started == []
+
+
+async def test_queued_pass_waits_for_an_automatic_track(env):
+    first = so50(T0 + timedelta(hours=1))
+    second = iss(first.los + LEAD)
+    can(env, first, second)
+    await env.tick_at(first.aos - LEAD)
+    env.tracker.set_state(TrackState.PARKING)
+    await env.tick_at(second.aos - LEAD)
+    assert env.row(second).status is S.QUEUED
+    assert env.tracker.stopped == []
+    assert len(env.tracker.started) == 1
+    env.tracker.set_state(TrackState.DONE)
+    await env.tick_at(second.aos - LEAD + SECOND)
+    assert env.tracker.started[-1] == (ISS, second.aos, TrackOrigin.SCHEDULER)
+
+
+async def test_start_decision_waits_for_the_lock(env):
+    p = iss(T0 + timedelta(minutes=10))
+    can(env, p)
+    await env.scheduler.tick()
+    env.clock.set(p.aos - LEAD)
+    async with env.lock:
+        tick = asyncio.create_task(env.scheduler.tick())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not tick.done()
+        assert env.tracker.started == []
+    async with asyncio.timeout(5):
+        await tick
+    assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
+
+
+async def test_forced_pass_stays_forced_when_prediction_shifts(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    await env.scheduler.force(ISS, p.aos, True)
+    shifted = iss(p.aos + 3 * SECOND)
+    can(env, shifted)
+    env.scheduler.invalidate("catalog")
+    await env.scheduler.tick()
+    assert env.row(shifted).status is S.FORCED
+
+
+async def test_unforced_pass_held_by_a_manual_track_is_not_skipped(env):
+    manual = so50(T0 + timedelta(hours=1), minutes=30)
+    forced = iss(manual.aos + timedelta(minutes=5))
+    can(env, manual, forced)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    env.tracker.status = track_status(TrackState.TRACKING, manual, 99, TrackOrigin.MANUAL)
+    await env.scheduler.force(ISS, forced.aos, True)
+    await env.tick_at(forced.aos)
+    await env.scheduler.force(ISS, forced.aos, False)
+    await env.tick_at(forced.aos + SECOND)
+    await env.tick_at(forced.los + SECOND)
+    assert env.row(forced).status is S.CANDIDATE
+    assert await env.skipped() == []
+
+
+async def test_running_pass_keeps_its_status_when_prediction_shifts(env):
+    env.tracker = FakeTracker(first_pass_id=7)
+    env.scheduler = env.make(tracker=lambda: env.tracker)
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    await env.tick_at(p.aos - LEAD)
+    assert env.tracker.status.pass_id == 7
+    shifted = iss(p.aos + 3 * SECOND)
+    can(env, shifted)
+    env.scheduler.invalidate("catalog")
+    await env.tick_at(p.aos)
+    assert [pass_key(r) for r in env.scheduler.table] == [pass_key(shifted)]
+    assert env.row(shifted).status is S.RUNNING
+    env.tracker.set_state(TrackState.DONE)
+    await env.tick_at(p.aos + SECOND)
+    assert env.row(shifted).status is S.DONE
+    assert len(env.tracker.started) == 1
+
+
+async def test_finished_pass_becomes_done_and_is_not_restarted(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    await env.tick_at(p.aos - LEAD)
+    assert env.row(p).status is S.RUNNING
+    env.tracker.set_state(TrackState.DONE)
+    await env.tick_at(p.aos - LEAD + SECOND)
+    assert env.row(p).status is S.DONE
+    for _ in range(3):
+        env.clock.advance(60)
+        await env.scheduler.tick()
+    assert len(env.tracker.started) == 1
+
+
+async def test_manual_track_of_a_table_pass_shows_running_then_done(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    env.tracker.status = track_status(
+        TrackState.TRACKING, p.model_copy(update={"aos": p.aos + SECOND / 2}), 5
+    )
+    await env.tick_at(T0 + timedelta(minutes=1))
+    assert env.row(p).status is S.RUNNING
+    assert env.reasons()[-1] == "tracker"
+    env.tracker.set_state(TrackState.DONE)
+    await env.tick_at(T0 + timedelta(minutes=2))
+    assert env.row(p).status is S.DONE
+
+
+async def test_force_unknown_pass_is_rejected(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    await env.scheduler.tick()
+    with pytest.raises(PassNotInTable, match="no such pass"):
+        await env.scheduler.force(ISS, p.aos + 2 * SECOND, True)
+    assert issubclass(PassNotInTable, ScheduleRejected)
+
+
+async def test_force_untrackable_pass_is_rejected(env):
+    p = iss(T0 + timedelta(hours=1), trackable=False)
+    can(env, p)
+    await env.scheduler.tick()
+    with pytest.raises(ScheduleRejected, match="pass is not trackable"):
+        await env.scheduler.force(ISS, p.aos, True)
+    assert env.row(p).status is S.CANDIDATE
+
+
+async def test_force_started_pass_is_rejected(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    await env.tick_at(p.aos - LEAD)
+    with pytest.raises(ScheduleRejected, match="pass already started"):
+        await env.scheduler.force(ISS, p.aos, True)
+
+
+async def test_unforce_restores_resolution(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    await env.scheduler.force(ISS, p.aos, True)
+    row = await env.scheduler.force(ISS, p.aos, False)
+    assert (row.status, row.reason) == (S.CANDIDATE, "auto off")
+    assert env.reasons()[-2:] == ["forced", "unforced"]
+    await env.tick_at(p.aos - LEAD)
+    assert env.tracker.started == []
+
+
+async def test_invalidate_repredicts_on_next_tick(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    await env.scheduler.tick()
+    assert env.predict.calls == 2
+    await env.scheduler.tick()
+    assert env.predict.calls == 2
+    env.set_auto(False)
+    env.scheduler.invalidate("settings")
+    await env.scheduler.tick()
+    assert env.predict.calls == 4
+    assert env.reasons() == ["predicted", "settings"]
+
+
+async def test_invalidate_during_prediction_is_kept(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    env.predict.on_call = lambda: env.scheduler.invalidate("catalog")
+    await env.scheduler.tick()
+    env.predict.on_call = None
+    await env.scheduler.tick()
+    assert env.predict.calls == 4
+    await env.scheduler.tick()
+    assert env.predict.calls == 4
+
+
+async def test_failed_prediction_after_invalidate_is_retried(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    await env.scheduler.tick()
+    env.scheduler.invalidate("settings")
+    env.predict.fail = 1
+    with pytest.raises(RuntimeError, match="prediction failed"):
+        await env.scheduler.tick()
+    calls = env.predict.calls
+    await env.scheduler.tick()
+    assert env.predict.calls == calls + 2
+
+
+async def test_periodic_repredict_after_interval(env):
+    can(env, iss(T0 + timedelta(hours=3)))
+    await env.scheduler.tick()
+    env.clock.advance(REPREDICT_SECONDS - 1)
+    await env.scheduler.tick()
+    assert env.predict.calls == 2
+    env.clock.advance(1)
+    await env.scheduler.tick()
+    assert env.predict.calls == 4
+
+
+async def test_tick_exception_does_not_stop_run(env, caplog):
+    can(env, iss(T0 + timedelta(hours=1)))
+    env.predict.fail = 1
+    sleep = BoundedSleep(3)
+    env.scheduler = env.make(sleep=sleep)
+    with caplog.at_level(logging.ERROR, logger="stams.scheduler"):
+        env.scheduler.start()
+        async with asyncio.timeout(5):
+            while sleep.calls <= 3:
+                await asyncio.sleep(0)
+    assert env.scheduler.table
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].exc_info is not None
+    await env.scheduler.stop()
+    await env.scheduler.stop()
+
+
+async def test_passes_past_los_leave_the_table(env):
+    early = iss(T0 + timedelta(minutes=30))
+    late = iss(T0 + timedelta(hours=3))
+    can(env, early, late)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    assert [pass_key(r) for r in env.scheduler.table] == [pass_key(early), pass_key(late)]
+    env.clock.set(early.los)
+    env.scheduler.invalidate("catalog")
+    await env.scheduler.tick()
+    assert [pass_key(r) for r in env.scheduler.table] == [pass_key(late)]
+
+
+async def test_prediction_does_not_take_the_lock(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    async with env.lock, asyncio.timeout(5):
+        await env.scheduler.tick()
+    assert env.scheduler.table
+
+
+async def test_no_location_leaves_the_table_empty(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    env.scheduler = env.make(observer=lambda: None)
+    await env.scheduler.tick()
+    assert env.scheduler.table == []
+    assert env.predict.calls == 0
