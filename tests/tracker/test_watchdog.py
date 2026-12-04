@@ -68,12 +68,33 @@ def test_elevation_stuck_while_azimuth_moves_does_not_trip():
         assert not dog.observe(t, _pos(300, 80), _pos(3 * t, 10))
 
 
-def test_elevation_stuck_and_azimuth_stuck_trips_per_axis():
+def test_both_axes_stuck_trips():
     dog = _dog()
     for t in range(15):
         dog.observe(t, _pos(100, 80), _pos(100, 10))
     assert dog.observe(15, _pos(100, 80), _pos(100, 10))
     assert dog.reason == "no progress toward az 100.0 el 80.0 for 15 s"
+
+
+def test_azimuth_stuck_while_elevation_moves_does_not_trip():
+    dog = _dog()
+    for t in range(60):
+        assert not dog.observe(t, _pos(100, 80), _pos(100, 1.0 * t))
+
+
+def test_moving_target_trips_with_the_latest_commanded_position():
+    dog = _dog()
+    for t in range(15):
+        assert not dog.observe(t, _pos(200 + t), _pos(100))
+    assert dog.observe(15, _pos(215), _pos(100))
+    assert dog.reason == "no progress toward az 215.0 el 0.0 for 15 s"
+
+
+def test_sparse_samples_trip_when_the_span_is_reached():
+    dog = _dog()
+    assert not dog.observe(0, _pos(200), _pos(100))
+    assert not dog.observe(10, _pos(200), _pos(100))
+    assert dog.observe(20, _pos(200), _pos(100))
 
 
 def test_azimuth_close_but_elevation_far_is_not_arrived():
