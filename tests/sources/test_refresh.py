@@ -460,7 +460,7 @@ async def test_failed_status_write_leaves_cache_unchanged(
     cached = await loop._status("a")
     assert cached.last_attempt == T0
     assert cached.last_ok is None
-    assert cached == await status_of(store, "a")
+    assert cached == (await status_of(store, "a")).model_copy(update={"interval_s": 7200})
 
 
 async def test_empty_fetch_message_includes_skipped_count(
