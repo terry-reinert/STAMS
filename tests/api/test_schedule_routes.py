@@ -36,13 +36,14 @@ async def test_get_schedule_lists_rows_sorted(api: httpx.AsyncClient, service: S
 
 async def test_force_then_unforce(api: httpx.AsyncClient, service: Service) -> None:
     rows = await table(api, service)
-    row = next(r for r in rows if r["trackable"] and r["status"] in {"queued", "candidate"})
+    row = next(r for r in rows if r["trackable"] and r["status"] == "queued")
     forced = await api.post("/schedule/force", json=force_body(row))
     assert forced.status_code == 200
     assert forced.json()["status"] == "forced"
     withdrawn = await api.post("/schedule/force", json=force_body(row, forced=False))
     assert withdrawn.status_code == 200
-    assert withdrawn.json()["status"] in {"queued", "candidate"}
+    assert withdrawn.json()["status"] == "queued"
+    assert withdrawn.json()["reason"] is None
 
 
 async def test_force_unknown_pass_is_404(api: httpx.AsyncClient, service: Service) -> None:
