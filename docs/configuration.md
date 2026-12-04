@@ -413,6 +413,14 @@ A dial frequency must be greater than 0 and, for a transponder with downlink edg
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
 answers 422 naming the field.
 
+A radio that refuses or fails a command during a pass is logged, reported once per
+pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
+goes on with the other radios. A radio that reconnects during a pass, for example
+after a power cycle, gets its role, mode, and tone commands again before it is next
+tuned. Whatever frequency it comes back on is not taken as a dial turn: it is set
+back to the Doppler-corrected frequency. A failed reconfigure is handled like any
+other radio failure.
+
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"`. With `"off"` STAMS leaves the radios alone during a pass: no role, mode, tone, or frequency commands are sent |

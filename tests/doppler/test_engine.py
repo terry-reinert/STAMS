@@ -281,6 +281,47 @@ def test_uplink_only_never_sends_downlink():
     assert sends == [(False, True)] * 4
 
 
+def test_reset_readback_ignores_a_moved_dial_and_forces_a_send():
+    ctl = _fm()
+    first = _first(ctl)
+
+    ctl.reset_readback(Side.DOWNLINK)
+    d = ctl.tick(RR, down_readback=first.f_down_radio + 50_000, up_readback=first.f_up_radio)
+    assert d.intent is None
+    assert d.f_down_sat == 436_795_000
+    assert d.f_down_radio == first.f_down_radio
+    assert (d.send_down, d.send_up) == (True, False)
+
+
+def test_reset_readback_on_the_uplink_forces_an_uplink_send():
+    ctl = _fm(DopplerConfig(master_dial=MasterDial.BOTH))
+    first = _first(ctl)
+    assert first.f_up_radio is not None
+
+    ctl.reset_readback(Side.UPLINK)
+    d = ctl.tick(RR, down_readback=first.f_down_radio, up_readback=first.f_up_radio + 50_000)
+    assert d.intent is None
+    assert d.f_down_sat == 436_795_000
+    assert (d.send_down, d.send_up) == (False, True)
+
+
+def test_reset_readback_on_a_hand_tuned_side_seeds_from_the_next_readback():
+    ctl = _fm(DopplerConfig(tuning=TuningMode.UPLINK_ONLY))
+    hand = to_radio_downlink(436_795_000, RR)
+    ctl.sent(ctl.tick(RR, down_readback=hand, up_readback=None))
+
+    ctl.reset_readback(Side.DOWNLINK)
+    moved = ctl.tick(RR, down_readback=hand + 5000, up_readback=None)
+    ctl.sent(moved)
+    assert moved.intent is None
+    assert not moved.send_down
+    assert moved.f_down_sat == 436_795_000
+
+    d = ctl.tick(RR, down_readback=hand + 8000, up_readback=None)
+    assert d.intent is Side.DOWNLINK
+    assert d.f_down_sat == from_radio_downlink(hand + 8000, RR)
+
+
 def test_uplink_only_follows_a_hand_tuned_downlink():
     ctl = _fm(DopplerConfig(tuning=TuningMode.UPLINK_ONLY))
     hand = to_radio_downlink(436_795_000, RR)

@@ -1,6 +1,7 @@
 """Connection lifecycle, serialized access, and reconnect for one device."""
 
 import asyncio
+import itertools
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -25,6 +26,8 @@ class DeviceUnavailable(RuntimeError):  # noqa: N818 - name fixed by the station
 
 class DeviceSupervisor:
     """Owns one driver: connects it, serializes calls, and reconnects after faults."""
+
+    _connection_numbers = itertools.count(1)
 
     def __init__(
         self,
@@ -61,6 +64,7 @@ class DeviceSupervisor:
         self._reconnect_task: asyncio.Task[None] | None = None
         self._stopped = False
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
+        self._connection = 0
 
     @property
     def name(self) -> str:
@@ -71,6 +75,16 @@ class DeviceSupervisor:
     def health(self) -> DeviceHealth:
         """State transitions this supervisor has observed."""
         return self._health
+
+    @property
+    def connection(self) -> int:
+        """Number of the current or most recent connection, 0 before the first.
+
+        Every successful connect, including each reconnect after a fault, takes a new
+        number larger than any taken before by any supervisor, so a change means the
+        device may have lost whatever state was set on it.
+        """
+        return self._connection
 
     def on_health(self, callback: HealthCallback) -> None:
         """Register a callback invoked as ``(name, health)`` on every state change."""
@@ -94,6 +108,10 @@ class DeviceSupervisor:
             self._set_state(DeviceState.FAULTED, str(err))
             self._schedule_reconnect()
             return
+        self._connected()
+
+    def _connected(self) -> None:
+        self._connection = next(DeviceSupervisor._connection_numbers)
         self._set_state(DeviceState.CONNECTED)
 
     async def stop(self) -> None:
@@ -190,5 +208,5 @@ class DeviceSupervisor:
             except Exception as err:
                 self._set_state(DeviceState.FAULTED, str(err))
                 continue
-            self._set_state(DeviceState.CONNECTED)
+            self._connected()
             return
