@@ -225,9 +225,10 @@ async def test_park_moves_to_home(peer, sleeps):
 
 async def test_park_defaults_to_zero_zero(peer, sleeps):
     rotator = await connected(peer, sleeps)
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert peer.received == [b"W000 000\r"]
+    assert target == AzEl(azimuth_deg=0, elevation_deg=0)
 
 
 async def test_fifty_ms_delay_follows_every_write(peer, sleeps):

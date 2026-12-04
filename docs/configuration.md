@@ -379,10 +379,18 @@ At loss of signal with `park_at_los` set, the tracker sends one park command and
 reports its home, as a move to `home_az_deg` and `home_el_deg` does, the readback feeds
 the stall watchdog: the pass is recorded `completed` with reason `parked` once the
 readback is within `stall_deg` of home, and `aborted` with the watchdog's reason if the
-rotator stalls or stops answering on the way. When a native park does not report its
-home, the pass is `parked` once two consecutive readbacks differ by less than the
-deadband. A rotator that refuses the park, for example because its home is outside its
-limits, still ends the pass `completed`, with reason `park refused: <message>`.
+rotator stalls or stops answering on the way. A rotator that refuses the park, for
+example because its home is outside its limits, still ends the pass `completed`, with
+reason `park refused: <message>`.
+
+A native park that does not report its home is verified by motion alone. The pass is
+`parked` once a readback has moved more than `stall_min_motion_deg` from where the park
+started and the readbacks over the following 2 s span less than that on both axes. If no
+readback moves that far within `stall_seconds`, the pass ends `completed` with reason
+`park unverified: no motion in <stall_seconds> s` and a warning in the log. STAMS cannot
+tell a rotator that was already home from a jammed one, so this is not an abort. A park
+that moves to a configured home, as `gs232` always does and `hamlib_rot` does when the
+daemon has no park command, is preferred because the tracker can follow it home.
 
 ## `[tracker]`
 

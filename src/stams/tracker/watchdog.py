@@ -6,17 +6,60 @@ from stams.config import TrackerConfig
 from stams.drivers.rotator import AzEl
 
 
-def _seconds_text(seconds: float) -> str:
+def seconds_text(seconds: float) -> str:
     """Render a duration as an integer when whole, otherwise as given."""
     return str(int(seconds)) if seconds.is_integer() else str(seconds)
 
 
-def _separation_deg(a: AzEl, b: AzEl) -> float:
+def separation_deg(a: AzEl, b: AzEl) -> float:
     """Return the larger of the per-axis absolute differences."""
     return max(
         abs(a.azimuth_deg - b.azimuth_deg),
         abs(a.elevation_deg - b.elevation_deg),
     )
+
+
+class MotionWindow:
+    """Readbacks kept over a span of monotonic time, and the motion they show."""
+
+    def __init__(self, seconds: float) -> None:
+        """Create an empty window.
+
+        Args:
+            seconds: Length of the window.
+        """
+        self._seconds = seconds
+        self._samples: deque[tuple[float, AzEl]] = deque()
+
+    def clear(self) -> None:
+        """Drop every sample."""
+        self._samples.clear()
+
+    def add(self, now: float, position: AzEl) -> None:
+        """Add a sample, dropping those older than the window but one at or before its start.
+
+        Args:
+            now: Monotonic time in seconds.
+            position: Position read back at ``now``.
+        """
+        self._samples.append((now, position))
+        cutoff = now - self._seconds
+        while len(self._samples) > 1 and self._samples[1][0] <= cutoff:
+            self._samples.popleft()
+
+    def still(self, now: float, min_motion_deg: float) -> bool:
+        """Report whether the samples cover the whole window and move less than a threshold.
+
+        Args:
+            now: Monotonic time in seconds.
+            min_motion_deg: Least per-axis motion that counts as moving.
+        """
+        if not self._samples or now - self._samples[0][0] < self._seconds:
+            return False
+        azimuths = [sample.azimuth_deg for _, sample in self._samples]
+        elevations = [sample.elevation_deg for _, sample in self._samples]
+        motion = max(max(azimuths) - min(azimuths), max(elevations) - min(elevations))
+        return motion < min_motion_deg
 
 
 class StallWatchdog:
@@ -45,7 +88,7 @@ class StallWatchdog:
         self._stall_deg = stall_deg
         self._min_motion_deg = stall_min_motion_deg
         self._stall_seconds = stall_seconds
-        self._window: deque[tuple[float, AzEl]] = deque()
+        self._window = MotionWindow(stall_seconds)
         self._failing_since: float | None = None
         self._reason: str | None = None
 
@@ -71,7 +114,7 @@ class StallWatchdog:
 
     def arrived(self, commanded: AzEl, readback: AzEl) -> bool:
         """Report whether a readback is within ``stall_deg`` of the commanded position."""
-        return _separation_deg(commanded, readback) <= self._stall_deg
+        return separation_deg(commanded, readback) <= self._stall_deg
 
     def observe(self, now: float, commanded: AzEl, readback: AzEl) -> bool:
         """Record a successful readback.
@@ -90,12 +133,11 @@ class StallWatchdog:
         if self.arrived(commanded, readback):
             self._window.clear()
             return False
-        self._window.append((now, readback))
-        self._drop_expired(now)
-        if self._window_stalled(now):
+        self._window.add(now, readback)
+        if self._window.still(now, self._min_motion_deg):
             self._reason = (
                 f"no progress toward az {commanded.azimuth_deg} "
-                f"el {commanded.elevation_deg} for {_seconds_text(self._stall_seconds)} s"
+                f"el {commanded.elevation_deg} for {seconds_text(self._stall_seconds)} s"
             )
         return self._reason is not None
 
@@ -113,20 +155,5 @@ class StallWatchdog:
         if self._failing_since is None:
             self._failing_since = now
         if now - self._failing_since >= self._stall_seconds:
-            self._reason = f"readback failed for {_seconds_text(self._stall_seconds)} s"
+            self._reason = f"readback failed for {seconds_text(self._stall_seconds)} s"
         return self._reason is not None
-
-    def _drop_expired(self, now: float) -> None:
-        """Drop samples older than the window, keeping one at or before its start."""
-        cutoff = now - self._stall_seconds
-        while len(self._window) > 1 and self._window[1][0] <= cutoff:
-            self._window.popleft()
-
-    def _window_stalled(self, now: float) -> bool:
-        """Report whether the full window shows less than the minimum motion."""
-        if now - self._window[0][0] < self._stall_seconds:
-            return False
-        azimuths = [sample.azimuth_deg for _, sample in self._window]
-        elevations = [sample.elevation_deg for _, sample in self._window]
-        motion = max(max(azimuths) - min(azimuths), max(elevations) - min(elevations))
-        return motion < self._min_motion_deg

@@ -22,6 +22,7 @@ from stams.predict.propagate import Look, look_at
 from stams.station.station import Station
 from stams.station.supervisor import DeviceUnavailable
 from stams.tracker.history import PassHistory
+from stams.tracker.park import ParkProgress, ParkSettle
 from stams.tracker.radio_step import RadioStep
 from stams.tracker.rotor import RotatorControl
 from stams.tracker.snapshot import snapshot
@@ -78,14 +79,15 @@ class Tracker:
         self._sleep = sleep
         self._state = TrackState.IDLE
         self._track: Track | None = None
-        self._watchdog = StallWatchdog.from_config(self._settings().tracker)
+        self._tracker_config = self._settings().tracker
+        self._watchdog = StallWatchdog.from_config(self._tracker_config)
         self._tuning = self._settings().doppler.tuning
         self._radio_step: RadioStep | None = None
         self._readback: AzEl | None = None
         self._look: Look | None = None
         self._reason: str | None = None
-        self._park_sent = False
-        self._park_readback: AzEl | None = None
+        self._park_home: AzEl | None = None
+        self._park_settle: ParkSettle | None = None
         self._task: asyncio.Task[None] | None = None
         self._sleeping = False
         self._stop_requested = False
@@ -150,13 +152,14 @@ class Tracker:
             uuid = track.transponder.uuid if track.transponder is not None else None
             pass_id = await self._history.start(p, track.devices(), transponder_uuid=uuid)
             self._track = replace(track, pass_id=pass_id)
+            self._tracker_config = settings.tracker
             self._watchdog = StallWatchdog.from_config(settings.tracker)
             self._tuning = settings.doppler.tuning
             self._radio_step = RadioStep.for_track(
                 track, self._events, settings.doppler, monotonic=self._monotonic
             )
-            self._readback = self._look = self._reason = self._park_readback = None
-            self._park_sent = False
+            self._readback = self._look = self._reason = None
+            self._park_home = self._park_settle = None
             self._enter(TrackState.ARMED)
             self._stop_requested = False
             self._task = asyncio.create_task(self.run())
@@ -385,15 +388,19 @@ class Tracker:
         control = track.control
         if control is None:
             await self._finish(TrackState.DONE, "parked")
-        elif not self._park_sent:
-            await self._send_park(control)
-        elif control.commanded is None:
-            await self._settle(control)
+        elif self._park_home is not None:
+            await self._follow_home(control, self._park_home)
+        elif self._park_settle is not None:
+            await self._settle(control, self._park_settle)
         else:
-            await self._follow_home(control)
+            await self._send_park(control)
 
     async def _send_park(self, control: RotatorControl) -> None:
-        """Send the park command; a refused park completes the pass, which is over."""
+        """Send the park command and choose how to verify it.
+
+        A refused park completes the pass, which is over. A reported home is followed
+        with the watchdog; an unreported one is verified by motion.
+        """
         refusal: str | None = None
 
         async def park() -> None:
@@ -409,24 +416,29 @@ class Tracker:
             await self._finish(TrackState.DONE, refusal)
             return
         self._watchdog.reset()
-        self._park_sent = True
+        self._park_home = control.commanded
+        if self._park_home is None:
+            self._park_settle = ParkSettle.from_config(self._tracker_config, self._monotonic())
 
-    async def _follow_home(self, control: RotatorControl) -> None:
+    async def _follow_home(self, control: RotatorControl, home: AzEl) -> None:
         """Feed the watchdog; the pass is parked once the readback is within ``stall_deg``."""
-        if not await self._follow(control):
+        if not await self._read(control) or self._readback is None:
             return
-        home, readback = control.commanded, self._readback
-        if home is not None and readback is not None and self._watchdog.arrived(home, readback):
+        if self._watchdog.observe(self._monotonic(), home, self._readback):
+            await self._trip(control)
+        elif self._watchdog.arrived(home, self._readback):
             await self._finish(TrackState.DONE, "parked")
 
-    async def _settle(self, control: RotatorControl) -> None:
-        """For a home the driver does not report: parked once the readback stops moving."""
-        previous = self._park_readback
-        if not await self._read(control):
+    async def _settle(self, control: RotatorControl, settle: ParkSettle) -> None:
+        """Verify a park with an unreported home by the motion of its readbacks."""
+        if not await self._read(control) or self._readback is None:
             return
-        current = self._park_readback = self._readback
-        if previous is not None and current is not None and control.settled(previous, current):
+        progress = settle.observe(self._monotonic(), self._readback)
+        if progress is ParkProgress.SETTLED:
             await self._finish(TrackState.DONE, "parked")
+        elif progress is ParkProgress.UNVERIFIED:
+            _log.warning("%s: %s", control.name, settle.unverified_reason)
+            await self._finish(TrackState.DONE, settle.unverified_reason)
 
     async def _guard(
         self, control: RotatorControl, action: Callable[[], Awaitable[object]]

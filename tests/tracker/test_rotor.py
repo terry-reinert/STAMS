@@ -177,17 +177,6 @@ async def test_park_with_an_unknown_home_forgets_the_last_command(make_stack):
     assert control.commanded is None
 
 
-async def test_settled_compares_consecutive_readbacks_with_the_deadband(make_stack):
-    bands = [DeadbandBand(min_elevation_deg=45, deadband_deg=5.0)]
-    control, _ = await make_stack(TrackerConfig(deadband_deg=1.0, deadband_bands=bands))
-    low, high = AzEl(azimuth_deg=10, elevation_deg=10), AzEl(azimuth_deg=10, elevation_deg=60)
-    assert control.settled(low, low.model_copy(update={"azimuth_deg": 10.9}))
-    assert not control.settled(low, low.model_copy(update={"azimuth_deg": 11}))
-    assert not control.settled(low, low.model_copy(update={"elevation_deg": 9}))
-    assert control.settled(high, high.model_copy(update={"azimuth_deg": 14.9}))
-    assert not control.settled(high, high.model_copy(update={"elevation_deg": 65}))
-
-
 async def test_command_after_stop_sends_even_within_the_old_deadband(stack):
     control, supervisor = stack
     await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)

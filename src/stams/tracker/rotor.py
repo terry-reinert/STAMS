@@ -106,19 +106,6 @@ class RotatorControl:
         home: AzEl | None = await self._supervisor.call(lambda device: device.park())
         self.commanded = None if home is None else self._antenna_frame(home)
 
-    def settled(self, previous: AzEl, current: AzEl) -> bool:
-        """Report whether two consecutive readbacks differ by less than the deadband.
-
-        Args:
-            previous: The earlier readback.
-            current: The later readback, whose elevation selects the deadband band.
-        """
-        band = deadband_for(self._tracker, current.elevation_deg)
-        return (
-            abs(current.azimuth_deg - previous.azimuth_deg) < band
-            and abs(current.elevation_deg - previous.elevation_deg) < band
-        )
-
     async def fault(self, reason: str) -> None:
         """Halt the rotator, then fault the device so the supervisor reconnects it.
 
