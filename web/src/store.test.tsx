@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import type { StationEvent } from "@/api/types";
 import { StationProvider, useStation } from "@/store";
 import { callsTo, device, fakeConnector, settings, stubSnapshot } from "@/test/fixtures";
 
@@ -18,10 +19,43 @@ function Probe() {
   );
 }
 
+type Fetch = (path: string, init?: RequestInit) => Promise<Response>;
+
+/** Hold every `/track` reply until the test releases it, oldest first. */
+function holdTrack(fetchMock: ReturnType<typeof vi.fn>): () => void {
+  const base = fetchMock.getMockImplementation() as Fetch;
+  const held: (() => void)[] = [];
+  fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+    if (path !== "/api/v1/track") {
+      return base(path, init);
+    }
+    return new Promise<Response>((resolve) => {
+      held.push(() => resolve(base(path, init)));
+    });
+  });
+  return () => held.shift()?.();
+}
+
+function health(name: string, state: string): StationEvent {
+  return {
+    type: "device.health",
+    time: "2026-12-03T00:00:00Z",
+    data: { name, state, message: "", since: "", last_value: null },
+  };
+}
+
+let refreshNow: () => Promise<void> = () => Promise.resolve();
+
+function Refresher() {
+  refreshNow = useStation().refresh;
+  return null;
+}
+
 function mount(connector = fakeConnector()) {
   render(
     <StationProvider connect={connector.connect}>
       <Probe />
+      <Refresher />
     </StationProvider>,
   );
   return connector;
@@ -48,13 +82,71 @@ it("applies a device.health event to the device", async () => {
   expect(screen.getByTestId("rig")).toHaveTextContent("faulted");
 });
 
-it("refetches the snapshot when the socket reconnects", async () => {
-  const fetchMock = stubSnapshot();
+it("keeps an event that arrives while a snapshot is in flight", async () => {
+  const fetchMock = stubSnapshot({ devices: [device("rig", "connected")] });
+  const release = holdTrack(fetchMock);
   const connector = mount();
-  await waitFor(() => expect(callsTo(fetchMock, "/api/v1/track")).toBe(1));
+  act(() => connector.options().onEvent(health("rig", "faulted")));
+  await act(async () => release());
+  await waitFor(() => expect(screen.getByTestId("rig")).toHaveTextContent("faulted"));
+});
+
+it("runs a refresh asked for during a flight once more after it lands", async () => {
+  const fetchMock = stubSnapshot();
+  const base = fetchMock.getMockImplementation() as Fetch;
+  let devicesServed = 0;
+  fetchMock.mockImplementation((path: string, init?: RequestInit) => {
+    if (path !== "/api/v1/devices") {
+      return base(path, init);
+    }
+    devicesServed += 1;
+    const state = devicesServed === 1 ? "connected" : "faulted";
+    return Promise.resolve(new Response(JSON.stringify([device("rig", state)])));
+  });
+  const release = holdTrack(fetchMock);
+  mount();
+  let done: Promise<unknown> = Promise.resolve();
+  act(() => {
+    done = Promise.all([refreshNow(), refreshNow()]);
+  });
+  await act(async () => release());
+  await waitFor(() => expect(callsTo(fetchMock, "/api/v1/track")).toBe(2));
+  await act(async () => release());
+  await act(async () => done);
+  expect(callsTo(fetchMock, "/api/v1/track")).toBe(2);
+  expect(screen.getByTestId("rig")).toHaveTextContent("faulted");
+});
+
+it("shares the mount snapshot with a socket that opens right away", async () => {
+  const fetchMock = stubSnapshot({ devices: [device("rig", "connected")] });
+  const connector = mount();
+  act(() => connector.options().onStatus("connected"));
+  await waitFor(() => expect(screen.getByTestId("rig")).toHaveTextContent("connected"));
+  expect(callsTo(fetchMock, "/api/v1/track")).toBe(1);
+  expect(callsTo(fetchMock, "/api/v1/devices")).toBe(1);
+});
+
+it("refetches the snapshot when the socket reconnects", async () => {
+  const fetchMock = stubSnapshot({ devices: [device("rig", "connected")] });
+  const connector = mount();
+  await waitFor(() => expect(screen.getByTestId("rig")).toHaveTextContent("connected"));
   act(() => connector.options().onStatus("disconnected"));
   act(() => connector.options().onStatus("connected"));
   await waitFor(() => expect(callsTo(fetchMock, "/api/v1/track")).toBe(2));
+});
+
+it("refetches after a flight that a reconnect interrupts", async () => {
+  const fetchMock = stubSnapshot({ devices: [device("rig", "connected")] });
+  const connector = mount();
+  act(() => connector.options().onStatus("connected"));
+  await waitFor(() => expect(screen.getByTestId("rig")).toHaveTextContent("connected"));
+  const release = holdTrack(fetchMock);
+  act(() => void refreshNow());
+  act(() => connector.options().onStatus("disconnected"));
+  act(() => connector.options().onStatus("connected"));
+  await act(async () => release());
+  await waitFor(() => expect(callsTo(fetchMock, "/api/v1/track")).toBe(3));
+  await act(async () => release());
 });
 
 it("reloads settings and devices when settings change", async () => {

@@ -10,10 +10,18 @@ import { connectEvents, eventsUrl } from "@/lib/ws";
 
 type Action =
   | { type: "event"; event: StationEvent }
-  | { type: "snapshot"; track: TrackStatus; devices: DeviceOut[]; sources: SourceStatus[] }
+  | { type: "snapshot"; snapshot: Snapshot }
   | { type: "devices"; devices: DeviceOut[] }
   | { type: "track"; track: TrackStatus }
   | { type: "connected"; connected: boolean };
+
+interface Snapshot {
+  track: TrackStatus;
+  devices: DeviceOut[];
+  sources: SourceStatus[];
+  /** Events that arrived while the snapshot was requested, replayed onto it. */
+  events: StationEvent[];
+}
 
 function keyed<T>(items: T[], key: (item: T) => string): Record<string, T> {
   return Object.fromEntries(items.map((item) => [key(item), item]));
@@ -21,17 +29,33 @@ function keyed<T>(items: T[], key: (item: T) => string): Record<string, T> {
 
 const byDeviceName = (device: DeviceOut): string => device.config.name;
 
+/**
+ * Replace the snapshot's parts of the state and replay the events that arrived meanwhile.
+ *
+ * Those events already reached the log and the version counters, so both are kept as they are.
+ */
+function applySnapshot(state: StationState, snapshot: Snapshot): StationState {
+  const fresh: StationState = {
+    ...state,
+    track: snapshot.track,
+    devices: keyed(snapshot.devices, byDeviceName),
+    sources: keyed(snapshot.sources, (source) => source.name),
+  };
+  const replayed = snapshot.events.reduce(applyEvent, fresh);
+  return {
+    ...replayed,
+    log: state.log,
+    catalogVersion: state.catalogVersion,
+    settingsVersion: state.settingsVersion,
+  };
+}
+
 function reduce(state: StationState, action: Action): StationState {
   switch (action.type) {
     case "event":
       return applyEvent(state, action.event);
     case "snapshot":
-      return {
-        ...state,
-        track: action.track,
-        devices: keyed(action.devices, byDeviceName),
-        sources: keyed(action.sources, (source) => source.name),
-      };
+      return applySnapshot(state, action.snapshot);
     case "devices":
       return { ...state, devices: keyed(action.devices, byDeviceName) };
     case "track":
@@ -73,30 +97,74 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     setSettings(await get<Settings>("/settings"));
   }, []);
 
-  const refresh = useCallback(async () => {
-    const [track, devices, sources] = await Promise.all([
-      get<TrackStatus>("/track"),
-      get<DeviceOut[]>("/devices"),
-      get<SourceStatus[]>("/sources"),
-      reloadSettings(),
-    ]);
-    dispatch({ type: "snapshot", track, devices, sources });
+  const buffered = useRef<StationEvent[] | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
+  const again = useRef(false);
+
+  const fetchSnapshot = useCallback(async () => {
+    const events: StationEvent[] = [];
+    buffered.current = events;
+    try {
+      const [track, devices, sources] = await Promise.all([
+        get<TrackStatus>("/track"),
+        get<DeviceOut[]>("/devices"),
+        get<SourceStatus[]>("/sources"),
+        reloadSettings(),
+      ]);
+      dispatch({ type: "snapshot", snapshot: { track, devices, sources, events } });
+    } finally {
+      buffered.current = null;
+    }
   }, [reloadSettings]);
+
+  /**
+   * Request a snapshot unless one is in flight.
+   *
+   * During a flight, `rerun` asks for one more request after it lands, for callers that need
+   * state newer than their own change; otherwise the caller shares the flight.
+   */
+  const loadSnapshot = useCallback(
+    (rerun: boolean): Promise<void> => {
+      if (inFlight.current !== null) {
+        again.current ||= rerun;
+        return inFlight.current;
+      }
+      const run = async (): Promise<void> => {
+        again.current = false;
+        await fetchSnapshot();
+        if (again.current) {
+          await run();
+        }
+      };
+      inFlight.current = run().finally(() => {
+        inFlight.current = null;
+      });
+      return inFlight.current;
+    },
+    [fetchSnapshot],
+  );
+
+  const refresh = useCallback(() => loadSnapshot(true), [loadSnapshot]);
 
   const setTrack = useCallback((track: TrackStatus) => dispatch({ type: "track", track }), []);
 
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
+  const reconnected = useRef(false);
+  const loadRef = useRef(loadSnapshot);
+  loadRef.current = loadSnapshot;
 
   useEffect(
     () =>
       connect({
         url: eventsUrl(window.location),
-        onEvent: (event) => dispatch({ type: "event", event }),
+        onEvent: (event) => {
+          buffered.current?.push(event);
+          dispatch({ type: "event", event });
+        },
         onStatus: (status) => {
           dispatch({ type: "connected", connected: status === "connected" });
           if (status === "connected") {
-            refreshRef.current().catch(reportError);
+            loadRef.current(reconnected.current).catch(reportError);
+            reconnected.current = true;
           }
         },
       }),
@@ -104,7 +172,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
   );
 
   useEffect(() => {
-    refreshRef.current().catch(reportError);
+    loadRef.current(false).catch(reportError);
   }, []);
 
   useEffect(() => {
