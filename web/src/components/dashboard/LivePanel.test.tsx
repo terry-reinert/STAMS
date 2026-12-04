@@ -168,6 +168,7 @@ it("counts the LOS down every second", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-03T12:00:00Z"));
   mount({ ...tracking, los: "2026-12-03T12:10:00Z" });
+  // findBy would hang under fake timers, so flush the snapshot fetch explicitly.
   await act(() => vi.advanceTimersByTimeAsync(0));
   expect(screen.getByText("LOS 10m 0s")).toBeInTheDocument();
   act(() => {
