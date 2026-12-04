@@ -229,7 +229,7 @@ Operator settings for one satellite.
 | `transponders` | `[]` | Per-transponder overrides, below |
 | `cal_down_hz` | `0` | Downlink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
 | `cal_up_hz` | `0` | Uplink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
-| `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device |
+| `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device that holds that role |
 
 A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
 `uplink_low_hz`, `uplink_high_hz`, `downlink_low_hz`, `downlink_high_hz`,

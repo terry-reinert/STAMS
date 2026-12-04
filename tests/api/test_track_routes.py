@@ -44,6 +44,23 @@ async def test_post_track_with_aos_selects_that_pass(api: httpx.AsyncClient) -> 
     assert response.json()["aos"] == aos
 
 
+async def test_rotator_override_naming_a_radio_is_refused_so_track_still_starts(
+    api: httpx.AsyncClient,
+) -> None:
+    satellites = [{"norad_id": 25544, "device_overrides": {"rotator": "radio"}}]
+    refused = await api.patch("/settings", json={"satellites": satellites})
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == [
+        {
+            "field": "satellites[0].device_overrides.rotator",
+            "message": "override for rotator names radio, which lacks that role",
+        }
+    ]
+    response = await api.post("/track", json={"norad_id": 25544})
+    assert response.status_code == 201
+    assert response.json()["rotator"] == "rot"
+
+
 async def test_post_track_while_busy_is_409(api: httpx.AsyncClient) -> None:
     await api.post("/track", json={"norad_id": 25544})
     response = await api.post("/track", json={"norad_id": 7530})

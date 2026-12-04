@@ -125,6 +125,18 @@ def test_device_override_naming_unknown_device_rejected():
     assert "'gone'" in info.value.message
 
 
+@pytest.mark.parametrize(
+    ("role", "device"), [(Role.ROTATOR, "ic9100"), (Role.UPLINK, "g5500"), (Role.DOWNLINK, "g5500")]
+)
+def test_device_override_naming_device_without_the_role_rejected(role: Role, device: str):
+    satellites = [SatelliteConfig(norad_id=25544, device_overrides={role: device})]
+    settings = make_settings().model_copy(update={"satellites": satellites})
+    with pytest.raises(ConfigError) as info:
+        validate_drivers(settings, RADIOS, ROTATORS)
+    assert info.value.field == f"satellites[0].device_overrides.{role.value}"
+    assert info.value.message == f"override for {role.value} names {device}, which lacks that role"
+
+
 def test_references_to_configured_devices_accepted():
     settings = make_settings().model_copy(
         update={
