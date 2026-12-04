@@ -123,6 +123,51 @@ it("reloads the passes when the track finishes", async () => {
   );
 });
 
+const PASSES_URL = "/api/v1/passes?hours=24&min_elevation=10";
+
+it.each([
+  ["a catalog update", { type: "catalog.updated", data: { source: "celestrak", records: 3 } }],
+  ["a settings change", { type: "settings.changed", data: { changed: ["location"] } }],
+])("reloads the passes after %s", async (_name, event) => {
+  const { fetchMock, connector } = mount();
+  await screen.findAllByRole("option");
+  await act(async () => connector.options().onEvent({ ...event, time: iso(0) }));
+  await waitFor(() => expect(callsTo(fetchMock, PASSES_URL)).toBe(2));
+});
+
+it("reloads the passes when the track aborts", async () => {
+  const { fetchMock, connector } = mount();
+  await screen.findAllByRole("option");
+  await publish(connector, track("aborted"));
+  await waitFor(() => expect(callsTo(fetchMock, PASSES_URL)).toBe(2));
+});
+
+it("does not reload the passes for a track that is still running", async () => {
+  const { fetchMock, connector } = mount();
+  await screen.findAllByRole("option");
+  await publish(connector, track("tracking"));
+  expect(callsTo(fetchMock, PASSES_URL)).toBe(1);
+});
+
+it("shows the error when the passes cannot be loaded", async () => {
+  const fetchMock = stubSnapshot({ routes: { "/satellites?enabled_only=true": [] } });
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    path === PASSES_URL
+      ? Promise.resolve(
+          new Response(JSON.stringify({ detail: "no observer location" }), { status: 409 }),
+        )
+      : answer(path, init),
+  );
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <Dashboard />
+    </StationProvider>,
+  );
+  expect(await screen.findByText("no observer location")).toBeInTheDocument();
+  expect(screen.queryByRole("option")).not.toBeInTheDocument();
+});
+
 it("reloads and drops a pass when its LOS passes", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const { fetchMock } = mount();

@@ -104,3 +104,22 @@ it("sends nothing from a second click while a save is in flight", async () => {
   expect(screen.getByRole("button", { name: "Remove b from downlink" })).toBeDisabled();
   expect(bodiesPut(fetchMock, ROLES_URL)).toHaveLength(1);
 });
+
+it("locks every role until the settings have loaded", async () => {
+  const fetchMock = stubSnapshot({ devices: [radio("a", ["downlink"])] });
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    path === "/api/v1/settings" ? new Promise<Response>(() => {}) : answer(path, init),
+  );
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <RolesEditor />
+    </StationProvider>,
+  );
+  await screen.findByRole("combobox", { name: "Add uplink device" });
+  for (const combobox of screen.getAllByRole("combobox")) {
+    expect(combobox).toBeDisabled();
+  }
+  expect(screen.getAllByRole("combobox")).toHaveLength(3);
+  expect(bodiesPut(fetchMock, ROLES_URL)).toEqual([]);
+});
