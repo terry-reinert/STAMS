@@ -1435,6 +1435,20 @@ async def test_doppler_settings_are_snapshotted_at_start(rig, fm_satellite, p):
 
 
 @pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_tuning_follows_the_settings_while_no_track_runs(rig, fm_satellite, p):
+    tracker = rig.tracker
+    assert tracker.status.tuning is TuningMode.FULL
+    rig.settings = make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.OFF))
+    assert tracker.status.tuning is TuningMode.OFF
+    await tracker.start(fm_satellite, p)
+    rig.settings = make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.FULL))
+    assert tracker.status.tuning is TuningMode.OFF
+    await tracker.stop()
+    assert tracker.status.state is TrackState.ABORTED
+    assert tracker.status.tuning is TuningMode.FULL
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
 async def test_history_records_transponder_devices_and_retunes(rig, fm_satellite, p):
     tracker = rig.tracker
     await rig.to_prepositioning(fm_satellite, p)

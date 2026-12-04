@@ -97,7 +97,11 @@ class Tracker:
 
     @property
     def status(self) -> TrackStatus:
-        """A snapshot of the tracker's state."""
+        """A snapshot of the tracker's state.
+
+        ``tuning`` is the running track's snapshot, else the current setting.
+        """
+        tuning = self._tuning if self._state in ACTIVE_STATES else self._settings().doppler.tuning
         return snapshot(
             state=self._state,
             track=self._track,
@@ -105,7 +109,7 @@ class Tracker:
             readback=self._readback,
             look=self._look,
             reason=self._reason,
-            tuning=self._tuning,
+            tuning=tuning,
         )
 
     async def start(

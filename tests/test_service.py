@@ -917,6 +917,70 @@ async def test_changing_the_tracks_rotator_stops_the_track(two_devices: Service)
     assert (status.state, status.reason) == (TrackState.ABORTED, "rotator configuration changed")
 
 
+RADIO_DEVICES = TWO_DEVICES.replace(
+    "[[sources]]",
+    """[[devices]]
+name = "c"
+driver = "sim"
+roles = ["downlink"]
+
+[[devices]]
+name = "d"
+driver = "sim"
+roles = ["uplink"]
+
+[devices.settings]
+coverage_mhz = [[1.8, 30.0]]
+
+[[sources]]""",
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("a", "uplink configuration changed"),
+        ("c", "follower configuration changed"),
+        ("d", None),
+    ],
+)
+async def test_changing_a_radio_of_the_track_stops_it(
+    tmp_path: Path, client: httpx.AsyncClient, name: str, reason: str | None
+) -> None:
+    service, _ = await tracking_iss(tmp_path, client, RADIO_DEVICES)
+    try:
+        status = await service.start_track(25544, None)
+        assert (status.uplink, status.downlink, status.followers) == ("a", "a", ["c"])
+        devices = [d.model_dump(mode="json") for d in service.settings.devices]
+        changed = next(d for d in devices if d["name"] == name)
+        changed["settings"]["full_duplex"] = False
+
+        await service.update_settings({"devices": devices})
+
+        status = service.track_status()
+        if reason is None:
+            assert (status.state, status.reason) == (TrackState.ARMED, None)
+        else:
+            assert (status.state, status.reason) == (TrackState.ABORTED, reason)
+    finally:
+        await service.stop()
+
+
+async def test_removing_the_tracks_follower_stops_the_track(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, _ = await tracking_iss(tmp_path, client, RADIO_DEVICES)
+    try:
+        await service.start_track(25544, None)
+        devices = [d.model_dump(mode="json") for d in service.settings.devices]
+
+        await service.update_settings({"devices": [d for d in devices if d["name"] != "c"]})
+
+        assert service.track_status().reason == "follower configuration changed"
+    finally:
+        await service.stop()
+
+
 async def test_removing_the_tracks_rotator_stops_the_track(two_devices: Service) -> None:
     service = two_devices
     await load_elements(service)

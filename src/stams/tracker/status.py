@@ -55,7 +55,8 @@ class TrackStatus(BaseModel):
         f_down_radio: Receive frequency in hertz from the last tuning decision.
         f_up_radio: Transmit frequency in hertz from the last tuning decision.
         retune_count: Radio retunes sent during the pass.
-        tuning: Which links Doppler correction retunes, as set when the track started.
+        tuning: Which links Doppler correction retunes: as set when the running track
+            started, else the current setting.
     """
 
     state: TrackState

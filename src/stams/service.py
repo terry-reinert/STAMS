@@ -592,7 +592,8 @@ class Service:
 
         ``location`` rebuilds the observer, ``sources`` rebuilds the refresh loop, and
         ``devices`` restarts only devices whose configuration differs, first stopping a
-        running track whose rotator is among them. Every other section, ``roles``
+        running track that uses any of them: its rotator, uplink, downlink, or a
+        follower. Every other section, ``roles``
         included, is read live and needs no restart.
         """
         new = prepared.settings
@@ -604,23 +605,35 @@ class Service:
             await self._stop_refresh()
             self._start_refresh(prepared.sources)
         if "devices" in changed:
-            await self._release_replaced_rotator(prepared.station)
+            await self._release_replaced_devices(prepared.station)
             await self.station.replace_devices(prepared.station)
         if changed:
             self.events.publish({"type": "settings.changed", "data": {"changed": changed}})
 
-    async def _release_replaced_rotator(self, candidate: Station) -> None:
-        """Stop a running track whose rotator ``candidate`` removes or reconfigures."""
+    async def _release_replaced_devices(self, candidate: Station) -> None:
+        """Stop a running track when ``candidate`` removes or reconfigures a device it uses.
+
+        The reason names the first replaced device's part in the track, such as
+        ``uplink configuration changed``.
+        """
         tracker = self._tracker
         if tracker is None:
             return
         status = tracker.status
-        if status.state not in ACTIVE_STATES or status.rotator is None:
+        if status.state not in ACTIVE_STATES:
             return
-        current = self.station.supervisor(status.rotator).config
-        kept = any(s.name == status.rotator and s.config == current for s in candidate.devices)
-        if not kept:
-            await tracker.stop("rotator configuration changed")
+        current = {s.name: s.config for s in self.station.devices}
+        kept = {s.name: s.config for s in candidate.devices}
+        used = [
+            ("rotator", status.rotator),
+            ("uplink", status.uplink),
+            ("downlink", status.downlink),
+            *(("follower", name) for name in status.followers),
+        ]
+        for part, name in used:
+            if name is not None and kept.get(name) != current.get(name):
+                await tracker.stop(f"{part} configuration changed")
+                return
 
     async def retest_device(self, name: str) -> DeviceHealth:
         """Disconnect and reconnect one device, serialized with settings updates.

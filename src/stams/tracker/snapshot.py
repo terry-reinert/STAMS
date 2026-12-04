@@ -27,7 +27,7 @@ def snapshot(  # noqa: PLR0913 - keyword-only parts of the snapshot
         readback: Last rotator readback in the antenna frame.
         look: Most recent look angles.
         reason: Why the track ended.
-        tuning: Tuning mode snapshotted when the track started.
+        tuning: Tuning mode to report.
 
     Returns:
         The status.
