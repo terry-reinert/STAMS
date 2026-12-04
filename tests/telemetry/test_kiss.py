@@ -58,6 +58,20 @@ def test_reset_forgets_a_pending_escape():
     assert decoder.dropped == 0
 
 
+def test_dropped_survives_reset():
+    decoder = KissDecoder()
+    decoder.feed(b"\xc0\x00A\xdbZ\xc0")
+    decoder.reset()
+    assert decoder.dropped == 1
+
+
+def test_escape_followed_by_fend_counts_as_dropped_and_ends_the_frame():
+    decoder = KissDecoder()
+    assert decoder.feed(b"\xc0\x00A\xdb\xc0") == []
+    assert decoder.dropped == 1
+    assert decoder.feed(b"\x00B\xc0") == [KissFrame(0, b"B")]
+
+
 @given(st.lists(st.binary(max_size=64), max_size=8), st.integers(min_value=1, max_value=20))
 def test_feeding_in_pieces_equals_feeding_at_once(payloads, chunk):
     stream = b"".join(encode(0, p) for p in payloads)

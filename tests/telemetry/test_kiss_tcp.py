@@ -200,3 +200,74 @@ async def test_last_value_counts_frames(server):
 def test_settings_reject_a_bad_port():
     with pytest.raises(ValueError):
         KissTcpSettings(port=0)
+
+
+async def test_dropped_frames_are_logged_and_counted_in_health(server, caplog):
+    source = await connected(server)
+    with caplog.at_level("DEBUG", logger="stams.telemetry.kiss_tcp"):
+        for _ in range(2):
+            await server.send(b"\xc0\x00A\xdbZ\xc0")
+            await server.send_frame(b"ok")
+            await read(source)
+    drops = [r for r in caplog.records if "dropped" in r.getMessage()]
+    assert [r.levelname for r in drops] == ["WARNING", "DEBUG"]
+    assert all("decoder" in r.getMessage() for r in drops)
+    assert "(2 dropped)" in drops[1].getMessage()
+    assert source.health().last_value == "2 frames, 2 dropped"
+    await source.close()
+
+
+async def test_warning_for_drops_repeats_after_reconnect(server, caplog):
+    source = await connected(server)
+    await server.send(b"\xc0\x00A\xdbZ\xc0")
+    await server.send_frame(b"ok")
+    await read(source)
+    await source.close()
+    await source.connect()
+    await server.wait_for_clients(2)
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="stams.telemetry.kiss_tcp"):
+        await server.send(b"\xc0\x00A\xdbZ\xc0")
+        await server.send_frame(b"ok")
+        await read(source)
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+    await source.close()
+
+
+async def test_out_of_range_timestamp_is_ignored(server):
+    source = await connected(server)
+    await server.send(encode(TIMESTAMP, b"\xff" * 8))
+    await server.send_frame(b"x")
+    assert await read(source) == RawFrame(received_at=NOW, raw=b"x")
+    await source.close()
+
+
+async def test_close_timeout_still_leaves_health_disconnected(server, monkeypatch):
+    source = make_source(server, timeout_s=0.01)
+    await source.connect()
+
+    async def never(_self):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio.StreamWriter, "wait_closed", never)
+    await source.close()
+    assert source.health().state is DeviceState.DISCONNECTED
+
+
+async def test_reconnect_after_a_stuck_close_still_connects(server, monkeypatch):
+    source = make_source(server, timeout_s=0.01)
+    await source.connect()
+
+    async def never(_self):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio.StreamWriter, "wait_closed", never)
+    await source.connect()
+    assert source.health().state is DeviceState.CONNECTED
+    monkeypatch.undo()
+    await source.close()
+
+
+def test_wrong_settings_type_is_refused():
+    with pytest.raises(TypeError, match="KissTcpSettings"):
+        KissTcpSource("decoder", object())  # ty: ignore[invalid-argument-type]

@@ -130,8 +130,9 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 
 Drivers and sources load through entry points declared in `pyproject.toml`. The
 groups are `stams.radios`, `stams.rotators`, `stams.element_sources`,
-`stams.transponder_sources`, and `stams.telemetry_sources`. The built-in plugins are `sim` for radios, rotators, and telemetry sources, `kiss_tcp` for telemetry sources, `hamlib_net` and `icom_civ` for radios, `hamlib_rot` and `gs232` for rotators,
-and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
+`stams.transponder_sources`, and `stams.telemetry_sources`. The built-in plugins are `sim` for radios, rotators, and telemetry sources,
+`hamlib_net` and `icom_civ` for radios, `hamlib_rot` and `gs232` for rotators,
+`kiss_tcp` for telemetry sources, and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
 `satnogs_transmitters` for transponders.
 
 ## Documentation rule

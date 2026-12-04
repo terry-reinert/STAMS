@@ -74,6 +74,7 @@ class KissTcpSource:
         self._queue: deque[KissFrame] = deque()
         self._pending_timestamp: datetime | None = None
         self._frames = 0
+        self._warned_dropped = False
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
@@ -93,6 +94,7 @@ class KissTcpSource:
         self._decoder.reset()
         self._queue.clear()
         self._pending_timestamp = None
+        self._warned_dropped = False
         try:
             async with asyncio.timeout(self._settings.timeout_s):
                 self._reader, self._writer = await asyncio.open_connection(
@@ -103,7 +105,7 @@ class KissTcpSource:
                 state=DeviceState.FAULTED, message=str(error) or type(error).__name__
             )
             raise
-        self._health = DeviceHealth(state=DeviceState.CONNECTED, last_value=self._count_text())
+        self._health = DeviceHealth(state=DeviceState.CONNECTED, last_value=self._status_text())
 
     async def close(self) -> None:
         """Close the connection; safe to call when already closed."""
@@ -128,7 +130,10 @@ class KissTcpSource:
             chunk = await reader.read(_READ_BYTES)
             if not chunk:
                 raise ConnectionError(f"{self.name}: decoder closed the connection")
+            dropped_before = self._decoder.dropped
             self._queue.extend(self._decoder.feed(chunk))
+            if self._decoder.dropped != dropped_before:
+                self._report_dropped()
 
     def _frame_from(self, frame: KissFrame) -> RawFrame | None:
         command = frame.command & _COMMAND_MASK
@@ -141,7 +146,7 @@ class KissTcpSource:
         self._pending_timestamp = None
         self._frames += 1
         self._health = DeviceHealth(
-            state=self._health.state, since=self._health.since, last_value=self._count_text()
+            state=self._health.state, since=self._health.since, last_value=self._status_text()
         )
         return RawFrame(received_at=received_at, raw=frame.payload)
 
@@ -155,8 +160,22 @@ class KissTcpSource:
         except OverflowError, OSError, ValueError:
             _LOG.debug("%s: ignoring an out-of-range timestamp %d", self.name, millis)
 
-    def _count_text(self) -> str | None:
-        return f"{self._frames} frames" if self._frames else None
+    def _report_dropped(self) -> None:
+        total = self._decoder.dropped
+        level = logging.DEBUG if self._warned_dropped else logging.WARNING
+        self._warned_dropped = True
+        _LOG.log(level, "%s: dropped a frame with an invalid escape (%d dropped)", self.name, total)
+        self._health = DeviceHealth(
+            state=self._health.state, since=self._health.since, last_value=self._status_text()
+        )
+
+    def _status_text(self) -> str | None:
+        parts = []
+        if self._frames:
+            parts.append(f"{self._frames} frames")
+        if self._decoder.dropped:
+            parts.append(f"{self._decoder.dropped} dropped")
+        return ", ".join(parts) or None
 
     async def _discard_writer(self) -> None:
         writer, self._reader, self._writer = self._writer, None, None
@@ -166,5 +185,5 @@ class KissTcpSource:
         try:
             async with asyncio.timeout(self._settings.timeout_s):
                 await writer.wait_closed()
-        except OSError:
-            pass  # the link is being discarded; a failed goodbye changes nothing
+        except (OSError, TimeoutError) as error:
+            _LOG.debug("%s: closing the connection failed: %r", self.name, error)

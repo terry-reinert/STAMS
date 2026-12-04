@@ -64,9 +64,9 @@ _SOURCE_PHRASES = ["no I/O in __init__", "timeout", "ConnectionError", "health()
 
 
 @pytest.mark.parametrize(
-    ("protocol", "phrases"),
-    [(Radio, _DRIVER_PHRASES), (Rotator, _DRIVER_PHRASES), (TelemetrySource, _SOURCE_PHRASES)],
+    ("protocol", "phrase"),
+    [(p, phrase) for p in (Radio, Rotator) for phrase in _DRIVER_PHRASES]
+    + [(TelemetrySource, phrase) for phrase in _SOURCE_PHRASES],
 )
-def test_protocol_docstrings_state_contract(protocol, phrases):
-    for phrase in phrases:
-        assert phrase in (protocol.__doc__ or "")
+def test_protocol_docstrings_state_contract(protocol, phrase):
+    assert phrase in (protocol.__doc__ or "")

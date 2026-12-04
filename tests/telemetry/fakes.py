@@ -18,6 +18,7 @@ class FakeKissServer:
         self.connections = 0
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
+        self._arrived = asyncio.Event()
 
     @property
     def port(self) -> int:
@@ -36,12 +37,14 @@ class FakeKissServer:
     async def _accept(self, _reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.connections += 1
         self._writers.append(writer)
+        self._arrived.set()
 
     async def wait_for_clients(self, count: int) -> None:
         """Wait until ``count`` clients have connected."""
         async with asyncio.timeout(2):
             while self.connections < count:
-                await asyncio.sleep(0)
+                self._arrived.clear()
+                await self._arrived.wait()
 
     async def send(self, data: bytes) -> None:
         """Write raw bytes to every connected client."""
