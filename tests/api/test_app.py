@@ -5,7 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from stams.api.app import create_app
+from stams.api.app import _serve_web, create_app
 from stams.service import Service
 
 
@@ -56,5 +56,14 @@ async def test_api_404_and_dist_escape_are_not_index(service: Service, web_dist:
         missing = await client.get("/api/v1/nope")
         assert missing.status_code == 404
         assert missing.json()["detail"] == "Not Found"
-        escaped = await client.get("/assets/../secret.txt")
-        assert "nope" not in escaped.text
+
+
+async def test_path_escaping_the_dist_answers_index(web_dist: Path) -> None:
+    response = await _serve_web("../secret.txt")
+    assert Path(response.path) == web_dist.resolve() / "index.html"
+
+
+async def test_symlink_out_of_the_dist_is_not_served(web_dist: Path) -> None:
+    (web_dist / "assets" / "leak.txt").symlink_to(web_dist.parent / "secret.txt")
+    response = await _serve_web("assets/leak.txt")
+    assert Path(response.path) == web_dist.resolve() / "index.html"

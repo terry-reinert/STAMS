@@ -100,13 +100,14 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
 - `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads
-- `web/` React web UI built by Vite: `src/api` the HTTP and event-stream client, `src/lib` shared helpers (`cn` in `utils.ts`), `src/components` app components, `src/pages` one module per page, and `src/components/ui` generated shadcn components, exempt from lint, format, and the function limits; `@/` is the alias for `web/src`
+- `web/` React web UI built by Vite: `src/api` the HTTP and event-stream client, `src/store.tsx` the shared live state, `src/hooks` data hooks, `src/lib` shared helpers (`cn` in `utils.ts`), `src/components` app components grouped by page, `src/pages` one module per page, `src/test` test helpers, and `src/components/ui` generated shadcn components, exempt from lint, format, and the function limits; `@/` is the alias for `web/src`
 - `src/stams/web/dist/` web build output: ignored by git, packed into the wheel
 - `scripts/lock_age.py` stdlib-only check that every `uv.lock` release is older than the cooldown
+- `tests/api/test_web_smoke.py` fetches the real built UI through the app; skipped unless `src/stams/web/dist/index.html` exists (CI builds it first)
 - `tests/` tests, mirroring the package structure; `tests/conftest.py` installs a session-wide guard that makes any socket connect to a non-loopback address raise `RuntimeError`, so tests must use `MockTransport` or `respx`, never the network
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char
   lines, absolute imports only, Google-style docstrings
-- `.github/workflows/ci.yml` CI: lock age, lint, types, tests, `uv build`, pinned pip-audit, systemd unit verification, and `prek run --all-files`; actions are pinned to full commit SHAs
+- `.github/workflows/ci.yml` CI: lock age, lint, types, Node and pnpm setup, `pnpm audit`, the web check and build, tests, `uv build`, a wheel-contents check for the web build, pinned pip-audit, systemd unit verification, and `prek run --all-files`; actions are pinned to full commit SHAs
 - `deploy/stams.service` systemd unit running `stams serve --data-dir /var/lib/stams` as the `stams` user
 - `docs/configuration.md` every `stams.toml` setting and its default
 - `docs/data-sources.md` source URLs, intervals, cache files, attribution, and halt handling

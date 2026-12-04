@@ -11,6 +11,7 @@ import typer
 import uvicorn
 from uvicorn.logging import DefaultFormatter
 
+from stams.api import app as api_app
 from stams.api.app import create_app
 from stams.catalog.models import Transponder
 from stams.catalog.omm import parse_omm_csv
@@ -114,6 +115,11 @@ def run_server(service: Service, bind: str) -> None:
             "control of your station to the network.",
             err=True,
         )
+    index = api_app.WEB_DIST / "index.html"
+    if index.exists():
+        typer.echo(f"Web UI: http://{host}:{port}/", err=True)
+    else:
+        typer.echo(f"Web UI: not built; API docs at http://{host}:{port}/api/docs", err=True)
     uvicorn.run(create_app(service), host=host, port=port, log_level="info")
 
 

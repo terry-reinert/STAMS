@@ -28,6 +28,8 @@ receivers.
   the dial, `stams dial` moves the downlink from the command line, and `stams cal`
   sets and saves the radio offsets for that transponder. `stams status` shows the
   receive and transmit frequencies.
+- Serves a web UI: a dashboard with the pass list, a sky plot, and live tracking,
+  plus station, satellites, and log pages.
 - Serves an HTTP API with a WebSocket stream of live events, and a `stams` command
   line client for it.
 - Runs a self-contained demo with `stams demo`.
@@ -61,8 +63,8 @@ uv tool install git+https://github.com/terry-reinert/stams
 stams demo     # simulated radios and rotator, bundled elements, no network
 ```
 
-`stams demo` listens on `http://127.0.0.1:8730`. Open `/api/docs` there for the
-interactive API reference, or run `stams passes` in another terminal to list upcoming
+`stams demo` listens on `http://127.0.0.1:8730`. Open `http://127.0.0.1:8730/` in a
+browser for the web UI, `/api/docs` for the interactive API reference, or run `stams passes` in another terminal to list upcoming
 passes.
 
 To run against your own station:
@@ -106,6 +108,9 @@ pnpm --dir web run dev    # proxies /api to a running `stams serve` or `stams de
 pnpm --dir web run check  # lint, format check, type check, tests
 pnpm --dir web run build  # writes the files `stams serve` serves
 ```
+
+Installing from the git URL gives the API and command line only. A wheel built with
+`pnpm --dir web run build && uv build` includes the web UI.
 
 See `CLAUDE.md` for the full toolchain and module map.
 
