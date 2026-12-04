@@ -93,3 +93,20 @@ it("shows a UTC clock that advances each second", async () => {
   act(() => vi.advanceTimersByTime(1000));
   expect(screen.getByText("12:34:57 UTC")).toBeInTheDocument();
 });
+
+it("shows LINK LOST when the service is down at load", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(new Response("{}", { status: 500 }))),
+  );
+  const connector = fakeConnector();
+  render(
+    <MemoryRouter>
+      <StationProvider connect={connector.connect}>
+        <Header />
+      </StationProvider>
+    </MemoryRouter>,
+  );
+  await act(async () => connector.options().onStatus("disconnected"));
+  expect(screen.getByText("LINK LOST")).toBeInTheDocument();
+});

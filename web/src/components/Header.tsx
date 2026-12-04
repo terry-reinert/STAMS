@@ -35,12 +35,12 @@ function Clock() {
 }
 
 export function Header() {
-  const { state, loaded, settings } = useStation();
+  const { state, settled, settings } = useStation();
   return (
     <header className="flex items-center gap-4 border-b border-border bg-panel px-4 py-2">
       <h1 className="label text-accent">STAMS</h1>
       <span className="text-muted">
-        {loaded ? (settings?.location?.name ?? "location unset") : "…"}
+        {settled ? (settings?.location?.name ?? "location unset") : "…"}
       </span>
       <Clock />
       <div className="flex items-center gap-1.5">
@@ -53,7 +53,7 @@ export function Header() {
           />
         ))}
       </div>
-      {loaded && !state.connected && <Badge variant="destructive">LINK LOST</Badge>}
+      {settled && !state.connected && <Badge variant="destructive">LINK LOST</Badge>}
       <nav className="ml-auto flex gap-3">
         {PAGES.map(({ to, label }) => (
           <NavLink

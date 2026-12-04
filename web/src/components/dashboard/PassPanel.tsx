@@ -130,13 +130,10 @@ function TransponderSelect({ satellite, value, onChange }: TransponderSelectProp
   }));
   return (
     <Select
+      key={items.map((item) => item.value).join("|")}
       value={value}
       items={items}
-      onValueChange={(next, details) => {
-        if (next !== null && details.reason !== "none") {
-          onChange(next);
-        }
-      }}
+      onValueChange={(next) => next !== null && onChange(next)}
     >
       <SelectTrigger aria-label="Transponder" className="w-full">
         <SelectValue placeholder="No transponder" />
