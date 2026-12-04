@@ -50,7 +50,7 @@ async function mount(snapshot: Snapshot = {}) {
 it("opens on Ctrl+K and navigates to a page", async () => {
   const { user } = await mount();
   await user.click(await screen.findByRole("option", { name: "Station" }));
-  expect(await screen.findByRole("heading", { name: "Station" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
 });
 
 it("omits Stop tracking while idle", async () => {

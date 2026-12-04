@@ -35,6 +35,22 @@ export function device(name: string, state: DeviceState): DeviceOut {
   };
 }
 
+export function rotator(name: string, state: DeviceState): DeviceOut {
+  const base = device(name, state);
+  return {
+    ...base,
+    config: { ...base.config, roles: ["rotator"] },
+    capabilities: {
+      az_min_deg: 0,
+      az_max_deg: 450,
+      el_min_deg: 0,
+      el_max_deg: 180,
+      resolution_deg: 1,
+      has_park: true,
+    },
+  };
+}
+
 export function source(name: string): SourceStatus {
   return { name, last_ok: null, last_attempt: null, last_error: null, halted: false, message: "" };
 }
@@ -76,7 +92,7 @@ export function settings(locationName: string | null): Settings {
     locationName === null
       ? null
       : { name: locationName, latitude: 0, longitude: 0, elevation_m: 0 };
-  return { location } as unknown as Settings;
+  return { location, devices: [], roles: { preference: {} } } as unknown as Settings;
 }
 
 export interface Snapshot {
@@ -86,7 +102,7 @@ export interface Snapshot {
   settings?: Settings;
   /** Extra GET bodies keyed by full path under `/api/v1`; a path without its query is the fallback. */
   routes?: Record<string, unknown>;
-  /** POST, PATCH, and DELETE replies keyed by path; unlisted ones answer 204. */
+  /** POST, PATCH, PUT, and DELETE replies keyed by path; unlisted ones answer 204. */
   posts?: Record<string, { status: number; body: unknown }>;
 }
 
@@ -113,7 +129,7 @@ function lookup(routes: Record<string, unknown>, path: string): unknown {
   return path in routes ? routes[path] : routes[path.split("?")[0] ?? path];
 }
 
-const MUTATIONS = new Set(["POST", "PATCH", "DELETE"]);
+const MUTATIONS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
 export function stubSnapshot(snapshot: Snapshot = {}): ReturnType<typeof vi.fn> {
   const routes = getRoutes(snapshot);
@@ -167,6 +183,10 @@ export function bodiesPosted(fetchMock: ReturnType<typeof vi.fn>, path: string):
 
 export function bodiesPatched(fetchMock: ReturnType<typeof vi.fn>, path: string): unknown[] {
   return bodiesSent(fetchMock, "PATCH", path);
+}
+
+export function bodiesPut(fetchMock: ReturnType<typeof vi.fn>, path: string): unknown[] {
+  return bodiesSent(fetchMock, "PUT", path);
 }
 
 /** Count requests of one method to a path, for calls that carry no body. */
