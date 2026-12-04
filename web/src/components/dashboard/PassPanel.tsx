@@ -199,7 +199,7 @@ function PreemptDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Cut the running pass short?</AlertDialogTitle>
           <AlertDialogDescription>
-            The automatic pass of {name} will be aborted and recorded as preempted.
+            The automatic pass of {name} will be stopped and recorded as preempted.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

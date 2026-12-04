@@ -462,6 +462,13 @@ A pass the scheduler decided not to run is recorded `skipped` with the reason. A
 automatic pass that the operator or a forced pass cuts short is recorded `aborted` with
 reason `preempted by operator` or `preempted by <satellite>`.
 
+A track stopped while it is `parking` was followed to LOS, so it is recorded `completed`
+with reason `park cut short: <why>`, such as `park cut short: preempted by <satellite>`,
+`park cut short: stopped by operator`, or `park cut short: service stopping`. Every stop
+halts the rotator, so the rest of the park is abandoned and the rotator stays where it
+halted until the next track or a manual command moves it. A track stopped before LOS is
+recorded `aborted` with the stop's reason.
+
 ## Scheduling
 
 The scheduler keeps a table of the passes of every enabled satellite over
@@ -491,13 +498,15 @@ written when its AOS arrives.
 
 The scheduler starts a pass `lead_seconds` before its AOS. A queued pass waits for a
 running manual track and for a rotator that is still parking. A forced pass stops an
-automatic track that is running, recorded `aborted` with reason `preempted by <satellite>`.
+automatic track that is running, recorded `aborted` with reason `preempted by <satellite>`,
+or `completed` with reason `park cut short: preempted by <satellite>` when it is already parking.
 A running forced pass is never stopped this way: a later forced pass that overlaps it is
 `skipped` with reason `overlaps <satellite> (forced, earlier)`.
 The scheduler never stops a manual track; a pass still waiting for one at its LOS is
 `skipped`. An operator can stop an automatic pass to track another with `POST
 /api/v1/track` and `preempt: true`, or `stams track --preempt`; it is recorded `aborted`
-with reason `preempted by operator`. The web dashboard asks before doing this.
+with reason `preempted by operator`, or `completed` with reason `park cut short: preempted
+by operator` when it is already parking. The web dashboard asks before doing this.
 
 `stams schedule force NORAD` forces a satellite's first open pass, and `--aos` picks a
 pass by its AOS. `stams schedule unforce NORAD` withdraws a force; without `--aos` it

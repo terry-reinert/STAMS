@@ -44,7 +44,9 @@ class PassRecord(BaseModel):
         los: Predicted loss of signal.
         max_elevation_deg: Predicted peak elevation.
         outcome: ``completed``, ``aborted``, or ``skipped``; None while the track runs.
-        outcome_reason: Why the track ended; None while it runs.
+            A track stopped while parking is ``completed``.
+        outcome_reason: Why the track ended, such as ``parked`` or ``park cut short:
+            preempted by operator``; None while it runs.
         command_count: Rotator commands sent; None while the track runs.
         retune_count: Radio retunes sent; None while the track runs or when the pass
             tuned no radios.
