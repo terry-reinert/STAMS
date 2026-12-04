@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import tomllib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -460,7 +461,8 @@ def test_cal_out_of_range_prints_the_field_error() -> None:
 def test_cal_requires_both_offsets() -> None:
     result = runner.invoke(app, ["cal", "--down", "700"])
     assert result.exit_code == 2
-    assert "--up" in result.output
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--up" in plain
 
 
 def make_record(outcome: str | None, reason: str | None) -> dict[str, Any]:
