@@ -55,7 +55,7 @@ class _Target(NamedTuple):
 
 
 async def _set_subtone(radio: Radio, device: str, hz: float | None) -> None:
-    """Set or clear the tone, treating a radio without tone support as already clear."""
+    """Set or clear the tone on a tone-capable radio, ignoring a driver that lacks the command."""
     try:
         await radio.set_subtone(hz)
     except NotImplementedError as err:
@@ -137,8 +137,9 @@ class RadioControl:
         """Assign roles to every selected radio, then set modes and the uplink tone.
 
         Each radio gets ``configure`` with its assignment. Each side's VFO gets its
-        catalog mode when one is recognised. The uplink radio gets the transponder's
-        tone when it supports tones, and is cleared when the transponder has none.
+        catalog mode when one is recognised. An uplink radio that supports tones gets
+        the transponder's tone, or a clear when the transponder has none; a radio
+        without tone support gets no tone command.
         """
         for device, assignment in self._assignment.items():
             await self._station.supervisor(device).call(lambda d, a=assignment: d.configure(a))
@@ -157,8 +158,9 @@ class RadioControl:
 
     async def _configure_subtone(self, device: str) -> None:
         hz = self._transponder.subtone_hz
-        if hz is not None and not self._capabilities(device).subtone:
-            _log.warning("%s: cannot set the transponder's %s Hz tone", device, hz)
+        if not self._capabilities(device).subtone:
+            if hz is not None:
+                _log.warning("%s: cannot set the transponder's %s Hz tone", device, hz)
             return
         await self._station.supervisor(device).call(lambda d: _set_subtone(d, device, hz))
 

@@ -161,13 +161,33 @@ async def test_configure_skips_tone_the_uplink_cannot_set(station, selection, si
     assert not any(c.startswith("set_subtone") for c in rig.commands)
 
 
-async def test_configure_ignores_unsupported_subtone_clear(station, selection, sims, caplog):
+async def test_configure_sends_no_tone_clear_to_an_incapable_radio(station, selection, sims):
     rig = sims["rig"]
     rig.capabilities = rig.capabilities.model_copy(update={"subtone": False})
-    caplog.set_level(logging.DEBUG, logger="stams.doppler")
+    calls: list[float | None] = []
+
+    async def refuse(hz: float | None) -> None:
+        calls.append(hz)
+        raise CommandRejected("rig: tone refused")
+
+    rig.set_subtone = refuse
     await RadioControl(station, selection, fm_transponder(subtone_hz=None)).configure()
+    assert calls == []
     assert not any(c.startswith("set_subtone") for c in rig.commands)
-    assert "subtone not supported" in caplog.text
+
+
+async def test_configure_ignores_tone_a_capable_radio_does_not_implement(
+    station, selection, sims, caplog
+):
+    rig = sims["rig"]
+
+    async def missing(hz: float | None) -> None:
+        raise NotImplementedError(f"rig: subtone {hz} not supported")
+
+    rig.set_subtone = missing
+    caplog.set_level(logging.DEBUG, logger="stams.doppler")
+    await RadioControl(station, selection, fm_transponder()).configure()
+    assert "subtone 67.0 not supported" in caplog.text
     assert station.supervisor("rig").health.state is DeviceState.CONNECTED
 
 
@@ -208,6 +228,7 @@ async def test_follower_failure_does_not_stop_primary(control, sims):
     assert sims["rig"].commands == ["set_frequency MAIN 445000000", "set_frequency SUB 145848000"]
     assert sims["sdr"].commands == []
     assert control.retune_count == 2
+    assert info.value.failed_sides == frozenset()
 
 
 async def test_first_failure_is_raised_after_every_device_is_tried(station, control, sims):
@@ -217,6 +238,7 @@ async def test_first_failure_is_raised_after_every_device_is_tried(station, cont
     assert info.value.device == "rig"
     assert isinstance(info.value.cause, CommandRejected)
     assert sims["rig"].commands == ["set_frequency SUB 145848000"]
+    assert sims["sdr"].commands == []
     assert control.retune_count == 1
 
 
@@ -245,13 +267,6 @@ async def test_can_read_follows_vfo_readback(control, sims):
     rig.capabilities = rig.capabilities.model_copy(update={"vfo_readback": False})
     assert control.can_read(Side.DOWNLINK) is False
     assert control.can_read(Side.UPLINK) is False
-
-
-async def test_failed_sides_ignore_a_follower(control, sims):
-    with pytest.raises(RadioError) as info:
-        await control.tune(decision(down_hz=445_000_000))
-    assert info.value.failed_sides == frozenset()
-    assert sims["rig"].commands == ["set_frequency MAIN 445000000", "set_frequency SUB 145848000"]
 
 
 async def test_failed_sides_name_the_primary_downlink(control, sims):
