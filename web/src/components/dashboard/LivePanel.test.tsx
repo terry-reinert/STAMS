@@ -8,6 +8,7 @@ import { StationProvider, useStation } from "@/store";
 import { bodiesPatched, fakeConnector, requestsWith, stubSnapshot } from "@/test/fixtures";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -164,15 +165,15 @@ it("offers park and dismiss after the pass ends", async () => {
 });
 
 it("counts the LOS down every second", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-12-03T12:00:00Z"));
   mount({ ...tracking, los: "2026-12-03T12:10:00Z" });
-  expect(await screen.findByText("LOS 10m 0s")).toBeInTheDocument();
+  await act(() => vi.advanceTimersByTimeAsync(0));
+  expect(screen.getByText("LOS 10m 0s")).toBeInTheDocument();
   act(() => {
     vi.advanceTimersByTime(1000);
   });
   expect(screen.getByText("LOS 9m 59s")).toBeInTheDocument();
-  vi.useRealTimers();
 });
 
 it("ignores nudges while a calibration is pending", async () => {
