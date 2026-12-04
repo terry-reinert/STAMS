@@ -199,6 +199,30 @@ async def test_configure_skips_mode_the_catalog_does_not_name(station, selection
     assert not any(c.startswith("set_mode") for c in sims["rig"].commands + sims["sdr"].commands)
 
 
+async def test_configure_skips_a_mode_the_radio_does_not_offer(station, selection, sims, caplog):
+    sdr = sims["sdr"]
+    sdr.capabilities = sdr.capabilities.model_copy(update={"modes": [Mode.USB, Mode.LSB]})
+    caplog.set_level(logging.WARNING, logger="stams.doppler")
+    control = RadioControl(station, selection, fm_transponder())
+    await control.configure()
+    assert sdr.commands == ["configure downlink=CURRENT"]
+    assert "sdr: does not offer FM; leaving CURRENT in its current mode" in caplog.text
+    assert sims["rig"].commands[1:3] == ["set_mode MAIN FM", "set_mode SUB FM"]
+    assert await control.tune(decision()) == ["rig", "sdr"]
+
+
+async def test_configure_skips_an_uplink_mode_the_radio_does_not_offer(
+    station, selection, sims, caplog
+):
+    rig = sims["rig"]
+    rig.capabilities = rig.capabilities.model_copy(update={"modes": [Mode.USB]})
+    caplog.set_level(logging.WARNING, logger="stams.doppler")
+    await RadioControl(station, selection, fm_transponder()).configure()
+    assert rig.commands == ["configure downlink=MAIN uplink=SUB", "set_subtone 67.0"]
+    assert "rig: does not offer FM; leaving MAIN in its current mode" in caplog.text
+    assert "rig: does not offer FM; leaving SUB in its current mode" in caplog.text
+
+
 async def test_tune_sends_downlink_to_primary_and_followers_and_uplink_once(control, sims):
     tuned = await control.tune(decision())
     assert sims["rig"].commands == ["set_frequency MAIN 436800000", "set_frequency SUB 145848000"]

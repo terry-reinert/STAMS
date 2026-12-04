@@ -22,9 +22,6 @@ from stams.drivers.radio import Mode
 
 type _ToRadio = Callable[[int, float], int]
 
-_SENDS_DOWN = frozenset({TuningMode.FULL, TuningMode.DOWNLINK_ONLY})
-_SENDS_UP = frozenset({TuningMode.FULL, TuningMode.UPLINK_ONLY})
-
 
 @dataclass(frozen=True)
 class Calibration:
@@ -182,10 +179,10 @@ class DopplerController:
         send_up = False
         if f_up_sat is not None:
             f_up_radio = to_radio_uplink(f_up_sat, range_rate_m_s) + self.calibration.up_hz
-            send_up = self._config.tuning in _SENDS_UP and _needs_send(
+            send_up = self._config.tuning.sends_up and _needs_send(
                 self._up, f_up_radio, self._up_threshold
             )
-        send_down = self._config.tuning in _SENDS_DOWN and _needs_send(
+        send_down = self._config.tuning.sends_down and _needs_send(
             self._down, f_down_radio, self._down_threshold
         )
         return TuneDecision(
@@ -223,9 +220,9 @@ class DopplerController:
         """
         if self._config.tuning is TuningMode.OFF:
             return None
-        if self._config.tuning not in _SENDS_DOWN:
+        if not self._config.tuning.sends_down:
             self._down.seed(down_readback)
-        if self._config.tuning not in _SENDS_UP:
+        if not self._config.tuning.sends_up:
             self._up.seed(up_readback)
         side = self._turned_side(range_rate_m_s, down_readback, up_readback)
         if side is Side.DOWNLINK and down_readback is not None:

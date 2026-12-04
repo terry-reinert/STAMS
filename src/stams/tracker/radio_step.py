@@ -20,8 +20,6 @@ from stams.tracker.track import Track
 
 _log = logging.getLogger("stams.tracker")
 
-_SENDS_DOWN = frozenset({TuningMode.FULL, TuningMode.DOWNLINK_ONLY})
-
 type Alert = Callable[[str, str], None]
 
 
@@ -56,7 +54,7 @@ class RadioStep:
         self.doppler = doppler
         self.last: TuneDecision | None = None
         self._retry_seconds = config.radio_retry_seconds
-        self._sends_down = config.tuning in _SENDS_DOWN
+        self._sends_down = config.tuning.sends_down
         self._monotonic = monotonic
         self._alert = alert
         tunes = config.tuning is not TuningMode.OFF

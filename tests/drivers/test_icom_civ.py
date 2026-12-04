@@ -453,8 +453,7 @@ async def test_ic9100_single_role_tone_goes_on_main(rig, make_radio):
 async def test_ic7410_uplink_on_b_gets_the_tone(make_rig, make_radio):
     rig = await make_rig(0x80)
     radio = await make_radio(rig, model=CivModel.IC7410)
-    with pytest.raises(NotImplementedError):
-        await radio.configure(RoleAssignment(roles=[Role.UPLINK], vfos={Role.UPLINK: Vfo.B}))
+    await radio.configure(RoleAssignment(roles=[Role.UPLINK], vfos={Role.UPLINK: Vfo.B}))
     await radio.set_subtone(67.0)
     await radio.set_subtone(None)
     assert rig.received == frames(
@@ -490,13 +489,13 @@ async def test_ic9100_configure_sets_satellite_mode(rig, make_radio, roles, fram
 
 
 @pytest.mark.parametrize("model", [CivModel.IC7410, CivModel.GENERIC])
-async def test_hf_configure_is_not_implemented(make_rig, make_radio, model):
+async def test_models_without_satellite_mode_configure_silently(make_rig, make_radio, model):
     rig = await make_rig(0x80 if model is CivModel.IC7410 else 0x7C)
     radio = await make_radio(rig, model=model)
-    assignment = RoleAssignment(roles=[Role.UPLINK], vfos={Role.UPLINK: Vfo.CURRENT})
-    with pytest.raises(NotImplementedError):
-        await radio.configure(assignment)
+    for roles in ([Role.UPLINK], [Role.UPLINK, Role.DOWNLINK]):
+        await radio.configure(RoleAssignment(roles=roles, vfos=dict.fromkeys(roles, Vfo.CURRENT)))
     assert rig.received == []
+    assert radio.health().state is DeviceState.CONNECTED
 
 
 @pytest.mark.parametrize("hz", [67.0, None])

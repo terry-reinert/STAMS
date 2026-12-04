@@ -412,6 +412,19 @@ def test_doppler_defaults() -> None:
     assert Settings().doppler == cfg
 
 
+@pytest.mark.parametrize(
+    ("mode", "down", "up"),
+    [
+        (TuningMode.FULL, True, True),
+        (TuningMode.DOWNLINK_ONLY, True, False),
+        (TuningMode.UPLINK_ONLY, False, True),
+        (TuningMode.OFF, False, False),
+    ],
+)
+def test_tuning_mode_names_the_links_it_sends(mode: TuningMode, down: bool, up: bool) -> None:
+    assert (mode.sends_down, mode.sends_up) == (down, up)
+
+
 def test_transponder_override_calibration_round_trips_through_toml(tmp_path: Path) -> None:
     override = TransponderOverride(
         uuid="abc", cal_down_hz=-150, cal_up_hz=200, retune_threshold_hz=30

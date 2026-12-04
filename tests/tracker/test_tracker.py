@@ -1,10 +1,11 @@
 """Tests for the pass tracker state machine."""
 
 import asyncio
+import contextlib
 import itertools
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,8 +30,11 @@ from stams.config import (
 from stams.db import open_db
 from stams.doppler.engine import Calibration
 from stams.doppler.frames import from_radio_downlink, to_radio_downlink, to_radio_uplink
+from stams.drivers.civ import decode_frequency, encode_frequency
 from stams.drivers.errors import CommandRejected
+from stams.drivers.hamlib_net import HamlibNetRadio
 from stams.drivers.health import DeviceState
+from stams.drivers.icom_civ import IcomCivRadio
 from stams.drivers.radio import Role, Vfo
 from stams.drivers.rotator import AzEl
 from stams.drivers.sim_radio import SimRadio
@@ -44,6 +48,7 @@ from stams.tracker.history import PassHistory
 from stams.tracker.path import PathMode
 from stams.tracker.status import TrackIdle
 from stams.tracker.tracker import TrackBusy, Tracker, TrackState, TrackStatus
+from tests.drivers.fakes import FakeCivRig, FakeHamlibDaemon
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "celestrak_amateur_sample.csv"
 STATION = Location(name="Boulder", latitude=40.015, longitude=-105.27, elevation_m=1655.0)
@@ -350,11 +355,19 @@ class Rig:
             await self.tick()
 
 
-@pytest.fixture
-async def rig(settings, driver_cls, clock, observer, tmp_path: Path) -> AsyncIterator[Rig]:
-    station = Station(
-        lambda: settings, {"sim_radio": SimRadio}, {"sim": clocked(clock, driver_cls)}
-    )
+@contextlib.asynccontextmanager
+async def started_rig(  # noqa: PLR0913 - keyword-only driver registries
+    settings: Settings,
+    clock: FakeClock,
+    observer: Observer,
+    tmp_path: Path,
+    *,
+    radios: dict[str, type] | None = None,
+    driver_cls: type[SimRotator] = SimRotator,
+) -> AsyncGenerator[Rig]:
+    """Start a station with the sim radio plus ``radios``, and wire a tracker rig to it."""
+    registry = {"sim_radio": SimRadio, **(radios or {})}
+    station = Station(lambda: settings, registry, {"sim": clocked(clock, driver_cls)})
     await station.start()
     db = await open_db(tmp_path / "stams.db")
     hub = EventHub()
@@ -366,6 +379,12 @@ async def rig(settings, driver_cls, clock, observer, tmp_path: Path) -> AsyncIte
             await tracker.stop()
         await station.stop()
         await db.close()
+
+
+@pytest.fixture
+async def rig(settings, driver_cls, clock, observer, tmp_path: Path) -> AsyncIterator[Rig]:
+    async with started_rig(settings, clock, observer, tmp_path, driver_cls=driver_cls) as built:
+        yield built
 
 
 async def test_full_pass_prepositions_tracks_and_parks(rig, satellite, p):
@@ -1469,3 +1488,163 @@ async def test_preposition_skips_radio_selection(rig, fm_satellite, p, monkeypat
     target = await rig.tracker.preposition(fm_satellite, p)
     assert target.azimuth_deg == pytest.approx(p.aos_azimuth_deg)
     assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
+
+
+TEN_METRE_UP_HZ = 29_410_000
+TWO_METRE_DOWN_HZ = 145_910_000
+
+
+def ten_metre_transponder() -> Transponder:
+    return Transponder(
+        uuid="lin-10m",
+        norad_id=25544,
+        description="10 m uplink linear",
+        kind="transponder",
+        uplink_low_hz=TEN_METRE_UP_HZ - 10_000,
+        uplink_high_hz=TEN_METRE_UP_HZ + 10_000,
+        downlink_low_hz=TWO_METRE_DOWN_HZ - 10_000,
+        downlink_high_hz=TWO_METRE_DOWN_HZ + 10_000,
+        uplink_mode="USB",
+        downlink_mode="USB",
+        inverting=False,
+        baud=None,
+        subtone_hz=None,
+        callsign=None,
+        status="active",
+        source="test",
+    )
+
+
+class TuningCivRig(FakeCivRig):
+    """A fake CI-V rig whose frequency reads answer what was last set on the selected VFO."""
+
+    def __init__(self, address: int) -> None:
+        super().__init__(address)
+        self._selected = 0x00
+        self._hz: dict[int, bytes] = {}
+
+    def _default_reply(self, request: bytes) -> bytes:
+        cmd = request[4]
+        if cmd == 0x07:
+            self._selected = request[5]
+        elif cmd == 0x05:
+            self._hz[self._selected] = request[5:10]
+        elif cmd == 0x03:
+            data = self._hz.get(self._selected, encode_frequency(TEN_METRE_UP_HZ))
+            return bytes((0xFE, 0xFE, 0xE0, self.address, 0x03)) + data + b"\xfd"
+        return super()._default_reply(request)
+
+
+def civ_frames(*hex_frames: str) -> list[bytes]:
+    return [bytes.fromhex(f"FEFE80E0{f}FD") for f in hex_frames]
+
+
+def civ_set_hz(frame: bytes) -> int | None:
+    return decode_frequency(frame[5:10]) if frame[4] == 0x05 else None
+
+
+async def test_ic7410_uplink_without_satellite_mode_is_configured_and_tuned(
+    clock, observer, elements, p, tmp_path
+):
+    civ = TuningCivRig(0x80)
+    await civ.start()
+    settings = Settings(
+        devices=[
+            DeviceConfig(name=ROTOR, driver="sim", roles=[Role.ROTATOR]),
+            DeviceConfig(
+                name="vhf",
+                driver="sim_radio",
+                roles=[Role.DOWNLINK],
+                settings={"full_duplex": False, "coverage_mhz": [(144, 148)]},
+            ),
+            DeviceConfig(
+                name="ic7410",
+                driver="icom_civ",
+                roles=[Role.UPLINK],
+                settings={"port": civ.url, "model": "ic7410", "timeout_s": 0.2},
+            ),
+        ]
+    )
+    satellite = make_satellite(elements, transponders=[ten_metre_transponder()])
+    try:
+        radios: dict[str, type] = {"icom_civ": IcomCivRadio}
+        async with started_rig(settings, clock, observer, tmp_path, radios=radios) as rig:
+            status = await rig.tracker.start(satellite, p)
+            assert (status.uplink, status.downlink) == ("ic7410", "vhf")
+            civ.received.clear()
+            rig.clock.set(p.aos - LEAD)
+            await rig.tick()
+            up = to_radio_uplink(TEN_METRE_UP_HZ, rig.range_rate(satellite))
+            assert civ.received == civ_frames(
+                "0700",
+                "060101",
+                "1A0600",
+                "0700",
+                "164200",
+                "0700",
+                "03",
+                "0700",
+                "05" + encode_frequency(up).hex(),
+            )
+            assert rig.radio("vhf").commands[:2] == [
+                "configure downlink=CURRENT",
+                "set_mode CURRENT USB",
+            ]
+
+            rig.clock.set(p.aos)
+            await rig.tick_every_second(30)
+            status = rig.tracker.status
+            assert status.state is TrackState.TRACKING
+            assert status.f_up_radio is not None
+            sent = [hz for hz in map(civ_set_hz, civ.received) if hz is not None]
+            assert len(sent) >= 2
+            assert abs(sent[-1] - status.f_up_radio) <= RetuneThresholds().ssb_hz
+            assert rig.events.of("track.alert") == []
+            assert rig.station.supervisor("ic7410").health.state is DeviceState.CONNECTED
+    finally:
+        await civ.stop()
+
+
+def data_transponder() -> Transponder:
+    return fm_transponder("data-1").model_copy(
+        update={"uplink_mode": "FSK", "downlink_mode": "BPSK", "subtone_hz": None}
+    )
+
+
+async def test_follower_lacking_the_data_mode_is_tuned_without_a_mode_command(
+    clock, observer, elements, p, tmp_path
+):
+    daemon = FakeHamlibDaemon()
+    daemon.accept_any_frequency = True
+    await daemon.start()
+    settings = Settings(
+        devices=[
+            DeviceConfig(name=ROTOR, driver="sim", roles=[Role.ROTATOR]),
+            RADIOS[0],
+            DeviceConfig(
+                name="sdr",
+                driver="hamlib_net",
+                roles=[Role.DOWNLINK],
+                settings={"port": daemon.port, "profile": "sdrpp", "coverage_mhz": [(430, 440)]},
+            ),
+        ]
+    )
+    satellite = make_satellite(elements, transponders=[data_transponder()])
+    try:
+        radios: dict[str, type] = {"hamlib_net": HamlibNetRadio}
+        async with started_rig(settings, clock, observer, tmp_path, radios=radios) as rig:
+            status = await rig.tracker.start(satellite, p)
+            assert (status.downlink, status.followers) == ("rig", ["sdr"])
+            rig.clock.set(p.aos - LEAD)
+            await rig.tick()
+            down = to_radio_downlink(DOWN_HZ, rig.range_rate(satellite))
+            assert "set_mode MAIN DATA" in rig.radio("rig").commands
+            assert daemon.received == [f"F {down}\n".encode()]
+
+            rig.clock.set(p.aos)
+            await rig.tick_every_second(10)
+            assert len(daemon.received) > 2
+            assert all(line.startswith(b"F ") for line in daemon.received)
+            assert rig.events.of("track.alert") == []
+    finally:
+        await daemon.stop()

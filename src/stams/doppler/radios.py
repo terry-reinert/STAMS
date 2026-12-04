@@ -191,10 +191,12 @@ class RadioControl:
         """Assign roles to the selected radios, then set their modes and the uplink tone.
 
         Each radio gets ``configure`` with its assignment. Each side's VFO gets its
-        catalog mode when one is recognised. An uplink radio that supports tones gets
-        the transponder's tone, or a clear when the transponder has none; a radio
-        without tone support gets no tone command. Every radio is tried even after
-        one fails; a radio stops at its own first failed command.
+        catalog mode when one is recognised and the radio offers it; a mode the radio
+        does not offer is skipped with a warning, and the radio is still tuned. An
+        uplink radio that supports tones gets the transponder's tone, or a clear when
+        the transponder has none; a radio without tone support gets no tone command.
+        Every radio is tried even after one fails; a radio stops at its own first
+        failed command.
 
         Args:
             devices: Radios to configure; every selected radio when None.
@@ -229,6 +231,11 @@ class RadioControl:
         if mode is None:
             return
         vfo = self._vfo(device, side)
+        if mode not in self._capabilities(device).modes:
+            _log.warning(
+                "%s: does not offer %s; leaving %s in its current mode", device, mode.name, vfo.name
+            )
+            return
         await self._call(device, lambda d: d.set_mode(vfo, mode))
 
     async def _configure_subtone(self, device: str) -> None:

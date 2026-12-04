@@ -175,6 +175,16 @@ class TuningMode(StrEnum):
     UPLINK_ONLY = "uplink_only"
     OFF = "off"
 
+    @property
+    def sends_down(self) -> bool:
+        """Whether this mode retunes the downlink."""
+        return self in {TuningMode.FULL, TuningMode.DOWNLINK_ONLY}
+
+    @property
+    def sends_up(self) -> bool:
+        """Whether this mode retunes the uplink."""
+        return self in {TuningMode.FULL, TuningMode.UPLINK_ONLY}
+
 
 class MasterDial(StrEnum):
     """Which link an operator's dial turn drives."""

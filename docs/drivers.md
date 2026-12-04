@@ -251,7 +251,7 @@ bytes, two digits per byte, least significant byte first: 145.800 MHz is
 | `get_mode` | `07 <vfo>`, then `04`, reading the mode byte |
 | `set_ptt` | `1C 00 01` or `1C 00 00` |
 | `set_subtone` | On the uplink band: `1B 00` with three BCD bytes of tenths of a hertz, big-endian (67.0 Hz is `00 06 70`), then `16 42 01`; `None` sends `16 42 00` |
-| `configure` | `16 5A 01` when the radio holds both roles, `16 5A 00` for one; `ic9100` only |
+| `configure` | `16 5A 01` when the radio holds both roles, `16 5A 00` for one, on `ic9100`; nothing on `ic7410` and `generic` |
 
 Every command on a VFO sends its `07 <vfo>` first, even when that VFO is already
 selected, so a band chosen at the front panel during a pass never redirects a write.
@@ -296,8 +296,6 @@ Notes:
 - `get_mode` does not read the `1A 06` data flag, so a data mode reads back as USB. A
   mode STAMS has no name for, such as RTTY or DV, raises `CommandRejected`, so the
   device stays connected instead of faulting.
-- `configure` raises `NotImplementedError` on `ic7410` and `generic`; the radio control
-  layer ignores it.
 - On `ic9100`, the driver warns once per connection when SUB reads back more than
   1 kHz away from the last frequency STAMS set on SUB. The radio's own MAIN/SUB
   tracking is then probably on, and it must be turned off.
@@ -346,6 +344,13 @@ downlink role.
      `CommandRejected` reading `<name>: not supported`.
    - Let I/O errors propagate (`OSError`, `TimeoutError`) for link faults. Do not
      catch them to return a default.
+   - A radio's `configure` never raises `NotImplementedError`. It does what the radio
+     supports, such as switching satellite mode, and skips the rest: a radio without
+     satellite mode sends nothing. A refusal or link fault from `configure` keeps
+     STAMS from tuning that radio until a retry succeeds.
+   - List in `capabilities.modes` only the modes `set_mode` accepts. STAMS sends a pass's
+     mode only when the radio lists it; otherwise it logs a warning, leaves the mode as
+     it is, and tunes the radio anyway.
 4. **`health()` is synchronous and returns cached state.** Update the cached
    `DeviceHealth` as `connect()`, `close()`, and calls succeed or fail. `health()`
    never touches the link.

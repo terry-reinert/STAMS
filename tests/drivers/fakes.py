@@ -18,6 +18,8 @@ class FakeHamlibDaemon:
         close_without_rprt: When true, the connection is closed on the first request.
         stream_junk: When true, endless non-RPRT lines are sent in answer to a request.
         line_ending: Line terminator used in replies.
+        accept_any_frequency: When true, an ``F`` request with no entry is answered
+            ``RPRT 0``.
     """
 
     def __init__(self, replies: dict[str, str] | None = None, *, chk_vfo: int = 0) -> None:
@@ -30,6 +32,7 @@ class FakeHamlibDaemon:
         self.close_without_rprt = False
         self.stream_junk = False
         self.line_ending = "\n"
+        self.accept_any_frequency = False
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
 
@@ -61,9 +64,13 @@ class FakeHamlibDaemon:
                 await self._stream_junk(writer)
                 return
             command = line.decode().strip().removeprefix("+")
-            reply = self.replies.get(command, "RPRT -1\n")
+            unknown = "RPRT 0\n" if self._accepts(command) else "RPRT -1\n"
+            reply = self.replies.get(command, unknown)
             writer.write(reply.replace("\n", self.line_ending).encode())
             await writer.drain()
+
+    def _accepts(self, command: str) -> bool:
+        return self.accept_any_frequency and command.startswith("F ")
 
     @staticmethod
     async def _stream_junk(writer: asyncio.StreamWriter) -> None:

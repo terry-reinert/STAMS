@@ -493,10 +493,8 @@ class IcomCivRadio:
         """Turn satellite mode on when the radio holds both roles, and off for one.
 
         Also records the uplink band :meth:`set_subtone` uses: SUB for both roles, else
-        the VFO of the one role. The band is recorded on every model.
-
-        Raises:
-            NotImplementedError: If the model has no satellite mode.
+        the VFO of the one role. The band is recorded on every model. A model without
+        satellite mode sends nothing.
         """
         both = {Role.UPLINK, Role.DOWNLINK} <= set(assignment.roles)
         if both:
@@ -504,7 +502,7 @@ class IcomCivRadio:
         else:
             self._uplink_vfo = next(iter(assignment.vfos.values()), Vfo.CURRENT)
         if not self._profile.sat_mode:
-            raise NotImplementedError(f"{self.name}: {self._model} has no satellite mode")
+            return
         await self._guarded(lambda: self._send(_SAT_MODE, b"\x01" if both else b"\x00"))
 
     def health(self) -> DeviceHealth:
