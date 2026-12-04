@@ -321,10 +321,22 @@ class Tracker:
             await self._finish(TrackState.DONE, "held at LOS")
 
     async def _parking(self, track: _Track) -> None:
+        """Park the rotator; a refused park still completes the pass, which is over."""
         control = track.control
-        if control is not None and not await self._guard(control, control.park):
+        reason = "parked"
+        if control is None:
+            await self._finish(TrackState.DONE, reason)
             return
-        await self._finish(TrackState.DONE, "parked")
+
+        async def park() -> None:
+            nonlocal reason
+            try:
+                await control.park()
+            except CommandRejected as err:
+                reason = f"park refused: {err}"
+
+        if await self._guard(control, park):
+            await self._finish(TrackState.DONE, reason)
 
     async def _guard(
         self, control: RotatorControl, action: Callable[[], Awaitable[object]]

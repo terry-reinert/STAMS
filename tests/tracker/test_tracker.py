@@ -792,3 +792,24 @@ async def test_rejected_command_while_tracking_aborts(rig, satellite, p):
     assert tracker.status.state is TrackState.ABORTED
     assert tracker.status.reason == "elevation out of range"
     assert (await rig.history.recent())[0].outcome_reason == "elevation out of range"
+
+
+@pytest.mark.parametrize("driver_cls", [Flaky])
+async def test_refused_park_completes_the_pass(rig, satellite, p):
+    tracker, sim = rig.tracker, rig.sim
+    assert isinstance(sim, Flaky)
+    await tracker.start(satellite, p)
+    rig.clock.set(p.los - SECOND)
+    await rig.tick()
+    await rig.tick()
+    rig.clock.set(p.los)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    sim.fail_set = CommandRejected("home outside limits")
+    await rig.tick()
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "park refused: home outside limits"
+    record = (await rig.history.recent())[0]
+    assert record.outcome == "completed"
+    assert record.outcome_reason == "park refused: home outside limits"
