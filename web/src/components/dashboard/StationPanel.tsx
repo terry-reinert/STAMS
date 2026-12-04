@@ -42,7 +42,7 @@ function sourceText(source: SourceStatus, now: Date): string {
   if (source.last_error !== null) {
     return `error: ${source.last_error}`;
   }
-  return `ok ${formatAge(source.last_ok, now)}`;
+  return source.last_ok === null ? "never run" : `ok ${formatAge(source.last_ok, now)}`;
 }
 
 function SourceRow({ source }: { source: SourceStatus }) {
