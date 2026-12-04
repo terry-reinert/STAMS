@@ -24,6 +24,7 @@ const pass: PassRecord = {
   outcome_reason: "los",
   command_count: 410,
   retune_count: 12,
+  frames: 0,
 };
 
 it("shows a pass with devices, truncated transponder, and outcome", async () => {

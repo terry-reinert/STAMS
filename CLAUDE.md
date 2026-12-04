@@ -42,9 +42,9 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 
 - `src/stams/` package (src layout, `uv_build` backend)
 - `src/stams/catalog/` element-set models and OMM/TLE parsers (Alpha-5 catalog numbers)
-- `src/stams/config.py` settings models, `stams.toml` load and atomic save, driver and device-reference validation
+- `src/stams/config.py` settings models, `stams.toml` load and atomic save, driver and device-reference validation, and `validate_decoders` for `[[decoders]]` names and drivers
 - `src/stams/errors.py` `field_path`, `FieldError`, and `ConfigError`: the one field-path format behind every 422 body
-- `src/stams/db.py` SQLite connection setup and schema
+- `src/stams/db.py` SQLite connection setup and schema, dropping an unused first-draft `telemetry` table on open
 - `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status; writes serialized by one lock, and each source's records replaced wholesale
 - `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL callsign fill-in, operator overrides, search, and `configs` giving each configured satellite's settings by catalog number
 - `src/stams/sources/base.py` source protocols, `SourceHalted`, `SourceUnavailable`, and the cached polite HTTP fetcher
@@ -73,6 +73,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/telemetry/kiss.py` KISS codec: `encode` and the incremental `KissDecoder`, which keeps the whole command byte, drops a frame with an invalid escape and counts it in `dropped`, and forgets partial input on `reset`
 - `src/stams/telemetry/base.py` `RawFrame` (decoder timestamp or receipt time, and the frame bytes) and the `TelemetrySource` protocol: `connect`, `close`, an uncapped cancellable `read` raising `ConnectionError` or `OSError` when the link ends, and cached `health`
 - `src/stams/telemetry/kiss_tcp.py` `kiss_tcp` source over a decoder's KISS TCP port: a timestamp frame stamps the next data frame, the port nibble is ignored, other commands are skipped, and `connect` forgets partial input
+- `src/stams/telemetry/store.py` `TelemetryStore` writing each received frame to the `telemetry` table with its pass and catalog number (both null outside a pass) and `recent` returning `TelemetryRecord`s newest first, optionally for one pass; the raw bytes are served as lowercase hex
 - `src/stams/telemetry/sim.py` `sim` source emitting numbered frames on an injectable sleep and clock
 - `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`
 - `src/stams/predict/propagate.py` skyfield propagation, look angles, and range rate (positive when receding)
@@ -85,7 +86,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/tracker/watchdog.py` `MotionWindow` of timed readbacks, and `StallWatchdog` tripping on no progress or failed readbacks, with `arrived` within `stall_deg`
 - `src/stams/tracker/park.py` `ParkSettle` verifying a park with an unreported home by motion: moved past `stall_min_motion_deg`, then still for 2 s, else unverified after `stall_seconds`
 - `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband; `park` making the driver's reported home the commanded position
-- `src/stams/tracker/history.py` `PassHistory` recording each tracked pass, its transponder, devices by role (followers as `follower:<name>`), outcome, and retune count in the `passes` table, and `skip` recording a pass the scheduler did not run as `skipped`
+- `src/stams/tracker/history.py` `PassHistory` recording each tracked pass, its transponder, devices by role (followers as `follower:<name>`), outcome, retune count, and stored telemetry frame count in the `passes` table, and `skip` recording a pass the scheduler did not run as `skipped`
 - `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan, its transponder (named, else the default), and unless `with_radios=False` that transponder's `RadioControl` and `DopplerController` with calibration and retune threshold
 - `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` model with transponder, radios, frequencies, calibration offsets, retune count, and tuning mode, `TrackBusy`, `TrackIdle`, and `TrackOrigin` (`manual` or `scheduler`, carried as `origin` on the status)
 - `src/stams/tracker/snapshot.py` `snapshot` building a `TrackStatus` from the tracker's track, radio step, and readings

@@ -5,7 +5,7 @@ STAMS keeps everything in one data directory:
 | Path | Contents |
 | --- | --- |
 | `stams.toml` | Settings, described below |
-| `stams.db` | SQLite database of element sets, transponders, and source status |
+| `stams.db` | SQLite database of element sets, transponders, source status, pass history, and received telemetry frames |
 | `cache/` | Downloaded source files, one `<key>.txt` per feed |
 
 `stams serve` uses the default data directory unless you pass `--data-dir`:
@@ -53,6 +53,7 @@ Applying a change restarts only what the change touches:
 | --- | --- |
 | `[location]` | Pass prediction uses the new position |
 | `[[sources]]` | The source refresh loop is rebuilt with the new sources |
+| `[[decoders]]` | Only decoders whose table was added, removed, or changed reconnect; the others stay connected |
 | `[[devices]]` | Only devices whose table was added, removed, or changed reconnect; the others stay connected |
 | `[roles.preference]` | Used for the next role selection; no device reconnects |
 | `[tracker]` | Used from the next track; a running track keeps the values it started with |
@@ -393,6 +394,37 @@ One table per element or transponder source. A fresh install lists all five.
 
 See [data-sources.md](data-sources.md) for what each source fetches and how often.
 `GET /api/v1/schema/sources` returns the settings schema of every installed source.
+
+## `[[decoders]]`
+
+One table per external decoder, such as gr-satellites or Direwolf, that STAMS receives
+telemetry frames from. None are configured by default. Each frame is stored with the
+pass being tracked when it arrived, if any, and the history lists how many frames each
+pass collected.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Unique name; stored with every frame the decoder delivers |
+| `driver` | required | Telemetry source plugin name |
+| `enabled` | `true` | Whether STAMS connects to the decoder |
+| `settings` | `{}` | Driver-specific settings table |
+
+| Driver | Settings and defaults |
+| --- | --- |
+| `kiss_tcp` | `host = "127.0.0.1"`, `port = 8100` (gr-satellites' `--kiss_server` default; Direwolf's KISS port is 8001), `timeout_s = 5.0` |
+| `sim` | `interval_s = 10.0`, `length = 32` |
+
+`GET /api/v1/schema/decoders` returns the settings schema of every installed driver.
+
+```toml
+[[decoders]]
+name = "gr-satellites"
+driver = "kiss_tcp"
+
+[decoders.settings]
+host = "127.0.0.1"
+port = 8100
+```
 
 ## `[scheduler]`
 

@@ -316,6 +316,7 @@ export interface PassRecord {
   outcome_reason: string | null;
   command_count: number | null;
   retune_count: number | null;
+  frames: number;
 }
 
 export interface FieldError {
