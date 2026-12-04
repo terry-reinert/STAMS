@@ -478,3 +478,17 @@ def test_calibration_offsets_at_50_khz_are_accepted(value: int) -> None:
     satellite = SatelliteConfig(norad_id=1, cal_down_hz=value, cal_up_hz=value)
     override = TransponderOverride(uuid="x", cal_down_hz=value, cal_up_hz=value)
     assert (satellite.cal_down_hz, override.cal_up_hz) == (value, value)
+
+
+@pytest.mark.parametrize(
+    "entry", ["http://station", "station:8730", "*", "*.lan", "", "st ation", "station/x"]
+)
+def test_allowed_hosts_rejects_non_hostnames_naming_the_entry(entry: str) -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        Settings.model_validate({"server": {"allowed_hosts": ["station.lan", entry]}})
+    assert ConfigError.from_validation(excinfo.value).field == "server.allowed_hosts[1]"
+
+
+@pytest.mark.parametrize("entry", ["station", "Station.LAN", "station.lan.", "192.168.1.5", "::1"])
+def test_allowed_hosts_accepts_hostnames_and_addresses(entry: str) -> None:
+    assert Settings.model_validate({"server": {"allowed_hosts": [entry]}})

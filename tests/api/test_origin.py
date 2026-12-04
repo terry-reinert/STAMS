@@ -9,7 +9,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from stams.api.app import create_app
-from stams.api.origin import origins_match
+from stams.api.origin import allowed_host_names, origins_match
 from stams.service import Service
 
 URL = "/api/v1/devices/rot/park"
@@ -197,3 +197,29 @@ def test_default_ports_and_case_are_normalised(origin: str, host: str) -> None:
 )
 def test_mismatches_are_detected(origin: str, host: str) -> None:
     assert not origins_match(origin, host)
+
+
+@pytest.mark.parametrize("bind", ["::1", "[::1]"])
+def test_ipv6_bind_allows_loopback_names_only(bind: str) -> None:
+    assert allowed_host_names(bind, []) == {"localhost", "127.0.0.1", "::1"}
+
+
+def test_lan_address_bind_adds_that_address() -> None:
+    names = allowed_host_names("192.168.1.5", ["Station.lan."])
+    assert names == {"localhost", "127.0.0.1", "::1", "192.168.1.5", "station.lan"}
+
+
+def test_wildcard_bind_accepts_any_host_until_hosts_are_listed() -> None:
+    assert allowed_host_names("0.0.0.0", []) is None
+    assert allowed_host_names("::", ["station"]) == {"localhost", "127.0.0.1", "::1", "station"}
+
+
+def test_allowed_hosts_change_applies_to_next_request(tmp_path: Path) -> None:
+    (tmp_path / "stams.toml").write_text(ROT)
+    service = Service(tmp_path)
+    headers = {"Host": "station.lan:8730"}
+    with TestClient(create_app(service), headers={"host": "localhost"}) as client:
+        assert client.get("/api/v1/devices", headers=headers).status_code == 403
+        server = service.settings.server.model_copy(update={"allowed_hosts": ["station.lan"]})
+        service.settings = service.settings.model_copy(update={"server": server})
+        assert client.get("/api/v1/devices", headers=headers).status_code == 200

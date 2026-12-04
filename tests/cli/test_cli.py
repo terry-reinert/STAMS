@@ -604,8 +604,18 @@ def test_serve_warns_on_non_loopback_bind(tmp_path: Path, fake_uvicorn: _FakeUvi
         "Warning: STAMS has no authentication; binding to 0.0.0.0 exposes "
         "control of your station to the network." in result.stderr
     )
+    assert "exposed to DNS rebinding" in result.stderr
     assert fake_uvicorn.calls[0]["host"] == "0.0.0.0"
     assert fake_uvicorn.calls[0]["port"] == 8730
+
+
+def test_serve_omits_rebinding_warning_when_hosts_are_listed(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn
+) -> None:
+    (tmp_path / "stams.toml").write_text('[server]\nallowed_hosts = ["station.lan"]\n')
+    result = runner.invoke(app, ["serve", "--bind", "0.0.0.0:8730", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "DNS rebinding" not in result.stderr
 
 
 def test_serve_names_the_web_ui_when_it_is_built(

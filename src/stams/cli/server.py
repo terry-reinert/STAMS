@@ -106,6 +106,11 @@ def configure_logging() -> None:
     logger.addHandler(handler)
 
 
+def _saved_allowed_hosts(service: Service) -> list[str]:
+    path = service.settings_path
+    return load_settings(path).server.allowed_hosts if path.exists() else []
+
+
 def run_server(service: Service, bind: str) -> None:
     """Serve ``service`` over HTTP, warning when the bind address is not loopback."""
     configure_logging()
@@ -114,6 +119,12 @@ def run_server(service: Service, bind: str) -> None:
         typer.echo(
             f"Warning: STAMS has no authentication; binding to {host} exposes "
             "control of your station to the network.",
+            err=True,
+        )
+    if host in WILDCARD_HOSTS and not _saved_allowed_hosts(service):
+        typer.echo(
+            "Warning: with a wildcard bind and no server.allowed_hosts, the station accepts "
+            "any Host header and is exposed to DNS rebinding.",
             err=True,
         )
     wildcard = host in WILDCARD_HOSTS

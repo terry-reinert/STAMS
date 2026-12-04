@@ -1,16 +1,18 @@
 """Settings schema and the ``stams.toml`` round trip."""
 
 import contextlib
+import ipaddress
 import os
 import sys
 import tomllib
 from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import tomli_w
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -228,11 +230,24 @@ class DopplerConfig(_StrictModel):
     radio_retry_seconds: float = Field(default=10.0, gt=0)
 
 
+def _bare_host(value: str) -> str:
+    """Accept a hostname or IP literal; refuse a scheme, port, path, or wildcard."""
+    name = value.strip("[]")
+    with contextlib.suppress(ValueError):
+        ipaddress.ip_address(name)
+        return value
+    labels = name.rstrip(".").split(".")
+    if not all(label and label.replace("-", "").isalnum() for label in labels):
+        msg = f"{value!r} is not a bare hostname or IP address; no scheme, port, or wildcard"
+        raise ValueError(msg)
+    return value
+
+
 class ServerConfig(_StrictModel):
     """HTTP server settings."""
 
     bind: str = "127.0.0.1:8730"
-    allowed_hosts: list[str] = Field(default_factory=list)
+    allowed_hosts: list[Annotated[str, AfterValidator(_bare_host)]] = Field(default_factory=list)
 
 
 class PttPolicy(StrEnum):
