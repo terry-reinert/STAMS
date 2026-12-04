@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
@@ -197,14 +197,18 @@ function scheduleOf(
   );
 }
 
-it("shows queued forced and skipped badges", () => {
+it("shows queued and forced badges, queued with the accent outline", () => {
   mount(null, vi.fn(), null, scheduleOf([first, "queued"], [second, "forced"]));
-  let rows = screen.getAllByRole("option");
+  const rows = screen.getAllByRole("option");
   expect(rows[0]).toHaveTextContent("QUEUED");
   expect(rows[1]).toHaveTextContent("FORCED");
-  cleanup();
+  expect(screen.getByText("QUEUED").className).toContain("text-accent");
+  expect(screen.getByText("QUEUED").className).toContain("border-accent-edge");
+});
+
+it("shows a skipped badge on the skipped row only", () => {
   mount(null, vi.fn(), null, scheduleOf([first, "skipped", "overlap"]));
-  rows = screen.getAllByRole("option");
+  const rows = screen.getAllByRole("option");
   expect(rows[0]).toHaveTextContent("SKIPPED");
   expect(rows[1]).not.toHaveTextContent("SKIPPED");
 });

@@ -57,7 +57,11 @@ function transponderText(pass: Pass, satellites: Record<number, SatelliteOut>): 
 function ScheduleBadge({ scheduled }: { scheduled: ScheduledPass | undefined }) {
   switch (scheduled?.status) {
     case "queued":
-      return <Badge variant="outline">QUEUED</Badge>;
+      return (
+        <Badge variant="outline" className="border-accent-edge text-accent">
+          QUEUED
+        </Badge>
+      );
     case "forced":
       return <Badge>FORCED</Badge>;
     case "skipped":

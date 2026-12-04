@@ -106,6 +106,16 @@ export function useTrack(): TrackStatus | null {
   return value;
 }
 
+/** The state without the track, memoized so a track tick leaves it as it was. */
+function useStationView(state: StationState): StationView {
+  const { devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected } =
+    state;
+  return useMemo(
+    () => ({ devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected }),
+    [devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected],
+  );
+}
+
 interface ProviderProps {
   children: ReactNode;
   connect?: typeof connectEvents;
@@ -212,12 +222,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     }
   }, [state.settingsVersion]);
 
-  const { track, devices, sources, log, catalogVersion, settingsVersion, scheduleVersion } = state;
-  const { connected } = state;
-  const view = useMemo(
-    () => ({ devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected }),
-    [devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected],
-  );
+  const view = useStationView(state);
   const value = useMemo(
     () => ({ state: view, settled, settings, refresh, setTrack, reloadSettings }),
     [view, settled, settings, refresh, setTrack, reloadSettings],
@@ -225,7 +230,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
 
   return (
     <Context value={value}>
-      <TrackContext value={track}>{children}</TrackContext>
+      <TrackContext value={state.track}>{children}</TrackContext>
     </Context>
   );
 }
