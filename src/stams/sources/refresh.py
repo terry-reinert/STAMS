@@ -31,6 +31,13 @@ def _blank_status(name: str) -> SourceStatus:
     )
 
 
+def _raise_if_cancelling() -> None:
+    """Raise ``CancelledError`` if the current task has a cancellation still pending."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError
+
+
 class RefreshLoop:
     """Runs each source on its interval and records the outcome in the store."""
 
@@ -148,7 +155,13 @@ class RefreshLoop:
     async def _run_isolated(
         self, source: ElementSource | TransponderSource, now: datetime, *, only_if_due: bool
     ) -> None:
-        """Run one source under its lock; log and swallow any failure."""
+        """Run one source under its lock; log and swallow any failure.
+
+        Raises:
+            asyncio.CancelledError: The task was cancelled during the run, including when
+                the fetch replaced the cancellation with an error, as a task group that
+                fails while it is cancelled does.
+        """
         try:
             async with self._lock(source.name):
                 status = await self._status(source.name)
@@ -157,6 +170,7 @@ class RefreshLoop:
                 await self._run_source(source, now)
         except Exception:
             _LOG.exception("refresh of source %s failed", source.name)
+        _raise_if_cancelling()
 
     async def run_once(self, now: datetime) -> None:
         """Run every source that is not halted and whose interval has elapsed."""
