@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { get } from "@/api/client";
 import type { Pass } from "@/api/types";
 import { filterPasses } from "@/lib/passes";
-import { useStation } from "@/store";
+import { useStation, useTrack } from "@/store";
 
 interface PassesOptions {
   hours: number;
@@ -30,7 +30,7 @@ export function usePasses({ hours, minElevation }: PassesOptions): PassesResult 
   const [error, setError] = useState<string | null>(null);
   const [reloads, setReloads] = useState(0);
   const reload = useCallback(() => setReloads((count) => count + 1), []);
-  const trackState = state.track?.state;
+  const trackState = useTrack()?.state;
   const finished = trackState === "done" || trackState === "aborted" ? trackState : null;
 
   // `reloads`, the version counters, and `finished` are triggers, not inputs.

@@ -2,8 +2,8 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { StationEvent } from "@/api/types";
-import { StationProvider, useStation } from "@/store";
-import { callsTo, device, fakeConnector, settings, stubSnapshot } from "@/test/fixtures";
+import { StationProvider, useStation, useTrack } from "@/store";
+import { callsTo, device, fakeConnector, settings, stubSnapshot, track } from "@/test/fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -42,6 +42,10 @@ function health(name: string, state: string): StationEvent {
     time: "2026-12-03T00:00:00Z",
     data: { name, state, message: "", since: "", last_value: null },
   };
+}
+
+function TrackOnly() {
+  return <span data-testid="track">{useTrack()?.state ?? "none"}</span>;
 }
 
 let refreshNow: () => Promise<void> = () => Promise.resolve();
@@ -147,6 +151,36 @@ it("refetches after a flight that a reconnect interrupts", async () => {
   await act(async () => release());
   await waitFor(() => expect(callsTo(fetchMock, "/api/v1/track")).toBe(3));
   await act(async () => release());
+});
+
+it("does not re-render station consumers on a track tick", async () => {
+  stubSnapshot({ devices: [device("rig", "connected")] });
+  let stationRenders = 0;
+  function StationOnly() {
+    useStation();
+    stationRenders += 1;
+    return null;
+  }
+  const connector = fakeConnector();
+  render(
+    <StationProvider connect={connector.connect}>
+      <Probe />
+      <StationOnly />
+      <TrackOnly />
+    </StationProvider>,
+  );
+  await waitFor(() => expect(screen.getByTestId("track")).toHaveTextContent("idle"));
+  await waitFor(() => expect(screen.getByTestId("rig")).toHaveTextContent("connected"));
+  const before = stationRenders;
+  act(() => {
+    connector.options().onEvent({
+      type: "track.tick",
+      time: "2026-12-03T00:00:00Z",
+      data: track("tracking"),
+    });
+  });
+  expect(screen.getByTestId("track")).toHaveTextContent("tracking");
+  expect(stationRenders).toBe(before);
 });
 
 it("reloads settings and devices when settings change", async () => {

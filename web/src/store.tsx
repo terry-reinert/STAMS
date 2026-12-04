@@ -1,4 +1,13 @@
-import { createContext, use, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode } from "react";
 
 import { get } from "@/api/client";
@@ -65,8 +74,11 @@ function reduce(state: StationState, action: Action): StationState {
   }
 }
 
+/** The station state without the track, which changes on every tick and has `useTrack`. */
+export type StationView = Omit<StationState, "track">;
+
 interface StationContext {
-  state: StationState;
+  state: StationView;
   settings: Settings | null;
   refresh: () => Promise<void>;
   /** Replace the track status with an API reply that no event announces. */
@@ -75,11 +87,21 @@ interface StationContext {
 }
 
 const Context = createContext<StationContext | null>(null);
+const TrackContext = createContext<TrackStatus | null | undefined>(undefined);
 
 export function useStation(): StationContext {
   const value = use(Context);
   if (value === null) {
     throw new Error("useStation must be used inside a StationProvider");
+  }
+  return value;
+}
+
+/** The running track's status, or null before the first snapshot lands. */
+export function useTrack(): TrackStatus | null {
+  const value = use(TrackContext);
+  if (value === undefined) {
+    throw new Error("useTrack must be used inside a StationProvider");
   }
   return value;
 }
@@ -185,7 +207,19 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     ]).catch(reportError);
   }, [state.settingsVersion, reloadSettings]);
 
+  const { track, devices, sources, log, catalogVersion, settingsVersion, connected } = state;
+  const view = useMemo(
+    () => ({ devices, sources, log, catalogVersion, settingsVersion, connected }),
+    [devices, sources, log, catalogVersion, settingsVersion, connected],
+  );
+  const value = useMemo(
+    () => ({ state: view, settings, refresh, setTrack, reloadSettings }),
+    [view, settings, refresh, setTrack, reloadSettings],
+  );
+
   return (
-    <Context value={{ state, settings, refresh, setTrack, reloadSettings }}>{children}</Context>
+    <Context value={value}>
+      <TrackContext value={track}>{children}</TrackContext>
+    </Context>
   );
 }

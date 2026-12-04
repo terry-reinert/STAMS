@@ -13,7 +13,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { reportError } from "@/lib/toast";
-import { useStation } from "@/store";
+import { useStation, useTrack } from "@/store";
 
 const PAGES = [
   { to: "/", label: "Dashboard" },
@@ -26,7 +26,8 @@ export function CommandPalette() {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const { state } = useStation();
-  const tracking = state.track !== null && ACTIVE_STATES.has(state.track.state);
+  const track = useTrack();
+  const tracking = track !== null && ACTIVE_STATES.has(track.state);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
