@@ -31,12 +31,17 @@ def test_north_crossing_pass_uses_overlap_on_450_rotator():
 def test_high_pass_flips_on_180_elevation_rotator():
     plan = plan_path([170, 175, 180, 185, 190], [10, 50, 85, 50, 10], G5500, 75)
     assert plan.mode is PathMode.FLIP
-    assert plan.commanded(180, 85) == AzEl(azimuth_deg=0, elevation_deg=95)
+    assert plan.commanded(180, 85) == AzEl(azimuth_deg=360, elevation_deg=95)
 
 
 def test_north_crossing_without_overlap_or_flip_marks_crosses_stop():
     plan = plan_path([350, 0, 10], [10, 30, 10], AZ360, 75)
     assert plan.mode is PathMode.NORMAL and plan.crosses_stop
+
+
+def test_flip_track_crossing_north_uses_overlap_window():
+    plan = plan_path([170, 175, 180, 185, 190], [10, 50, 85, 50, 10], G5500, 75)
+    assert [plan.commanded(a, 0).azimuth_deg for a in (170, 180, 190)] == [350, 360, 370]
 
 
 def test_flip_that_would_cross_the_stop_falls_back_to_normal():
@@ -70,10 +75,6 @@ def tracks(draw):
     return azimuths, elevations
 
 
-def _flipped_track_crosses_360(azimuths: list[float]) -> bool:
-    return max(unwrap([(a + 180) % 360 for a in azimuths])) > 360
-
-
 @given(tracks())
 def test_overlap_and_flip_never_jump(track):
     azimuths, elevations = track
@@ -82,8 +83,6 @@ def test_overlap_and_flip_never_jump(track):
         commanded = [plan.commanded(a, e) for a, e in zip(azimuths, elevations, strict=True)]
         assert all(0 <= c.elevation_deg <= 180 for c in commanded)
         if plan.mode is PathMode.NORMAL:
-            continue
-        if plan.mode is PathMode.FLIP and _flipped_track_crosses_360(azimuths):
             continue
         for i in range(1, len(azimuths)):
             raw = abs((azimuths[i] - azimuths[i - 1] + 180) % 360 - 180)

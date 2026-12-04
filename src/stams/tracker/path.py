@@ -24,21 +24,24 @@ class PathPlan:
     Attributes:
         mode: Normal pointing, azimuth overlap past north, or an elevation flip.
         crosses_stop: Normal mode only: the track passes through the end stop.
-        wrap_below_deg: Overlap mode only: azimuths at or below this are commanded
-            plus 360. Zero in other modes.
+        wrap_below_deg: Overlap and flip modes: commanded azimuths at or below this
+            are sent plus 360. None when the track never crosses 360 degrees.
     """
 
     mode: PathMode
     crosses_stop: bool
-    wrap_below_deg: float
+    wrap_below_deg: float | None
 
     def commanded(self, azimuth_deg: float, elevation_deg: float) -> AzEl:
         """Return the rotator position for a predicted direction, without clamping."""
+        elevation = elevation_deg
+        azimuth = azimuth_deg % FULL_TURN_DEG
         if self.mode is PathMode.FLIP:
-            return AzEl(azimuth_deg=(azimuth_deg + 180) % 360, elevation_deg=180 - elevation_deg)
-        if self.mode is PathMode.OVERLAP and azimuth_deg <= self.wrap_below_deg:
-            return AzEl(azimuth_deg=azimuth_deg + 360, elevation_deg=elevation_deg)
-        return AzEl(azimuth_deg=azimuth_deg % 360, elevation_deg=elevation_deg)
+            azimuth = (azimuth_deg + 180) % FULL_TURN_DEG
+            elevation = 180 - elevation_deg
+        if self.wrap_below_deg is not None and azimuth <= self.wrap_below_deg:
+            azimuth += FULL_TURN_DEG
+        return AzEl(azimuth_deg=azimuth, elevation_deg=elevation)
 
 
 def unwrap(azimuths_deg: list[float]) -> list[float]:
@@ -56,9 +59,19 @@ def unwrap(azimuths_deg: list[float]) -> list[float]:
     return track
 
 
-def _flip_fits(azimuths_deg: list[float], az_max_deg: float) -> bool:
-    flipped = unwrap([(azimuth + 180) % 360 for azimuth in azimuths_deg])
-    return min(flipped) >= 0 and max(flipped) <= az_max_deg
+def _crosses_360(track: list[float]) -> bool:
+    return min(track) < 0 or max(track) > FULL_TURN_DEG
+
+
+def _wrap_window(azimuths_deg: list[float], track: list[float]) -> float | None:
+    """Return the overlap window for a track, or None when it never crosses 360.
+
+    The window is the azimuth of the track's maximum sample, taken from the input
+    rather than ``max(track) % 360`` so roundoff cannot exclude that sample.
+    """
+    if not _crosses_360(track):
+        return None
+    return azimuths_deg[track.index(max(track))] % FULL_TURN_DEG
 
 
 def plan_path(
@@ -70,22 +83,24 @@ def plan_path(
     """Choose the path mode for a pass.
 
     A pass peaking above ``flip_elevation_deg`` flips when the rotator reaches 180
-    degrees of elevation and the flipped track fits its azimuth range. A track
-    crossing north uses an overlap when the rotator travels past 360 degrees, else
-    a flip when that fits, else it is normal and marked as crossing the end stop.
+    degrees of elevation and the unwrapped flipped track fits ``[0, az_max_deg]``.
+    A track crossing north uses an overlap when the rotator travels past 360
+    degrees, else a flip when that fits, else it is normal and marked as crossing
+    the end stop. Overlap and flip plans carry a wrap window for tracks that cross
+    360 degrees.
     """
     track = unwrap(azimuths_deg)
-    can_flip = caps.el_max_deg >= FLIP_ELEVATION_MAX_DEG and _flip_fits(
-        azimuths_deg, caps.az_max_deg
-    )
-    if can_flip and max(elevations_deg) > flip_elevation_deg:
-        return PathPlan(PathMode.FLIP, crosses_stop=False, wrap_below_deg=0.0)
-    if min(track) < 0 or max(track) > FULL_TURN_DEG:
-        # the raw sample, not max(track) % 360, so the comparison in commanded is exact
-        wrap_below = azimuths_deg[track.index(max(track))] % FULL_TURN_DEG
-        if FULL_TURN_DEG + wrap_below <= caps.az_max_deg:
-            return PathPlan(PathMode.OVERLAP, crosses_stop=False, wrap_below_deg=wrap_below)
-        if can_flip:
-            return PathPlan(PathMode.FLIP, crosses_stop=False, wrap_below_deg=0.0)
-        return PathPlan(PathMode.NORMAL, crosses_stop=True, wrap_below_deg=0.0)
-    return PathPlan(PathMode.NORMAL, crosses_stop=False, wrap_below_deg=0.0)
+    flipped_azimuths = [(azimuth + 180) % FULL_TURN_DEG for azimuth in azimuths_deg]
+    flipped = unwrap(flipped_azimuths)
+    flip_plan = None
+    flip_fits = min(flipped) >= 0 and max(flipped) <= caps.az_max_deg
+    if caps.el_max_deg >= FLIP_ELEVATION_MAX_DEG and flip_fits:
+        flip_plan = PathPlan(PathMode.FLIP, False, _wrap_window(flipped_azimuths, flipped))
+    if flip_plan is not None and max(elevations_deg) > flip_elevation_deg:
+        return flip_plan
+    if _crosses_360(track):
+        wrap_below = _wrap_window(azimuths_deg, track)
+        if wrap_below is not None and FULL_TURN_DEG + wrap_below <= caps.az_max_deg:
+            return PathPlan(PathMode.OVERLAP, False, wrap_below)
+        return flip_plan or PathPlan(PathMode.NORMAL, True, None)
+    return PathPlan(PathMode.NORMAL, False, None)
