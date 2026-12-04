@@ -52,7 +52,7 @@ function PassRow({ pass }: { pass: PassRecord }) {
 /** The last hundred tracked passes, reloaded when a track finishes. */
 export function HistoryTable() {
   const { state } = useStation();
-  const [passes, setPasses] = useState<PassRecord[]>([]);
+  const [passes, setPasses] = useState<PassRecord[] | null>(null);
   const trackState = state.track?.state;
   const finished = trackState === "done" || trackState === "aborted";
 
@@ -78,7 +78,14 @@ export function HistoryTable() {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {passes.map((pass) => (
+          {passes?.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={9} className="text-muted">
+                No passes recorded
+              </TableCell>
+            </TableRow>
+          )}
+          {passes?.map((pass) => (
             <PassRow key={pass.id} pass={pass} />
           ))}
         </TableBody>
