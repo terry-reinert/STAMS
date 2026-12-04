@@ -135,8 +135,26 @@ def create_app(service: Service) -> FastAPI:
     )
     for module in modules:
         app.include_router(module.router, prefix=API_PREFIX, responses=error_responses(422))
+    _narrow_422_in_openapi(app)
     _mount_root(app)
     return app
+
+
+def _narrow_422_in_openapi(app: FastAPI) -> None:
+    """Drop the 422 response from operations that take no parameters and no body."""
+    generate = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        narrowed = app.openapi_schema is not None
+        schema = generate()
+        if not narrowed:
+            for operations in schema["paths"].values():
+                for operation in operations.values():
+                    if "parameters" not in operation and "requestBody" not in operation:
+                        operation["responses"].pop("422", None)
+        return schema
+
+    app.openapi = openapi
 
 
 def web_built() -> bool:

@@ -4,10 +4,11 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from typing import Literal
 
 import serialx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth, DeviceState
@@ -31,8 +32,10 @@ class Gs232Settings(BaseModel):
         timeout_s: Timeout for each read.
         az_max_deg: Highest azimuth; 450 when the controller has overlap enabled.
         el_max_deg: Highest elevation; 180 for a flip-over capable mount.
-        home_az_deg: Azimuth that :meth:`Gs232Rotator.park` moves to.
-        home_el_deg: Elevation that :meth:`Gs232Rotator.park` moves to.
+        home_az_deg: Azimuth that :meth:`Gs232Rotator.park` moves to, from 0 to
+            ``az_max_deg``. It is in the device frame, without calibration offsets.
+        home_el_deg: Elevation that :meth:`Gs232Rotator.park` moves to, from 0 to
+            ``el_max_deg``. It is in the device frame, without calibration offsets.
     """
 
     port: str
@@ -43,6 +46,15 @@ class Gs232Settings(BaseModel):
     el_max_deg: Literal[90, 180] = 180
     home_az_deg: int = 0
     home_el_deg: int = 0
+
+    @field_validator("home_az_deg", "home_el_deg")
+    @classmethod
+    def _home_within_limit(cls, value: int, info: ValidationInfo) -> int:
+        limit_field = "az_max_deg" if info.field_name == "home_az_deg" else "el_max_deg"
+        limit = info.data.get(limit_field)
+        if limit is not None and not 0 <= value <= limit:
+            raise ValueError(f"{info.field_name} {value} is outside 0 to {limit_field} {limit}")
+        return value
 
 
 class Gs232Rotator:
@@ -61,6 +73,7 @@ class Gs232Rotator:
         settings: BaseModel,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout: Callable[[float], AbstractAsyncContextManager[object]] = asyncio.timeout,
     ) -> None:
         """Create the driver; the port is not opened until :meth:`connect`.
 
@@ -68,6 +81,8 @@ class Gs232Rotator:
             name: Device name from the station configuration.
             settings: A :class:`Gs232Settings` instance.
             sleep: Awaitable delay used after each write; tests inject a recorder.
+            timeout: Builds the async context manager that bounds each open and reply
+                read by ``timeout_s``; tests inject one that expires without waiting.
 
         Raises:
             TypeError: If ``settings`` is not a :class:`Gs232Settings`.
@@ -77,6 +92,7 @@ class Gs232Rotator:
         self.name = name
         self._settings = settings
         self._sleep = sleep
+        self._timeout = timeout
         self.capabilities = RotatorCapabilities(
             az_min_deg=0,
             az_max_deg=settings.az_max_deg,
@@ -124,7 +140,7 @@ class Gs232Rotator:
 
     async def _read_position_reply(self) -> bytes:
         try:
-            async with asyncio.timeout(self._settings.timeout_s):
+            async with self._timeout(self._settings.timeout_s):
                 return await self._port().readuntil(b"\n")
         except asyncio.IncompleteReadError as error:
             raise ConnectionError(f"{self.name}: controller closed the link") from error
@@ -150,7 +166,7 @@ class Gs232Rotator:
             serial = serialx.async_serial_for_url(
                 self._settings.port, baudrate=self._settings.baudrate
             )
-            async with asyncio.timeout(self._settings.timeout_s):
+            async with self._timeout(self._settings.timeout_s):
                 await serial.open()
             self._serial = serial
             await self._read_position()
@@ -220,7 +236,7 @@ class Gs232Rotator:
     async def _move(self, az: int, el: int) -> None:
         await self._write(f"W{az:03d} {el:03d}\r".encode())
         try:
-            async with asyncio.timeout(self._settings.timeout_s):
+            async with self._timeout(self._settings.timeout_s):
                 reply = await self._port().read(REPLY_CHUNK_BYTES)
         except TimeoutError:
             return

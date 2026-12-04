@@ -10,7 +10,7 @@ import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
 import { filterPasses, samePass } from "@/lib/passes";
-import { useStation } from "@/store";
+import { useTrack } from "@/store";
 
 const MIN_ELEVATION_KEY = "stams.minElevation";
 const DEFAULT_MIN_ELEVATION = 10;
@@ -90,7 +90,7 @@ function showsLive(track: TrackStatus, dismissed: { passId: number | null } | un
 }
 
 export function Dashboard() {
-  const { state } = useStation();
+  const track = useTrack();
   const [minElevation, setMinElevation] = useState(readMinElevation);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Pass | null>(null);
@@ -111,7 +111,7 @@ export function Dashboard() {
         <PassList
           passes={shown}
           selected={selected}
-          track={state.track}
+          track={track}
           onSelect={setPicked}
           minElevation={minElevation}
           onMinElevation={changeMinElevation}
@@ -121,7 +121,7 @@ export function Dashboard() {
         />
         {error !== null && <p className="text-sm text-fault">{error}</p>}
       </div>
-      <CenterPanel track={state.track} selected={selected} satellites={satellites} />
+      <CenterPanel track={track} selected={selected} satellites={satellites} />
       <StationPanel />
     </div>
   );

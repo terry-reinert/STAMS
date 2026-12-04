@@ -68,13 +68,18 @@ class PoliteFetcher:
     def _path(self, key: str) -> Path:
         return self._cache_dir / f"{key}.txt"
 
-    def cache_age(self, key: str) -> timedelta | None:
-        """Return the age of the cache file for ``key``, or None if absent."""
+    def cache_mtime(self, key: str) -> datetime | None:
+        """Return when the cache file for ``key`` was last written, or None if absent."""
         try:
             mtime = self._path(key).stat().st_mtime
         except FileNotFoundError:
             return None
-        return self._now() - datetime.fromtimestamp(mtime, UTC)
+        return datetime.fromtimestamp(mtime, UTC)
+
+    def cache_age(self, key: str) -> timedelta | None:
+        """Return the age of the cache file for ``key``, or None if absent."""
+        mtime = self.cache_mtime(key)
+        return None if mtime is None else self._now() - mtime
 
     async def get_text(self, url: str, *, min_age: timedelta, key: str) -> str:
         """Return the body at ``url``, from cache when younger than ``min_age``.

@@ -46,39 +46,40 @@ kept as a transponder of its own. Operator overrides in `stams.toml` take preced
 over every source.
 
 Each successful download replaces that source's records: a transponder or element
-set the source no longer lists is removed from the database, while records from other
-sources are kept. A satellite's name stays known after its last element set is
+set the source no longer lists is removed from the database, while records from
+other sources are kept. A satellite's name stays known after its last element set is
 removed. All database writes are serialized, so one source's replace cannot be split
 by another source's commit. Removal is per source: if one Celestrak group parses to
-zero rows while other groups return records, that group's satellites are removed from
-the Celestrak source, and other sources that carry them are unaffected. A download
-that yields no records at all replaces nothing: the stored records stay, the status
-message starts with `empty:` (and says how many records were skipped, if any), and the source is
-retried at its next interval without halting. A response whose body is empty or only
-whitespace is treated the same way as an unreachable server: it is never cached, and
-the status message starts with `unavailable:`. A SatNOGS response that is not a JSON
-list is likewise not cached. A cache file dated in the future is treated as stale.
-JE9PEL lines carry no
-identifier, so STAMS builds one from the catalog number, the low and high edges of the
-uplink and downlink, the mode, and the first 8 hex characters of the SHA-256 of the
-mode text as written in the list, trimmed of surrounding whitespace, which can carry
-free text such as `FM voice`. A missing frequency counts as 0 and a missing mode
-as `none`. It has the form
-`je9pel:{norad}:{up_low}:{up_high}:{down_low}:{down_high}:{mode}:{hash}`, for example
-`je9pel:7530:432125000:432175000:145925000:145975000:ssb-cw:1a2b3c4d`. It stays the
-same when lines are added, removed, or reordered, or when a name, callsign, or status
-changes, so an override keyed by it keeps its target. Ids in any other form are
-replaced on the next download,
-because each download replaces the source's transponders, so an override keyed by an old id
-must be updated.
+zero rows while other groups return records, that group's satellites are removed
+from the Celestrak source, and other sources that carry them are unaffected. A
+download that yields no records at all replaces nothing: the stored records stay,
+the status message starts with `empty:` (and says how many records were skipped, if
+any), and the source is retried at its next interval without halting.
+
+A response whose body is empty or only whitespace is treated the same way as an
+unreachable server: it is never cached, and the status message starts with
+`unavailable:`. A SatNOGS response that is not a JSON list is likewise not cached. A
+cache file dated in the future is treated as stale.
+
+JE9PEL lines carry no identifier, so STAMS builds one from the catalog number, the
+low and high edges of the uplink and downlink, the mode, and the first 8 hex
+characters of the SHA-256 of the mode text as written in the list, trimmed of
+surrounding whitespace, which can carry free text such as `FM voice`. A missing
+frequency counts as 0 and a missing mode as `none`. It has the form
+`je9pel:{norad}:{up_low}:{up_high}:{down_low}:{down_high}:{mode}:{hash}`, for
+example `je9pel:7530:432125000:432175000:145925000:145975000:ssb-cw:1a2b3c4d`. It
+stays the same when lines are added, removed, or reordered, or when a name,
+callsign, or status changes, so an override keyed by it keeps its target. Ids in any
+other form are replaced on the next download, because each download replaces the
+source's transponders, so an override keyed by an old id must be updated.
 
 ## Politeness
 
 Celestrak asks that each group be fetched no more than once every two hours, and
-STAMS enforces that interval per group. Deleting cache files defeats it, so leave them in place.
-SatNOGS and AMSAT are fetched once a day, and JE9PEL once a week. A manual
-`stams sources refresh NAME` skips the wait for the next scheduled run, but a cache
-file younger than the interval is still used instead of a new request.
+STAMS enforces that interval per group. Deleting cache files defeats it, so leave
+them in place. SatNOGS and AMSAT are fetched once a day, and JE9PEL once a week. A
+manual `stams sources refresh NAME` skips the wait for the next scheduled run, but a
+cache file younger than the interval is still used instead of a new request.
 
 ## Halted sources
 

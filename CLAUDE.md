@@ -17,9 +17,12 @@ uv run ty check            # type check
 uv run mutmut run          # mutation testing of catalog/omm.py and station/roles.py
 uv build                   # wheel and sdist into dist/
 uv run python scripts/lock_age.py --min-days 7  # fail if a locked release is under 7 days old
+uv run python scripts/lock_age.py --fail-on-stale-constraints  # also fail on a droppable constraint pin
 ```
 
-Transitive packages that are too young are pinned in `[tool.uv] constraint-dependencies`.
+A transitive package that is too young is held back with an exact pin in `[tool.uv] constraint-dependencies` (none today).
+`lock_age.py` always prints a pin whose release has passed the cooldown, so it can be
+dropped; `--fail-on-stale-constraints` turns that report into a failure.
 Zero warnings from every tool is the bar before committing. Git hooks run
 through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 
@@ -53,7 +56,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
 - `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator, and `select_rotator` for a satellite
 - `src/stams/station/frame.py` conversion between the antenna frame and a rotator's device frame using its calibration offsets
-- `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
+- `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect, and a `connection` number that changes on every connect
 - `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator commands and readback in the antenna frame with their limit check, `rotator_for` a satellite, `assignment_for` giving each selected radio its roles and VFOs, and `replace_devices` restarting only changed devices
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
@@ -71,8 +74,8 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/predict/propagate.py` skyfield propagation, look angles, and range rate (positive when receding)
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
 - `src/stams/doppler/frames.py` pure frame arithmetic: `Passband` mapping between uplink and downlink in the satellite frame, Doppler scaling to and from radio frequencies, and `mode_for`
-- `src/stams/doppler/engine.py` `DopplerController`: per-tick correction with calibration, retune thresholds, and dial-turn intent detection that ignores Doppler drift and lagging readbacks, returning a `TuneDecision`
-- `src/stams/doppler/radios.py` `RadioControl` over the selected uplink, primary downlink, and followers through their supervisors: `configure` and `tune` each trying every radio asked for before raising `RadioError`, which names every failed radio, plus modes, subtone, and dial readback; a radio missing from the station is a `RadioError` too
+- `src/stams/doppler/engine.py` `DopplerController`: per-tick correction with calibration, retune thresholds, and dial-turn intent detection that ignores Doppler drift and lagging readbacks, returning a `TuneDecision`, and `reset_readback` forgetting a side's radio frequency after a reconnect
+- `src/stams/doppler/radios.py` `RadioControl` over the selected uplink, primary downlink, and followers through their supervisors: `configure` and `tune` each trying every radio asked for before raising `RadioError`, which names every failed radio, plus modes, subtone, dial readback, and each radio's supervisor `connection` number; a radio missing from the station is a `RadioError` too
 - `src/stams/tracker/__init__.py` rotator and radio tracking package
 - `src/stams/tracker/path.py` `plan_path` choosing normal, overlap, or flip pointing for a pass
 - `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
@@ -81,10 +84,10 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan, its transponder (named, else the default), and unless `with_radios=False` that transponder's `RadioControl` and `DopplerController` with calibration and retune threshold
 - `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` model with transponder, radios, frequencies, calibration offsets, retune count, and tuning mode, `TrackBusy`, and `TrackIdle`
 - `src/stams/tracker/snapshot.py` `snapshot` building a `TrackStatus` from the tracker's track, radio step, and readings
-- `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
+- `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed, and again after a radio's supervisor reconnects, when its side's readback is reset so the radio is retuned rather than followed), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
 - `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall, with the radio step after the rotator step while prepositioning and tracking; `set_dial` and `set_calibration` for the running track, and `require_tuning` checking there is one to tune and its pass is not over; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues and keeping the last 500 (never `track.tick`) for `recent`
-- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, and the single-page-app fallback serving the web build's files and answering `index.html` for any other non-`/api` path
+- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, an OpenAPI document that lists a 422 only on routes with parameters or a body, and the single-page-app fallback serving the web build's files and answering `index.html` for any other non-`/api` path
 - `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
 - `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
 - `src/stams/api/routes_catalog.py` satellite and pass routes, and `GET /passes/{norad_id}/path` sampling a pass's look angles
@@ -100,9 +103,9 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
 - `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads
-- `web/` React web UI built by Vite: `src/api` the HTTP and event-stream client, `src/store.tsx` the shared live state, `src/hooks` data hooks, `src/lib` shared helpers (`cn` in `utils.ts`), `src/components` app components grouped by page, `src/pages` one module per page, `src/test` test helpers, and `src/components/ui` generated shadcn components, exempt from lint, format, and the function limits; `@/` is the alias for `web/src`
+- `web/` React web UI built by Vite: `src/api` the HTTP and event-stream client, `src/store.tsx` the shared live state (`useStation` for the station, `useTrack` for the track status that changes on every tick), `src/hooks` data hooks, `src/lib` shared helpers (`cn` in `utils.ts`), `src/components` app components grouped by page, `src/pages` one module per page, `src/test` test helpers, and `src/components/ui` generated shadcn components, exempt from lint, format, and the function limits; `@/` is the alias for `web/src`
 - `src/stams/web/dist/` web build output: ignored by git, packed into the wheel
-- `scripts/lock_age.py` stdlib-only check that every `uv.lock` release is older than the cooldown
+- `scripts/lock_age.py` stdlib-only check that every `uv.lock` release is older than the cooldown, and report constraint pins that have aged past it
 - `tests/api/test_web_smoke.py` fetches the real built UI through the app; skipped unless `src/stams/web/dist/index.html` exists (CI builds it first)
 - `tests/` tests, mirroring the package structure; `tests/conftest.py` installs a session-wide guard that makes any socket connect to a non-loopback address raise `RuntimeError`, so tests must use `MockTransport` or `respx`, never the network
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char

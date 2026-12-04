@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from stams.config import DeviceConfig
 from stams.drivers.errors import CommandRejected
+from stams.drivers.gs232 import Gs232Rotator
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.sim_radio import SimRadio
 from stams.errors import ConfigError
@@ -200,6 +201,19 @@ def test_supervisor_rejects_invalid_settings():
     assert info.value.field == "devices[3].settings.failures"
 
 
+def test_supervisor_names_the_home_field_outside_rotator_limits():
+    config = DeviceConfig(
+        name="rot",
+        driver="gs232",
+        roles=["rotator"],
+        settings={"port": "/dev/null", "az_max_deg": 360, "home_az_deg": 400},
+    )
+    with pytest.raises(ConfigError) as info:
+        DeviceSupervisor(config, Gs232Rotator, index=2)
+    assert info.value.field == "devices[2].settings.home_az_deg"
+    assert "360" in info.value.message
+
+
 async def test_supervisor_builds_real_driver():
     sup = DeviceSupervisor(DeviceConfig(name="r", driver="sim"), SimRadio, index=0)
     await sup.start()
@@ -291,3 +305,36 @@ async def test_supervisor_fault_is_a_no_op_when_not_connected():
     await sup.fault("stalled")
     assert sup.health.state is DeviceState.DISCONNECTED
     assert driver_of(sup).closed == 0
+
+
+async def test_every_connect_gets_a_new_larger_connection_number():
+    async def instant(_delay: float) -> None:
+        return None
+
+    first, second = make(sleep=instant), make(sleep=instant)
+    reconnected = asyncio.Event()
+    await first.start()
+    await second.start()
+    assert 0 < first.connection < second.connection
+    connected = first.connection
+
+    first.on_health(lambda _n, h: reconnected.set() if h.state is DeviceState.CONNECTED else None)
+    await first.fault("power cycled")
+    assert first.connection == connected
+    await asyncio.wait_for(reconnected.wait(), timeout=1)
+    assert first.connection > second.connection
+
+    await first.stop()
+    await second.stop()
+
+
+async def test_connection_number_is_zero_before_the_first_connect():
+    async def never(_delay: float) -> None:
+        await asyncio.Event().wait()
+
+    sup = make(failures=1, sleep=never)
+    assert sup.connection == 0
+    await sup.start()
+    assert sup.health.state is DeviceState.FAULTED
+    assert sup.connection == 0
+    await sup.stop()

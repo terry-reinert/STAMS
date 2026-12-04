@@ -23,9 +23,13 @@ export function PolicyForm() {
   const { settings } = useStation();
   const patchSettings = useSettingsPatch();
   const [pending, setPending] = useState<PttPolicy | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const save = (policy: PttPolicy) => {
-    patchSettings({ ptt_policy: policy }).catch(reportError);
+    setSaving(true);
+    patchSettings({ ptt_policy: policy })
+      .catch(reportError)
+      .finally(() => setSaving(false));
   };
   const choose = (value: string) => {
     const policy = value as PttPolicy;
@@ -43,7 +47,7 @@ export function PolicyForm() {
         label="PTT policy"
         value={settings?.ptt_policy ?? null}
         options={POLICIES}
-        disabled={settings === null}
+        disabled={settings === null || saving}
         onChange={choose}
       />
       <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>

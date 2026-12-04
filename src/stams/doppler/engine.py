@@ -157,6 +157,21 @@ class DopplerController:
         """
         self.calibration = calibration
 
+    def reset_readback(self, side: Side) -> None:
+        """Forget what a side's radio was set to, as after it reconnects.
+
+        The side's next readback is not taken as a dial turn. A side the tuning mode
+        sends is sent on the next tick; a side it never sends takes its next readback
+        as its known frequency.
+
+        Args:
+            side: The side whose radio frequency is no longer known.
+        """
+        if side is Side.DOWNLINK:
+            self._down = _Link()
+        else:
+            self._up = _Link()
+
     def tick(
         self, range_rate_m_s: float, *, down_readback: int | None, up_readback: int | None
     ) -> TuneDecision:

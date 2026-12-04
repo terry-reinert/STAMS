@@ -111,21 +111,27 @@ function ServerFields({ settings }: { settings: Settings }) {
         onChange={(tickRate) => set({ tickRate })}
       />
       <div className="flex flex-col gap-1">
-        <Label>Tuning</Label>
+        <Label htmlFor="server-tuning">Tuning</Label>
         <Choice
+          id="server-tuning"
           label="Tuning"
           value={draft.tuning}
           options={TUNING_MODES}
+          describedBy={errors["doppler.tuning"] === undefined ? undefined : "server-tuning-error"}
           onChange={(tuning) => set({ tuning: tuning as TuningMode })}
         />
         <FieldError id="server-tuning-error" message={errors["doppler.tuning"]} />
       </div>
       <div className="flex flex-col gap-1">
-        <Label>Master dial</Label>
+        <Label htmlFor="server-master-dial">Master dial</Label>
         <Choice
+          id="server-master-dial"
           label="Master dial"
           value={draft.masterDial}
           options={MASTER_DIALS}
+          describedBy={
+            errors["doppler.master_dial"] === undefined ? undefined : "server-master-dial-error"
+          }
           onChange={(masterDial) => set({ masterDial: masterDial as MasterDial })}
         />
         <FieldError id="server-master-dial-error" message={errors["doppler.master_dial"]} />
