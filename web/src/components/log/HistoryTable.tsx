@@ -26,6 +26,9 @@ function outcomeClass(outcome: string | null): string {
   if (outcome === "completed") {
     return "text-accent";
   }
+  if (outcome === "skipped") {
+    return "text-muted-foreground italic";
+  }
   return outcome === "aborted" ? "text-fault" : "text-muted";
 }
 

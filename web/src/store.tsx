@@ -55,6 +55,7 @@ function applySnapshot(state: StationState, snapshot: Snapshot): StationState {
     log: state.log,
     catalogVersion: state.catalogVersion,
     settingsVersion: state.settingsVersion,
+    scheduleVersion: state.scheduleVersion,
   };
 }
 
@@ -211,10 +212,11 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     }
   }, [state.settingsVersion]);
 
-  const { track, devices, sources, log, catalogVersion, settingsVersion, connected } = state;
+  const { track, devices, sources, log, catalogVersion, settingsVersion, scheduleVersion } = state;
+  const { connected } = state;
   const view = useMemo(
-    () => ({ devices, sources, log, catalogVersion, settingsVersion, connected }),
-    [devices, sources, log, catalogVersion, settingsVersion, connected],
+    () => ({ devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected }),
+    [devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected],
   );
   const value = useMemo(
     () => ({ state: view, settled, settings, refresh, setTrack, reloadSettings }),

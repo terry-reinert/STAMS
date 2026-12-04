@@ -27,3 +27,8 @@ export function samePass(
 ): boolean {
   return a !== null && a.norad_id === b.norad_id && a.aos === b.aos;
 }
+
+/** The key that matches a scheduled pass to its predicted pass. */
+export function passKey(pass: { norad_id: number | null; aos: string | null }): string {
+  return `${pass.norad_id}|${pass.aos}`;
+}

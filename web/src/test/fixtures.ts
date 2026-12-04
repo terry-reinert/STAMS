@@ -5,6 +5,7 @@ import type {
   DeviceState,
   Settings,
   SatelliteOut,
+  ScheduledPass,
   SourceStatus,
   TrackState,
   Transponder,
@@ -95,6 +96,29 @@ export function track(state: TrackState): TrackStatus {
     cal_down_hz: null,
     cal_up_hz: null,
     origin: "manual",
+  };
+}
+
+export function scheduledPass(overrides: Partial<ScheduledPass> = {}): ScheduledPass {
+  return {
+    norad_id: 25544,
+    name: "ISS",
+    aos: "2026-12-03T12:10:00Z",
+    aos_azimuth_deg: 200,
+    max_time: "2026-12-03T12:15:00Z",
+    max_elevation_deg: 61,
+    max_azimuth_deg: 90,
+    los: "2026-12-03T12:29:00Z",
+    los_azimuth_deg: 10,
+    duration_s: 19 * 60,
+    stale: false,
+    trackable: true,
+    transponder_uuid: null,
+    status: "candidate",
+    reason: null,
+    priority: 0,
+    min_elevation_deg: 10,
+    ...overrides,
   };
 }
 

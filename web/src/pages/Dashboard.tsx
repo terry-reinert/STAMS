@@ -9,6 +9,7 @@ import { StationPanel } from "@/components/dashboard/StationPanel";
 import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
+import { useSchedule } from "@/hooks/useSchedule";
 import { filterPasses, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
 import { useTrack } from "@/store";
 
@@ -100,6 +101,7 @@ export function Dashboard() {
   const [picked, setPicked] = useState<Pass | null>(null);
   const { passes, error, loading } = usePasses({ hours: PASS_WINDOW_HOURS, minElevation });
   const satellites = useSatellites();
+  const { byKey: schedule } = useSchedule();
 
   const shown = filterPasses(passes, { query, minElevation, now: new Date() });
   const selected = shown.find((pass) => samePass(picked, pass)) ?? shown[0] ?? null;
@@ -124,6 +126,7 @@ export function Dashboard() {
           passes={shown}
           selected={selected}
           track={track}
+          schedule={schedule}
           onSelect={setPicked}
           minElevation={minElevation}
           onMinElevation={changeMinElevation}

@@ -1,9 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
-import type { Pass, TrackStatus } from "@/api/types";
+import type { Pass, ScheduledPass, TrackStatus } from "@/api/types";
 import { PassList } from "@/components/dashboard/PassList";
+import { passKey } from "@/lib/passes";
+import { scheduledPass } from "@/test/fixtures";
 
 function pass(overrides: Partial<Pass>): Pass {
   return {
@@ -21,12 +23,18 @@ function pass(overrides: Partial<Pass>): Pass {
 const first = pass({});
 const second = pass({ norad_id: 43770, name: "AO-91", aos: "2026-12-03T13:00:00Z", stale: true });
 
-function mount(selected: Pass | null = null, onSelect = vi.fn(), track: TrackStatus | null = null) {
+function mount(
+  selected: Pass | null = null,
+  onSelect = vi.fn(),
+  track: TrackStatus | null = null,
+  schedule: Map<string, ScheduledPass> = new Map(),
+) {
   render(
     <PassList
       passes={[first, second]}
       selected={selected}
       track={track}
+      schedule={schedule}
       onSelect={onSelect}
       minElevation={10}
       onMinElevation={vi.fn()}
@@ -176,4 +184,45 @@ it("leaves the selection alone when arrows are pressed in the elevation input", 
   screen.getByLabelText("Minimum elevation").focus();
   await userEvent.keyboard("{ArrowDown}{ArrowUp}");
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+function scheduleOf(
+  ...rows: Array<[Pass, ScheduledPass["status"]] | [Pass, ScheduledPass["status"], string]>
+) {
+  return new Map(
+    rows.map(([base, status, reason]) => [
+      passKey(base),
+      scheduledPass({ ...base, status, reason: reason ?? null }),
+    ]),
+  );
+}
+
+it("shows queued forced and skipped badges", () => {
+  mount(null, vi.fn(), null, scheduleOf([first, "queued"], [second, "forced"]));
+  let rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("QUEUED");
+  expect(rows[1]).toHaveTextContent("FORCED");
+  cleanup();
+  mount(null, vi.fn(), null, scheduleOf([first, "skipped", "overlap"]));
+  rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("SKIPPED");
+  expect(rows[1]).not.toHaveTextContent("SKIPPED");
+});
+
+it("skipped badge carries the reason as title", () => {
+  mount(null, vi.fn(), null, scheduleOf([first, "skipped", "below minimum elevation"]));
+  expect(screen.getByText("SKIPPED")).toHaveAttribute("title", "below minimum elevation");
+});
+
+it("shows no badge for candidate or done passes", () => {
+  mount(null, vi.fn(), null, scheduleOf([first, "candidate"], [second, "done"]));
+  expect(screen.queryByText(/QUEUED|FORCED|SKIPPED|RUNNING/)).not.toBeInTheDocument();
+});
+
+it("tracking badge wins over running", () => {
+  const running = { state: "tracking", norad_id: 25544, aos: first.aos } as TrackStatus;
+  mount(null, vi.fn(), running, scheduleOf([first, "running"]));
+  const rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("TRACKING");
+  expect(rows[0]).not.toHaveTextContent("RUNNING");
 });

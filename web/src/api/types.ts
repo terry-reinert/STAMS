@@ -294,6 +294,15 @@ export interface Settings {
   tick_rate_hz: number;
 }
 
+export type ScheduleStatus = "candidate" | "queued" | "forced" | "skipped" | "running" | "done";
+
+export interface ScheduledPass extends Pass {
+  status: ScheduleStatus;
+  reason: string | null;
+  priority: number;
+  min_elevation_deg: number;
+}
+
 export interface PassRecord {
   id: number;
   norad_id: number;
