@@ -14,7 +14,7 @@ const DOT_CLASS: Record<DeviceState, string> = {
   faulted: "bg-fault",
 };
 
-const PAGES = [
+export const PAGES = [
   { to: "/", label: "Dashboard" },
   { to: "/station", label: "Station" },
   { to: "/satellites", label: "Satellites" },

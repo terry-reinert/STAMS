@@ -18,6 +18,9 @@ export function filterPasses(passes: Pass[], { query, minElevation, now }: PassF
   );
 }
 
-export function samePass(a: Pass | null, b: Pass): boolean {
+export function samePass(
+  a: { norad_id: number | null; aos: string | null } | null,
+  b: Pass,
+): boolean {
   return a !== null && a.norad_id === b.norad_id && a.aos === b.aos;
 }

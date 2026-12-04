@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import App from "@/App";
@@ -13,4 +13,18 @@ it("renders the shell with the dashboard page", async () => {
   expect(
     await screen.findByRole("heading", { level: 2, name: "UPCOMING PASSES · 24H" }),
   ).toBeInTheDocument();
+});
+
+it("shows a not-found page with links to the four pages at an unknown path", async () => {
+  stubSnapshot();
+  window.history.pushState({}, "", "/satellites/25544");
+  render(<App connect={fakeConnector().connect} />);
+  expect(
+    await screen.findByRole("heading", { level: 2, name: "PAGE NOT FOUND" }),
+  ).toBeInTheDocument();
+  const main = within(screen.getByRole("main"));
+  for (const label of ["Dashboard", "Station", "Satellites", "Log"]) {
+    expect(main.getByRole("link", { name: label })).toBeInTheDocument();
+  }
+  window.history.pushState({}, "", "/");
 });

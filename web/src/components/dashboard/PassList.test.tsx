@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
-import type { Pass } from "@/api/types";
+import type { Pass, TrackStatus } from "@/api/types";
 import { PassList } from "@/components/dashboard/PassList";
 
 function pass(overrides: Partial<Pass>): Pass {
@@ -21,11 +21,12 @@ function pass(overrides: Partial<Pass>): Pass {
 const first = pass({});
 const second = pass({ norad_id: 43770, name: "AO-91", aos: "2026-12-03T13:00:00Z", stale: true });
 
-function mount(selected: Pass | null = null, onSelect = vi.fn()) {
+function mount(selected: Pass | null = null, onSelect = vi.fn(), track: TrackStatus | null = null) {
   render(
     <PassList
       passes={[first, second]}
       selected={selected}
+      track={track}
       onSelect={onSelect}
       minElevation={10}
       onMinElevation={vi.fn()}
@@ -64,6 +65,21 @@ it("badges a stale pass", () => {
   const rows = screen.getAllByRole("option");
   expect(rows[1]).toHaveTextContent("STALE");
   expect(rows[0]).not.toHaveTextContent("STALE");
+});
+
+it("badges the row of the running track's pass", () => {
+  const running = { state: "tracking", norad_id: 43770, aos: second.aos } as TrackStatus;
+  mount(null, vi.fn(), running);
+  const rows = screen.getAllByRole("option");
+  expect(rows[1]).toHaveTextContent("TRACKING");
+  expect(rows[0]).not.toHaveTextContent("TRACKING");
+});
+
+it("does not badge a pass whose track is idle or for another pass", () => {
+  mount(null, vi.fn(), { state: "idle", norad_id: 25544, aos: first.aos } as TrackStatus);
+  expect(screen.queryByText("TRACKING")).not.toBeInTheDocument();
+  mount(null, vi.fn(), { state: "tracking", norad_id: 25544, aos: second.aos } as TrackStatus);
+  expect(screen.queryByText("TRACKING")).not.toBeInTheDocument();
 });
 
 it("reports a typed minimum elevation and query", async () => {

@@ -111,6 +111,7 @@ export function Dashboard() {
         <PassList
           passes={shown}
           selected={selected}
+          track={state.track}
           onSelect={setPicked}
           minElevation={minElevation}
           onMinElevation={changeMinElevation}

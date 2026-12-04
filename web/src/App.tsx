@@ -6,6 +6,7 @@ import { Toaster } from "@/components/ui/sonner";
 import type { connectEvents } from "@/lib/ws";
 import { Dashboard } from "@/pages/Dashboard";
 import { Log } from "@/pages/Log";
+import { NotFound } from "@/pages/NotFound";
 import { Satellites } from "@/pages/Satellites";
 import { Station } from "@/pages/Station";
 import { StationProvider } from "@/store";
@@ -27,6 +28,7 @@ export default function App({ connect }: AppProps) {
             <Route path="/station" element={<Station />} />
             <Route path="/satellites" element={<Satellites />} />
             <Route path="/log" element={<Log />} />
+            <Route path="*" element={<NotFound />} />
           </Routes>
         </main>
       </StationProvider>

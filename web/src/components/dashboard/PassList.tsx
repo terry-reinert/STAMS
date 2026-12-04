@@ -1,4 +1,5 @@
-import type { Pass, SatelliteOut } from "@/api/types";
+import { ACTIVE_STATES } from "@/api/types";
+import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { samePass } from "@/lib/passes";
@@ -8,6 +9,8 @@ import { cn } from "@/lib/utils";
 interface PassListProps {
   passes: Pass[];
   selected: Pass | null;
+  /** The running track; the row for its pass is badged. */
+  track?: TrackStatus | null;
   onSelect: (pass: Pass) => void;
   minElevation: number;
   onMinElevation: (value: number) => void;
@@ -26,11 +29,12 @@ function transponderText(pass: Pass, satellites: Record<number, SatelliteOut>): 
 interface RowProps {
   pass: Pass;
   selected: boolean;
+  tracking: boolean;
   description: string;
   onSelect: (pass: Pass) => void;
 }
 
-function PassRow({ pass, selected, description, onSelect }: RowProps) {
+function PassRow({ pass, selected, tracking, description, onSelect }: RowProps) {
   return (
     <button
       type="button"
@@ -48,6 +52,7 @@ function PassRow({ pass, selected, description, onSelect }: RowProps) {
       <span>· {formatDuration(pass.duration_s)}</span>
       <span>· max {Math.round(pass.max_elevation_deg)}°</span>
       {description !== "" && <span className="text-muted">· {description}</span>}
+      {tracking && <Badge>TRACKING</Badge>}
       {pass.stale && <Badge variant="outline">STALE</Badge>}
     </button>
   );
@@ -56,6 +61,7 @@ function PassRow({ pass, selected, description, onSelect }: RowProps) {
 export function PassList(props: PassListProps) {
   const { passes, selected, onSelect, minElevation, onMinElevation, query, onQuery } = props;
   const satellites = props.satellites ?? {};
+  const running = props.track != null && ACTIVE_STATES.has(props.track.state) ? props.track : null;
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-3">
       <h2 className="label">UPCOMING PASSES · 24H</h2>
@@ -81,6 +87,7 @@ export function PassList(props: PassListProps) {
             key={`${pass.norad_id}|${pass.aos}`}
             pass={pass}
             selected={samePass(selected, pass)}
+            tracking={samePass(running, pass)}
             description={transponderText(pass, satellites)}
             onSelect={onSelect}
           />
