@@ -26,6 +26,7 @@ from stams.tracker.watchdog import StallWatchdog
 _log = logging.getLogger("stams.tracker")
 
 _DEVICE_ERRORS = (DeviceUnavailable, OSError, TimeoutError)
+_TICKING_STATES = frozenset({TrackState.PREPOSITIONING, TrackState.TRACKING, TrackState.PARKING})
 
 
 class Tracker:
@@ -180,13 +181,19 @@ class Tracker:
             return target
 
     async def tick(self) -> None:
-        """Do one step of work for the current state, then publish ``track.tick``."""
-        handler = self._handlers.get(self._state)
+        """Do one step of work for the current state.
+
+        ``track.tick`` is published when the tick began or ended prepositioning,
+        tracking, or parking; an armed tracker waiting for its lead time stays quiet.
+        """
+        before = self._state
+        handler = self._handlers.get(before)
         track = self._track
         if handler is None or track is None:
             return
         await handler(track)
-        self._publish("track.tick")
+        if before in _TICKING_STATES or self._state in _TICKING_STATES:
+            self._publish("track.tick")
 
     async def run(self) -> None:
         """Tick at the configured rate until the track ends or a stop is requested.

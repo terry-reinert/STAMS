@@ -333,13 +333,18 @@ async def test_armed_waits_for_the_lead_time(rig, satellite, p):
     assert rig.sim.target == AzEl(azimuth_deg=0, elevation_deg=0)
 
 
-async def test_every_tick_publishes_the_status(rig, satellite, p):
+async def test_ticks_are_published_only_once_the_rotator_has_work(rig, satellite, p):
     await rig.tracker.start(satellite, p)
     await rig.tracker.tick()
     await rig.tracker.tick()
+    assert rig.events.of("track.tick") == []
+    assert [e["data"]["state"] for e in rig.events.of("track.state")] == ["armed"]
+
+    rig.clock.set(p.aos - LEAD)
+    await rig.tracker.tick()
+    await rig.tracker.tick()
     ticks = rig.events.of("track.tick")
-    assert len(ticks) == 2
-    assert ticks[0]["data"]["state"] == "armed"
+    assert [t["data"]["state"] for t in ticks] == ["prepositioning", "prepositioning"]
     assert ticks[0]["data"]["norad_id"] == 25544
 
 
@@ -569,7 +574,7 @@ async def test_run_sleeps_at_tick_rate(rig, satellite, p):
     await tracker.stop()
 
     assert slept == [0.5, 0.5]
-    assert len(rig.events.of("track.tick")) == 2
+    assert rig.events.of("track.tick") == []
     assert tracker.status.reason == "pass over"
 
 
