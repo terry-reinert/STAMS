@@ -8,6 +8,7 @@ TFEND = 0xDC
 TFESC = 0xDD
 DATA = 0x00
 TIMESTAMP = 0x09
+MAX_FRAME_BYTES = 65536
 
 _UNESCAPED = {TFEND: FEND, TFESC: FESC}
 _ESCAPED = {FEND: bytes((FESC, TFEND)), FESC: bytes((FESC, TFESC))}
@@ -38,7 +39,7 @@ class KissDecoder:
 
     Attributes:
         dropped: Frames discarded for an invalid escape, meaning ``FESC`` followed by
-            anything but ``TFEND`` or ``TFESC``.
+            anything but ``TFEND`` or ``TFESC``, or for a payload over ``MAX_FRAME_BYTES``.
     """
 
     def __init__(self) -> None:
@@ -64,7 +65,7 @@ class KissDecoder:
         if self._escaping:
             self._escaping = False
             if byte in _UNESCAPED:
-                self._buffer.append(_UNESCAPED[byte])
+                self._append(_UNESCAPED[byte])
                 return
             self._dropping = True
             self.dropped += 1
@@ -75,7 +76,15 @@ class KissDecoder:
         elif byte == FESC:
             self._escaping = True
         else:
-            self._buffer.append(byte)
+            self._append(byte)
+
+    def _append(self, byte: int) -> None:
+        if len(self._buffer) > MAX_FRAME_BYTES:
+            self._dropping = True
+            self.dropped += 1
+            self._buffer = bytearray()
+            return
+        self._buffer.append(byte)
 
     def _end_frame(self, out: list[KissFrame]) -> None:
         if self._in_frame and not self._dropping and self._buffer:

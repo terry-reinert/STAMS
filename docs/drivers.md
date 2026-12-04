@@ -483,7 +483,7 @@ since the Unix epoch, gives the `received_at` of the data frame that follows it 
 that frame only. A timestamp frame of any other length is ignored. A data frame is any
 command whose low nibble is `0x0`, so the port nibble, such as Direwolf's channel, is
 ignored. Every other command is skipped. A frame with an invalid escape is dropped and
-counted in `KissDecoder.dropped`; the first drop on a connection is logged as a warning, later ones at debug, and `health()` then reports `last_value` such as `12 frames, 1 dropped`. When the decoder closes the connection, `read()`
+counted in `KissDecoder.dropped`, and so is a frame whose payload exceeds 65536 bytes, which is discarded up to the next frame end so a stalled decoder cannot grow memory; the first drop on a connection is logged as a warning, later ones at debug, and `health()` then reports `last_value` such as `12 frames, 1 dropped`. When the decoder closes the connection, `read()`
 raises `ConnectionError`.
 
 `sim` emits a frame every `interval_s` seconds (default 10) of `length` bytes (default

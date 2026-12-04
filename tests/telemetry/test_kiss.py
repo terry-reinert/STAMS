@@ -1,7 +1,7 @@
 from hypothesis import given
 from hypothesis import strategies as st
 
-from stams.telemetry.kiss import KissDecoder, KissFrame, encode
+from stams.telemetry.kiss import MAX_FRAME_BYTES, KissDecoder, KissFrame, encode
 
 
 def test_encode_escapes_fend_and_fesc():
@@ -70,6 +70,25 @@ def test_escape_followed_by_fend_counts_as_dropped_and_ends_the_frame():
     assert decoder.feed(b"\xc0\x00A\xdb\xc0") == []
     assert decoder.dropped == 1
     assert decoder.feed(b"\x00B\xc0") == [KissFrame(0, b"B")]
+
+
+def test_payload_of_exactly_the_maximum_decodes():
+    payload = b"a" * MAX_FRAME_BYTES
+    assert KissDecoder().feed(encode(0, payload)) == [KissFrame(0, payload)]
+
+
+def test_payload_over_the_maximum_is_dropped_and_counted_once():
+    decoder = KissDecoder()
+    assert decoder.feed(encode(0, b"a" * (MAX_FRAME_BYTES + 1))) == []
+    assert decoder.dropped == 1
+    assert decoder.feed(encode(0, b"ok")) == [KissFrame(0, b"ok")]
+
+
+def test_unterminated_frame_does_not_grow_without_limit():
+    decoder = KissDecoder()
+    decoder.feed(b"\xc0\x00" + b"a" * (MAX_FRAME_BYTES * 3))
+    assert len(decoder._buffer) <= MAX_FRAME_BYTES + 1
+    assert decoder.dropped == 1
 
 
 @given(st.lists(st.binary(max_size=64), max_size=8), st.integers(min_value=1, max_value=20))
