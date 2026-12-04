@@ -1,11 +1,13 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { Look, SatelliteOut, TrackStatus, Transponder } from "@/api/types";
 import { LivePanel } from "@/components/dashboard/LivePanel";
-import { StationProvider, useStation } from "@/store";
+import { StationProvider, useTrack } from "@/store";
 import { bodiesPatched, fakeConnector, requestsWith, stubSnapshot } from "@/test/fixtures";
+import type { Snapshot } from "@/test/fixtures";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -53,14 +55,14 @@ const tracking = {
 } as unknown as TrackStatus;
 
 function StoreLive({ onDismiss }: { onDismiss: () => void }) {
-  const { state } = useStation();
-  return state.track === null ? null : (
-    <LivePanel track={state.track} satellite={satellite} path={path} onDismiss={onDismiss} />
+  const track = useTrack();
+  return track === null ? null : (
+    <LivePanel track={track} satellite={satellite} path={path} onDismiss={onDismiss} />
   );
 }
 
-function mount(track: TrackStatus, onDismiss = vi.fn()) {
-  const fetchMock = stubSnapshot({ track });
+function mount(track: TrackStatus, onDismiss = vi.fn(), posts: Snapshot["posts"] = {}) {
+  const fetchMock = stubSnapshot({ track, posts });
   render(
     <StationProvider connect={fakeConnector().connect}>
       <StoreLive onDismiss={onDismiss} />
@@ -195,4 +197,25 @@ it("ignores nudges while a calibration is pending", async () => {
   expect(bodiesPatched(fetchMock, "/api/v1/track/calibration")).toHaveLength(1);
   await act(async () => resolvePatch?.(new Response(JSON.stringify(tracking), { status: 200 })));
   await waitFor(() => expect(plus10).toBeEnabled());
+});
+
+it("toasts the detail of a refused stop", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("id");
+  const { fetchMock } = mount(tracking, vi.fn(), {
+    "/track": { status: 409, body: { detail: "no track is running" } },
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+  await waitFor(() => expect(error).toHaveBeenCalledWith("no track is running"));
+  expect(requestsWith(fetchMock, "DELETE", "/api/v1/track")).toBe(1);
+});
+
+it("toasts the detail of a refused park and keeps the actions", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("id");
+  mount({ ...tracking, state: "done" }, vi.fn(), {
+    "/devices/rot/park": { status: 409, body: { detail: "rotator is faulted" } },
+  });
+  await userEvent.click(await screen.findByRole("button", { name: "Park" }));
+  await waitFor(() => expect(error).toHaveBeenCalledWith("rotator is faulted"));
+  expect(screen.getByRole("button", { name: "Park" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
 });

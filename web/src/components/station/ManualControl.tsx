@@ -46,8 +46,8 @@ function useRunner(name: string | null): Runner {
 }
 
 function parseDeg(text: string): number | null {
-  const value = Number(text);
-  return text.trim() === "" || !Number.isFinite(value) ? null : value;
+  const trimmed = text.trim();
+  return /^[+-]?(\d+\.?\d*|\.\d+)$/.test(trimmed) ? Number(trimmed) : null;
 }
 
 function targetOf(az: string, el: string): AzEl | null {

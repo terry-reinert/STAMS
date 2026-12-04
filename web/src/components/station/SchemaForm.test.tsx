@@ -61,3 +61,25 @@ it("shows an error under the field it names", () => {
   mount({}, { port: "must be 1-65535" });
   expect(screen.getByLabelText("Port")).toHaveAccessibleDescription("must be 1-65535");
 });
+
+it("toggles a switch from its label", async () => {
+  const onChange = mount({});
+  await userEvent.click(screen.getByText("Full Duplex", { selector: "label" }));
+  expect(onChange).toHaveBeenLastCalledWith({ full_duplex: true });
+});
+
+it("points the label of an enum at its select", () => {
+  mount({});
+  const label = screen.getByText("Profile", { selector: "label" }) as HTMLLabelElement;
+  expect(label.control).toBe(screen.getByRole("combobox", { name: "Profile" }));
+});
+
+it("describes a switch and an enum by their errors", () => {
+  mount({}, { full_duplex: "not allowed", profile: "unknown profile" });
+  expect(screen.getByRole("switch", { name: "Full Duplex" })).toHaveAccessibleDescription(
+    "not allowed",
+  );
+  expect(screen.getByRole("combobox", { name: "Profile" })).toHaveAccessibleDescription(
+    "unknown profile",
+  );
+});

@@ -101,7 +101,7 @@ export function settings(locationName: string | null): Settings {
     sources: [],
     scheduler: { auto: false, horizon_hours: 48, lead_seconds: 120, park_at_los: true },
     doppler: { tuning: "full", master_dial: "downlink" },
-    server: { bind: "127.0.0.1:8080" },
+    server: { bind: "127.0.0.1:8080", allowed_hosts: [] },
     ptt_policy: "never",
     tick_rate_hz: 2,
   } as unknown as Settings;
@@ -156,6 +156,17 @@ export function stubSnapshot(snapshot: Snapshot = {}): ReturnType<typeof vi.fn> 
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+/** Hold every request of one method until the returned function is called. */
+export function holdRequests(fetchMock: ReturnType<typeof vi.fn>, method: string): () => void {
+  const reply = fetchMock.getMockImplementation() as (path: string, init?: RequestInit) => unknown;
+  const releases: Array<() => void> = [];
+  const gate = new Promise<void>((resolve) => releases.push(resolve));
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    init?.method === method ? gate.then(() => reply(path, init)) : reply(path, init),
+  );
+  return () => releases.forEach((release) => release());
 }
 
 export interface FakeConnector {

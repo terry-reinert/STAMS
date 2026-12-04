@@ -139,6 +139,21 @@ class RadioControl:
         """Every selected radio: primary downlink, followers, then uplink."""
         return list(self._assignment)
 
+    def connection(self, device: str) -> int | None:
+        """Return the number of a radio's current connection.
+
+        Args:
+            device: Configured name of the radio.
+
+        Returns:
+            The supervisor's connection number, which changes on every reconnect, or
+            None when the station no longer has the radio.
+        """
+        try:
+            return self._station.supervisor(device).connection
+        except KeyError:
+            return None
+
     def _capabilities(self, device: str) -> RadioCapabilities:
         """Return a radio's capabilities.
 
