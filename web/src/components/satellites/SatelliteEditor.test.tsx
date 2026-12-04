@@ -29,8 +29,9 @@ function build(): SatelliteOut {
   return sat;
 }
 
-function mount(posts: Snapshot["posts"] = {}, sat: SatelliteOut = build()) {
+function mount(replies: Snapshot["posts"] = {}, sat: SatelliteOut = build()) {
   const onSaved = vi.fn();
+  const posts = { [`/satellites/${sat.norad_id}`]: { status: 200, body: sat }, ...replies };
   const fetchMock = stubSnapshot({
     devices: [device("ic9100", "connected"), rotator("rot", "connected")],
     posts,
@@ -157,7 +158,7 @@ it("disables Save and sends one patch while a save is in flight", async () => {
   await userEvent.click(save);
   expect(bodiesPatched(fetchMock, "/api/v1/satellites/25544")).toHaveLength(1);
   expect(onSaved).not.toHaveBeenCalled();
-  await act(async () => finish?.(new Response(null, { status: 204 })));
+  await act(async () => finish?.(Response.json(build())));
   await waitFor(() => expect(save).toBeEnabled());
   expect(onSaved).toHaveBeenCalledTimes(1);
 });

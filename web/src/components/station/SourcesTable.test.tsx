@@ -141,3 +141,19 @@ it("locks the switches while a patch is pending so a second toggle sends nothing
     ),
   );
 });
+
+it("shows each source's fetch interval", async () => {
+  mount([
+    { ...source("celestrak"), interval_s: 7200 },
+    { ...source("amsat"), interval_s: 86400 },
+  ]);
+  expect(await screen.findByText("2h 00m")).toBeInTheDocument();
+  expect(screen.getByText("24h 00m")).toBeInTheDocument();
+});
+
+it("shows no interval for a source that has not run", async () => {
+  mount([]);
+  await screen.findByText("celestrak");
+  expect(screen.getByRole("columnheader", { name: "Interval" })).toBeInTheDocument();
+  expect(screen.getAllByText("-")).toHaveLength(2);
+});
