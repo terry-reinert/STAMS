@@ -11,16 +11,18 @@ _LOG = logging.getLogger("stams.api")
 QUEUE_SIZE = 256
 RECENT_SIZE = 500
 TICK = "track.tick"
-UNLOGGED = frozenset({TICK, "telemetry.frame"})
+FRAME = "telemetry.frame"
+LOSSY = frozenset({TICK, FRAME})
 
 
 class EventHub:
     """Delivers each published event to every subscriber's queue.
 
-    A subscriber whose queue is full misses events. A ``track.tick`` arriving at a full
-    queue is dropped. Any other event evicts the oldest queued ``track.tick`` to make
-    room, so a stalled client still receives state changes and alerts. When the queue
-    holds no tick, the arriving event is dropped.
+    A subscriber whose queue is full misses events. A lossy event, ``track.tick`` or
+    ``telemetry.frame``, arriving at a full queue is dropped. Any other event evicts the
+    oldest queued lossy event to make room, so a stalled client still receives state
+    changes and alerts. When the queue holds no lossy event, the arriving event is
+    dropped.
     """
 
     def __init__(self, *, recent: int = RECENT_SIZE) -> None:
@@ -48,8 +50,8 @@ class EventHub:
         """Put a timestamped copy of ``event`` on every subscriber queue.
 
         A ``time`` key (UTC ISO 8601) is added when missing. A subscriber whose queue
-        is full loses a ``track.tick``: the arriving one, or for any other event the
-        oldest queued one. A warning is logged at its first lost event, and the count it
+        is full loses a lossy event: the arriving one, or for any other event the
+        oldest queued lossy one. A warning is logged at its first lost event, and the count it
         lost is logged once its queue has room again.
 
         Raises:
@@ -58,13 +60,13 @@ class EventHub:
         if "type" not in event:
             raise ValueError(f"event has no 'type': {event!r}")
         event = {"time": datetime.now(UTC).isoformat(), **event}
-        if event["type"] not in UNLOGGED:
+        if event["type"] not in LOSSY:
             self._recent.append(event)
         for queue in self._queues:
             self._deliver(queue, event)
 
     def recent(self) -> list[dict[str, Any]]:
-        """Return the kept events, oldest first; ``track.tick`` events are never kept."""
+        """Return the kept events, oldest first; lossy events are never kept."""
         return list(self._recent)
 
     def _deliver(self, queue: asyncio.Queue[dict[str, Any]], event: dict[str, Any]) -> None:
@@ -72,9 +74,10 @@ class EventHub:
         try:
             queue.put_nowait(event)
         except asyncio.QueueFull:
-            if event["type"] != TICK and _evict_oldest_tick(queue):
+            evicted = None if event["type"] in LOSSY else _evict_oldest_lossy(queue)
+            if evicted is not None:
                 queue.put_nowait(event)
-                self._record_drop(queue, TICK)
+                self._record_drop(queue, evicted)
             else:
                 self._record_drop(queue, event["type"])
             return
@@ -93,16 +96,16 @@ class EventHub:
         self._dropped[queue] = dropped + 1
 
 
-def _evict_oldest_tick(queue: asyncio.Queue[dict[str, Any]]) -> bool:
-    """Remove the oldest ``track.tick`` from ``queue``, keeping the rest in order.
+def _evict_oldest_lossy(queue: asyncio.Queue[dict[str, Any]]) -> str | None:
+    """Remove the oldest lossy event from ``queue``, keeping the rest in order.
 
+    Returns the evicted event's type, or None when the queue holds no lossy event.
     Synchronous on purpose: it must not yield, because draining and re-queuing is only
     safe while no subscriber ``get()`` can interleave.
     """
     queued = [queue.get_nowait() for _ in range(queue.qsize())]
-    ticks = [i for i, event in enumerate(queued) if event["type"] == TICK]
-    if ticks:
-        del queued[ticks[0]]
+    lossy = [i for i, event in enumerate(queued) if event["type"] in LOSSY]
+    evicted = queued.pop(lossy[0])["type"] if lossy else None
     for event in queued:
         queue.put_nowait(event)
-    return bool(ticks)
+    return evicted
