@@ -176,7 +176,9 @@ enabled = false
 def test_ws_receives_device_health_event(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
-    with TestClient(create_app(service)) as client:
+    with TestClient(
+        create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+    ) as client:
         assert service.started
         with client.websocket_connect("/api/v1/events") as ws:
             ws.send_text("not json")
@@ -208,7 +210,9 @@ def test_ws_receives_device_health_event(tmp_path: Path) -> None:
 def test_websocket_disconnect_unsubscribes(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
-    with TestClient(create_app(service)) as client:
+    with TestClient(
+        create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+    ) as client:
         with client.websocket_connect("/api/v1/events") as ws:
             ws.send_json({"type": "ping"})
             ws.receive_json()
@@ -221,7 +225,9 @@ def test_ws_binary_frame_is_ignored(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
     with (
-        TestClient(create_app(service)) as client,
+        TestClient(
+            create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+        ) as client,
         client.websocket_connect("/api/v1/events") as ws,
     ):
         ws.send_bytes(b"\x00")
@@ -244,7 +250,9 @@ def test_ws_send_failure_ends_stream_cleanly(
     monkeypatch.setattr(WebSocket, "send_json", failing_send_json)
     with (
         caplog.at_level(logging.DEBUG, logger="stams"),
-        TestClient(create_app(service)) as client,
+        TestClient(
+            create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+        ) as client,
     ):
         with client.websocket_connect("/api/v1/events") as ws:
             ws.send_json({"type": "ping"})
@@ -271,7 +279,9 @@ def test_ws_send_bug_is_logged_at_warning(
     monkeypatch.setattr(WebSocket, "send_json", broken_send_json)
     with (
         caplog.at_level(logging.DEBUG, logger="stams"),
-        TestClient(create_app(service)) as client,
+        TestClient(
+            create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+        ) as client,
     ):
         with client.websocket_connect("/api/v1/events") as ws:
             ws.send_json({"type": "ping"})

@@ -18,21 +18,27 @@ export class ApiError extends Error {
   }
 }
 
+function statusMessage(response: Response): string {
+  return response.statusText === ""
+    ? `request failed (HTTP ${response.status})`
+    : response.statusText;
+}
+
 async function errorFrom(response: Response): Promise<ApiError> {
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return new ApiError(response.status, response.statusText);
+    return new ApiError(response.status, statusMessage(response));
   }
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (typeof detail === "string") {
     return new ApiError(response.status, detail);
   }
   if (Array.isArray(detail)) {
-    return new ApiError(response.status, response.statusText, detail as FieldError[]);
+    return new ApiError(response.status, statusMessage(response), detail as FieldError[]);
   }
-  return new ApiError(response.status, response.statusText);
+  return new ApiError(response.status, statusMessage(response));
 }
 
 export async function api<T>(method: Method, path: string, body?: unknown): Promise<T> {
@@ -56,7 +62,11 @@ export async function api<T>(method: Method, path: string, body?: unknown): Prom
   if (response.status === 204) {
     return undefined as T;
   }
-  return (await response.json()) as T;
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError(response.status, "unexpected reply from the service");
+  }
 }
 
 export const get = <T>(path: string): Promise<T> => api<T>("GET", path);

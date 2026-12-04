@@ -45,7 +45,7 @@ function useSaveSource(source: SourceConfig, names: readonly string[], onClose: 
 }
 
 function sourceSchema(schemas: ReturnType<typeof useSchemas>, name: string) {
-  return schemas?.sources.element_sources[name] ?? schemas?.sources.transponder_sources[name];
+  return schemas.sources?.element_sources[name] ?? schemas.sources?.transponder_sources[name];
 }
 
 interface SourceDialogProps {
