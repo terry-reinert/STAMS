@@ -49,13 +49,16 @@ function DeviceRow({ device, onEdit, onDelete }: RowProps) {
   const { refresh } = useStation();
   const { name, driver, roles } = device.config;
   const { state, message } = device.health;
+  const [testing, setTesting] = useState(false);
   const test = () => {
+    setTesting(true);
     post<DeviceHealth>(devicePath(name, "test"))
       .then((health) => {
         toast.message([`${name}:`, health.state, health.message].filter(Boolean).join(" "));
         return refresh();
       })
-      .catch(reportError);
+      .catch(reportError)
+      .finally(() => setTesting(false));
   };
   return (
     <TableRow>
@@ -82,16 +85,18 @@ function DeviceRow({ device, onEdit, onDelete }: RowProps) {
           ))}
         </span>
       </TableCell>
-      <TableCell className="flex justify-end gap-1">
-        <Button size="xs" variant="outline" onClick={() => onEdit(device.config)}>
-          Edit
-        </Button>
-        <Button size="xs" variant="outline" onClick={test}>
-          Test
-        </Button>
-        <Button size="xs" variant="outline" onClick={() => onDelete(name)}>
-          Delete
-        </Button>
+      <TableCell>
+        <span className="flex justify-end gap-1">
+          <Button size="xs" variant="outline" onClick={() => onEdit(device.config)}>
+            Edit
+          </Button>
+          <Button size="xs" variant="outline" disabled={testing} onClick={test}>
+            Test
+          </Button>
+          <Button size="xs" variant="outline" onClick={() => onDelete(name)}>
+            Delete
+          </Button>
+        </span>
       </TableCell>
     </TableRow>
   );

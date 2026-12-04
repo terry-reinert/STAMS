@@ -158,6 +158,17 @@ export function stubSnapshot(snapshot: Snapshot = {}): ReturnType<typeof vi.fn> 
   return fetchMock;
 }
 
+/** Hold every request of one method until the returned function is called. */
+export function holdRequests(fetchMock: ReturnType<typeof vi.fn>, method: string): () => void {
+  const reply = fetchMock.getMockImplementation() as (path: string, init?: RequestInit) => unknown;
+  const releases: Array<() => void> = [];
+  const gate = new Promise<void>((resolve) => releases.push(resolve));
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    init?.method === method ? gate.then(() => reply(path, init)) : reply(path, init),
+  );
+  return () => releases.forEach((release) => release());
+}
+
 export interface FakeConnector {
   connect: (options: ConnectOptions) => () => void;
   options: () => ConnectOptions;
