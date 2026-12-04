@@ -115,3 +115,29 @@ it("saves an edited source setting through the full list", async () => {
     ]),
   );
 });
+
+it("locks the switches while a patch is pending so a second toggle sends nothing", async () => {
+  const fetchMock = mount([source("celestrak"), source("amsat")]);
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  const held: { release?: () => void } = {};
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    init?.method === "PATCH"
+      ? new Promise<Response>((resolve) => {
+          held.release = () => resolve(new Response(null, { status: 204 }));
+        })
+      : answer(path, init),
+  );
+  await userEvent.click(await screen.findByRole("switch", { name: "Enable amsat" }));
+  await waitFor(() => expect(bodiesPatched(fetchMock, "/api/v1/settings")).toHaveLength(1));
+  const other = screen.getByRole("switch", { name: "Enable celestrak" });
+  expect(other).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(other);
+  expect(bodiesPatched(fetchMock, "/api/v1/settings")).toHaveLength(1);
+  held.release?.();
+  await waitFor(() =>
+    expect(screen.getByRole("switch", { name: "Enable celestrak" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    ),
+  );
+});

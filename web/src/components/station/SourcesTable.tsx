@@ -39,11 +39,12 @@ function sourcePath(name: string, action: string): string {
 interface RowProps {
   config: SourceConfig;
   status: SourceStatus | undefined;
+  locked: boolean;
   onToggle: (enabled: boolean) => void;
   onEdit: () => void;
 }
 
-function SourceRow({ config, status, onToggle, onEdit }: RowProps) {
+function SourceRow({ config, status, locked, onToggle, onEdit }: RowProps) {
   const { name } = config;
   const run = (action: string) => {
     post(sourcePath(name, action)).catch(reportError);
@@ -52,7 +53,12 @@ function SourceRow({ config, status, onToggle, onEdit }: RowProps) {
     <TableRow>
       <TableCell className="font-medium">{name}</TableCell>
       <TableCell>
-        <Switch aria-label={`Enable ${name}`} checked={config.enabled} onCheckedChange={onToggle} />
+        <Switch
+          aria-label={`Enable ${name}`}
+          checked={config.enabled}
+          disabled={locked}
+          onCheckedChange={onToggle}
+        />
       </TableCell>
       <TableCell className={cn("text-muted", status?.halted === true && "text-fault")}>
         {statusText(status)}
@@ -67,7 +73,7 @@ function SourceRow({ config, status, onToggle, onEdit }: RowProps) {
               Clear halt
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={onEdit}>
+          <Button size="sm" variant="outline" disabled={locked} onClick={onEdit}>
             Edit
           </Button>
         </span>
@@ -81,10 +87,14 @@ export function SourcesTable() {
   const { state, settings } = useStation();
   const patchSettings = useSettingsPatch();
   const [editing, setEditing] = useState<SourceConfig | null>(null);
+  const [saving, setSaving] = useState(false);
   const sources = settings?.sources ?? [];
   const toggle = (name: string, enabled: boolean) => {
     const next = sources.map((entry) => (entry.name === name ? { ...entry, enabled } : entry));
-    patchSettings({ sources: next }).catch(reportError);
+    setSaving(true);
+    patchSettings({ sources: next })
+      .catch(reportError)
+      .finally(() => setSaving(false));
   };
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-3">
@@ -104,6 +114,7 @@ export function SourcesTable() {
               key={config.name}
               config={config}
               status={state.sources[config.name]}
+              locked={saving}
               onToggle={(enabled) => toggle(config.name, enabled)}
               onEdit={() => setEditing(config)}
             />
