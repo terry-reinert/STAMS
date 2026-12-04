@@ -362,3 +362,13 @@ it("clicking a pass more than a second from the track's AOS peeks at it", async 
   await userEvent.click(rows[0] as HTMLElement);
   expect(await screen.findByRole("button", { name: "Start tracking" })).toBeInTheDocument();
 });
+
+it("a peek ends when the track ends and the live panel shows the result", async () => {
+  const { connector } = mount({ track: issTrack("scheduler") });
+  await screen.findByRole("button", { name: "Stop" });
+  await userEvent.click((await screen.findAllByRole("option"))[1] as HTMLElement);
+  await screen.findByRole("button", { name: "Start tracking" });
+  await publish(connector, { ...issTrack("scheduler"), ...ended(7) });
+  expect(await screen.findByText("pass complete")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start tracking" })).not.toBeInTheDocument();
+});
