@@ -15,6 +15,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from stams.api.app import create_app
 from stams.api.events import QUEUE_SIZE, EventHub
 from stams.service import Service
+from tests.service_factory import parked_service
 
 
 async def test_publish_reaches_every_subscriber() -> None:
@@ -175,7 +176,7 @@ enabled = false
 
 def test_ws_receives_device_health_event(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
     with TestClient(
         create_app(service), base_url="http://localhost", headers={"host": "localhost"}
     ) as client:
@@ -209,7 +210,7 @@ def test_ws_receives_device_health_event(tmp_path: Path) -> None:
 
 def test_websocket_disconnect_unsubscribes(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
     with TestClient(
         create_app(service), base_url="http://localhost", headers={"host": "localhost"}
     ) as client:
@@ -223,7 +224,7 @@ def test_websocket_disconnect_unsubscribes(tmp_path: Path) -> None:
 
 def test_ws_binary_frame_is_ignored(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
     with (
         TestClient(
             create_app(service), base_url="http://localhost", headers={"host": "localhost"}
@@ -239,7 +240,7 @@ def test_ws_send_failure_ends_stream_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
 
     send_attempted = threading.Event()
 
@@ -268,7 +269,7 @@ def test_ws_send_bug_is_logged_at_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
 
     send_attempted = threading.Event()
 

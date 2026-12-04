@@ -52,6 +52,14 @@ def test_apply_override_replaces_only_set_fields() -> None:
     assert result.description == base.description
 
 
+def test_configs_maps_every_configured_satellite_by_catalog_number(
+    store: CatalogStore,
+) -> None:
+    enabled = SatelliteConfig(norad_id=ISS, priority=2)
+    disabled = SatelliteConfig(norad_id=7530, enabled=False)
+    assert make_catalog(store, enabled, disabled).configs() == {ISS: enabled, 7530: disabled}
+
+
 async def test_override_replaces_single_field(store: CatalogStore) -> None:
     await store.upsert_elements([make_elements()], source="alpha")
     await store_transponders(store, [transponder("t-1")])

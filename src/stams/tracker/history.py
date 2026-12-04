@@ -38,7 +38,7 @@ class PassRecord(BaseModel):
         aos: Predicted acquisition of signal.
         los: Predicted loss of signal.
         max_elevation_deg: Predicted peak elevation.
-        outcome: ``completed`` or ``aborted``; None while the track runs.
+        outcome: ``completed``, ``aborted``, or ``skipped``; None while the track runs.
         outcome_reason: Why the track ended; None while it runs.
         command_count: Rotator commands sent; None while the track runs.
         retune_count: Radio retunes sent; None while the track runs or when the pass
@@ -103,6 +103,34 @@ class PassHistory:
         await self._db.commit()
         if cursor.lastrowid is None:
             raise RuntimeError(f"pass record for {p.norad_id} at {p.aos} was not inserted")
+        return cursor.lastrowid
+
+    async def skip(self, p: Pass, reason: str) -> int:
+        """Record a pass the scheduler decided not to run.
+
+        Args:
+            p: The pass that was skipped.
+            reason: Why it was skipped.
+
+        Returns:
+            The new record's id.
+        """
+        cursor = await self._db.execute(
+            "INSERT INTO passes (norad_id, name, transponder_uuid, devices_json, aos, los, "
+            "max_elevation_deg, outcome, outcome_reason, command_count, retune_count) "
+            "VALUES (?, ?, NULL, '{}', ?, ?, ?, 'skipped', ?, 0, 0)",
+            (
+                p.norad_id,
+                p.name,
+                _encode_time(p.aos),
+                _encode_time(p.los),
+                p.max_elevation_deg,
+                reason,
+            ),
+        )
+        await self._db.commit()
+        if cursor.lastrowid is None:
+            raise RuntimeError(f"skip record for {p.norad_id} at {p.aos} was not inserted")
         return cursor.lastrowid
 
     async def finish(

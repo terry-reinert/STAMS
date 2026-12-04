@@ -4,7 +4,7 @@ from stams.config import TuningMode
 from stams.drivers.rotator import AzEl
 from stams.predict.propagate import Look
 from stams.tracker.radio_step import RadioStep
-from stams.tracker.status import TrackState, TrackStatus
+from stams.tracker.status import TrackOrigin, TrackState, TrackStatus
 from stams.tracker.track import Track
 
 
@@ -17,6 +17,7 @@ def snapshot(  # noqa: PLR0913 - keyword-only parts of the snapshot
     look: Look | None,
     reason: str | None,
     tuning: TuningMode,
+    origin: TrackOrigin,
 ) -> TrackStatus:
     """Build the published status from the tracker's parts.
 
@@ -28,6 +29,7 @@ def snapshot(  # noqa: PLR0913 - keyword-only parts of the snapshot
         look: Most recent look angles.
         reason: Why the track ended.
         tuning: Tuning mode to report.
+        origin: Who started the track.
 
     Returns:
         The status.
@@ -67,4 +69,5 @@ def snapshot(  # noqa: PLR0913 - keyword-only parts of the snapshot
         tuning=tuning,
         cal_down_hz=calibration.down_hz if calibration is not None else None,
         cal_up_hz=calibration.up_hz if calibration is not None else None,
+        origin=origin,
     )

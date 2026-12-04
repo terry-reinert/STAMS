@@ -84,3 +84,17 @@ it("shows no empty-state row before the history loads or when passes exist", asy
   await screen.findByText("ISS");
   expect(screen.queryByText("No passes recorded")).not.toBeInTheDocument();
 });
+
+it("renders a skipped outcome muted", async () => {
+  stubSnapshot({
+    routes: { "/history": [{ ...pass, outcome: "skipped", outcome_reason: "overlap" }] },
+  });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <HistoryTable />
+    </StationProvider>,
+  );
+  const outcome = await screen.findByText("skipped");
+  expect(outcome.className).toContain("text-muted-foreground");
+  expect(outcome.className).toContain("italic");
+});

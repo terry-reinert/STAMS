@@ -134,3 +134,12 @@ async def test_close_open_aborts_only_unfinished_records(db):
     )
     assert (records[done].outcome, records[done].outcome_reason) == ("completed", "parked")
     assert records[done].command_count == 3
+
+
+async def test_skip_records_a_skipped_row(db):
+    history = PassHistory(db)
+    row_id = await history.skip(make_pass(), "overlaps ISS (priority 2 > 0)")
+    (record,) = await history.recent()
+    assert record.id == row_id
+    assert (record.outcome, record.outcome_reason) == ("skipped", "overlaps ISS (priority 2 > 0)")
+    assert (record.devices, record.transponder_uuid, record.command_count) == ({}, None, 0)

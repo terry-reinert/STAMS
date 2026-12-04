@@ -10,7 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from stams.api.app import create_app
 from stams.api.origin import allowed_host_names, origins_match
-from stams.service import Service
+from tests.service_factory import parked_service
 
 URL = "/api/v1/devices/rot/park"
 MISMATCH = "does not match the station host"
@@ -30,7 +30,7 @@ REBOUND = {"Origin": "http://evil.example:8730", "Host": "evil.example:8730"}
 def make_client(tmp_path: Path, bind_host: str, allowed: list[str]) -> Iterator[TestClient]:
     toml = f"[server]\nallowed_hosts = {allowed!r}\n".replace("'", '"')
     (tmp_path / "stams.toml").write_text(toml + ROT)
-    app = create_app(Service(tmp_path), bind_host)
+    app = create_app(parked_service(tmp_path), bind_host)
     with TestClient(app, base_url="http://station:8730", headers={"host": "station:8730"}) as c:
         yield c
 
@@ -220,7 +220,7 @@ def test_wildcard_bind_accepts_any_host_until_hosts_are_listed() -> None:
 
 def test_allowed_hosts_change_applies_to_next_request(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(ROT)
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
     headers = {"Host": "station.lan:8730"}
     with TestClient(create_app(service), headers={"host": "localhost"}) as client:
         assert client.get("/api/v1/devices", headers=headers).status_code == 403

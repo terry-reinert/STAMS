@@ -2,8 +2,10 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
-import type { Pass, TrackStatus } from "@/api/types";
+import type { Pass, ScheduledPass, TrackStatus } from "@/api/types";
 import { PassList } from "@/components/dashboard/PassList";
+import { samePass } from "@/lib/passes";
+import { scheduledPass } from "@/test/fixtures";
 
 function pass(overrides: Partial<Pass>): Pass {
   return {
@@ -21,12 +23,18 @@ function pass(overrides: Partial<Pass>): Pass {
 const first = pass({});
 const second = pass({ norad_id: 43770, name: "AO-91", aos: "2026-12-03T13:00:00Z", stale: true });
 
-function mount(selected: Pass | null = null, onSelect = vi.fn(), track: TrackStatus | null = null) {
+function mount(
+  selected: Pass | null = null,
+  onSelect = vi.fn(),
+  track: TrackStatus | null = null,
+  schedule: ScheduledPass[] = [],
+) {
   render(
     <PassList
       passes={[first, second]}
       selected={selected}
       track={track}
+      rowFor={(candidate) => schedule.find((row) => samePass(row, candidate))}
       onSelect={onSelect}
       minElevation={10}
       onMinElevation={vi.fn()}
@@ -176,4 +184,89 @@ it("leaves the selection alone when arrows are pressed in the elevation input", 
   screen.getByLabelText("Minimum elevation").focus();
   await userEvent.keyboard("{ArrowDown}{ArrowUp}");
   expect(onSelect).not.toHaveBeenCalled();
+});
+
+function scheduleOf(
+  ...rows: Array<[Pass, ScheduledPass["status"]] | [Pass, ScheduledPass["status"], string]>
+) {
+  return rows.map(([base, status, reason]) =>
+    scheduledPass({ ...base, status, reason: reason ?? null }),
+  );
+}
+
+it("shows queued and forced badges, queued with the accent outline", () => {
+  mount(null, vi.fn(), null, scheduleOf([first, "queued"], [second, "forced"]));
+  const rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("QUEUED");
+  expect(rows[1]).toHaveTextContent("FORCED");
+  expect(screen.getByText("QUEUED").className).toContain("text-accent");
+  expect(screen.getByText("QUEUED").className).toContain("border-accent-edge");
+});
+
+it("shows a skipped badge on the skipped row only", () => {
+  mount(null, vi.fn(), null, scheduleOf([first, "skipped", "overlap"]));
+  const rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("SKIPPED");
+  expect(rows[1]).not.toHaveTextContent("SKIPPED");
+});
+
+it("skipped badge carries the reason as title", () => {
+  mount(null, vi.fn(), null, scheduleOf([first, "skipped", "below minimum elevation"]));
+  expect(screen.getByText("SKIPPED")).toHaveAttribute("title", "below minimum elevation");
+});
+
+it("shows no badge for candidate or done passes", () => {
+  mount(null, vi.fn(), null, scheduleOf([first, "candidate"], [second, "done"]));
+  expect(screen.queryByText(/QUEUED|FORCED|SKIPPED|RUNNING/)).not.toBeInTheDocument();
+});
+
+it("tracking badge wins over running", () => {
+  const running = { state: "tracking", norad_id: 25544, aos: first.aos } as TrackStatus;
+  mount(null, vi.fn(), running, scheduleOf([first, "running"]));
+  const rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("TRACKING");
+  expect(rows[0]).not.toHaveTextContent("RUNNING");
+});
+
+/** The same instant as `aos`, moved by `ms` milliseconds. */
+function shifted(aos: string, ms: number): string {
+  return new Date(Date.parse(aos) + ms).toISOString();
+}
+
+it("badges a row whose schedule AOS differs by a few hundred milliseconds", () => {
+  const drifted = [
+    scheduledPass({ ...first, aos: shifted(first.aos, 340), status: "queued" }),
+    scheduledPass({ ...second, aos: shifted(second.aos, -420), status: "forced" }),
+  ];
+  mount(null, vi.fn(), null, drifted);
+  const rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("QUEUED");
+  expect(rows[1]).toHaveTextContent("FORCED");
+});
+
+it("does not badge a row whose schedule AOS differs by more than a second", () => {
+  mount(null, vi.fn(), null, [
+    scheduledPass({ ...first, aos: shifted(first.aos, 1500), status: "queued" }),
+  ]);
+  expect(screen.queryByText("QUEUED")).not.toBeInTheDocument();
+});
+
+it("shows TRACKING when the track's AOS differs by a few hundred milliseconds", () => {
+  const running = {
+    state: "tracking",
+    norad_id: 25544,
+    aos: shifted(first.aos, 250),
+  } as TrackStatus;
+  mount(null, vi.fn(), running);
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("TRACKING");
+});
+
+it("does not show TRACKING when the track's AOS differs by more than a second", () => {
+  const running = {
+    state: "tracking",
+    norad_id: 25544,
+    aos: shifted(first.aos, -1200),
+  } as TrackStatus;
+  mount(null, vi.fn(), running);
+  expect(screen.queryByText("TRACKING")).not.toBeInTheDocument();
 });

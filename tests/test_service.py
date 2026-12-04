@@ -28,13 +28,16 @@ from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset
 from stams.predict.passes import Pass
+from stams.scheduler.schedule import ScheduledPass, ScheduleStatus
+from stams.scheduler.scheduler import Scheduler, ScheduleRejected
 from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES, TRANSPONDER_SOURCES
 from stams.tracker.history import PassHistory, PassRecord
-from stams.tracker.status import TrackBusy, TrackIdle, TrackState, TrackStatus
+from stams.tracker.status import TrackBusy, TrackIdle, TrackOrigin, TrackState, TrackStatus
 from tests.catalog.test_store import make_transponder
 from tests.fake_sleep import BoundedSleep, ParkTickSleep
+from tests.service_factory import parked_service
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -86,7 +89,9 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 def make_service(data_dir: Path, client: httpx.AsyncClient) -> Service:
-    return Service(data_dir, http_client=client, now=lambda: NOW, tracker_sleep=ParkTickSleep())
+    return parked_service(
+        data_dir, http_client=client, now=lambda: NOW, tracker_sleep=ParkTickSleep()
+    )
 
 
 async def test_start_creates_default_toml_when_missing(
@@ -200,7 +205,7 @@ async def test_service_builds_and_closes_its_own_client(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(
         LOCATED + '\n[[sources]]\nname = "celestrak"\nenabled = false\n'
     )
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
     await service.start()
     http = service.http_client
     assert http.follow_redirects
@@ -850,6 +855,41 @@ async def test_start_track_arms_the_first_pass_with_the_rotator(two_devices: Ser
     assert (record.norad_id, record.outcome, record.devices) == (25544, "aborted", {"rotator": "b"})
 
 
+async def start_scheduler_track(service: Service) -> tuple[Pass, Pass]:
+    await load_elements(service)
+    first, second = (await iss_passes(service))[:2]
+    satellite = await service.catalog.satellite(first.norad_id)
+    assert satellite is not None
+    await service.tracker.start(satellite, first, origin=TrackOrigin.SCHEDULER)
+    return first, second
+
+
+async def test_preempt_stops_a_scheduler_track_and_starts_the_new_one(
+    two_devices: Service,
+) -> None:
+    _, second = await start_scheduler_track(two_devices)
+    status = await two_devices.start_track(second.norad_id, second.aos, preempt=True)
+    assert (status.aos, status.origin) == (second.aos, TrackOrigin.MANUAL)
+    records = await two_devices.history.recent()
+    assert (records[-1].outcome, records[-1].outcome_reason) == ("aborted", "preempted by operator")
+
+
+async def test_preempt_never_cuts_a_manual_track(two_devices: Service) -> None:
+    await load_elements(two_devices)
+    first, second = (await iss_passes(two_devices))[:2]
+    await two_devices.start_track(first.norad_id, first.aos)
+    with pytest.raises(TrackBusy):
+        await two_devices.start_track(second.norad_id, second.aos, preempt=True)
+
+
+async def test_start_without_preempt_still_refuses_a_scheduler_track(
+    two_devices: Service,
+) -> None:
+    _, second = await start_scheduler_track(two_devices)
+    with pytest.raises(TrackBusy):
+        await two_devices.start_track(second.norad_id, second.aos, preempt=False)
+
+
 async def test_stop_track_without_a_track_does_nothing(two_devices: Service) -> None:
     await two_devices.stop_track()
     assert two_devices.track_status().state is TrackState.IDLE
@@ -1056,7 +1096,7 @@ async def started_at(
 ) -> Service:
     data_dir.mkdir(exist_ok=True)
     (data_dir / "stams.toml").write_text(toml)
-    service = Service(
+    service = parked_service(
         data_dir, http_client=client, now=lambda: now, tracker_sleep=sleep or ParkTickSleep()
     )
     await service.start()
@@ -1349,3 +1389,266 @@ async def test_set_calibration_on_a_track_without_a_transponder_is_refused(
     with pytest.raises(TrackIdle, match="no transponder"):
         await service.set_calibration(100, 200)
     assert service.settings_path.read_bytes() == before
+
+
+class MovingClock:
+    """A clock that stays put until a test moves it."""
+
+    def __init__(self, when: datetime = NOW) -> None:
+        self._when = when
+
+    def now(self) -> datetime:
+        return self._when
+
+    def set(self, when: datetime) -> None:
+        self._when = when
+
+
+SCHEDULED = TWO_DEVICES + "\n[scheduler]\nauto = true\n"
+
+
+def scheduled_service(
+    tmp_path: Path, client: httpx.AsyncClient, clock: MovingClock, settings: str = SCHEDULED
+) -> Service:
+    (tmp_path / "stams.toml").write_text(settings)
+    return Service(
+        tmp_path,
+        http_client=client,
+        now=clock.now,
+        tracker_sleep=ParkTickSleep(),
+        scheduler_sleep=ParkTickSleep(),
+    )
+
+
+@pytest.fixture
+def clock() -> MovingClock:
+    return MovingClock()
+
+
+@pytest.fixture
+async def scheduled(
+    tmp_path: Path, client: httpx.AsyncClient, clock: MovingClock
+) -> AsyncIterator[Service]:
+    service = scheduled_service(tmp_path, client, clock)
+    await service.start()
+    try:
+        await load_trackable(service)
+        yield service
+    finally:
+        await service.stop()
+
+
+async def load_trackable(service: Service) -> None:
+    """Load elements, and a transponder for each scheduled satellite so its passes track."""
+    await load_elements(service)
+    transponders = [make_transponder(f"t-{n}", norad_id=n) for n in (25544, 7530)]
+    await service.store.upsert_transponders(transponders, source="catalog-a")
+
+
+def near(a: datetime | None, b: datetime) -> bool:
+    """Whether two predictions of one AOS agree within the scheduler's one-second match."""
+    return a is not None and abs(a - b) <= timedelta(seconds=1)
+
+
+def rows_of(service: Service, status: ScheduleStatus) -> list[ScheduledPass]:
+    return [r for r in service.schedule() if r.status is status]
+
+
+async def scheduler_track(service: Service, clock: MovingClock) -> ScheduledPass:
+    await service.scheduler.tick()
+    first = rows_of(service, ScheduleStatus.QUEUED)[0]
+    clock.set(first.aos - timedelta(seconds=120))
+    await service.scheduler.tick()
+    return first
+
+
+async def test_service_starts_and_stops_the_scheduler(
+    tmp_path: Path, client: httpx.AsyncClient, clock: MovingClock
+) -> None:
+    service = scheduled_service(tmp_path, client, clock)
+    with pytest.raises(RuntimeError):
+        _ = service.scheduler
+    await service.start()
+    try:
+        assert isinstance(service.scheduler, Scheduler)
+    finally:
+        await service.stop()
+    with pytest.raises(RuntimeError):
+        _ = service.scheduler
+    with pytest.raises(RuntimeError):
+        service.schedule()
+
+
+async def test_schedule_lists_passes_with_statuses(scheduled: Service) -> None:
+    await scheduled.scheduler.tick()
+    rows = scheduled.schedule()
+    assert rows
+    assert {r.status for r in rows} <= {ScheduleStatus.QUEUED, ScheduleStatus.CANDIDATE}
+    assert rows == sorted(rows, key=lambda r: r.aos)
+    assert {r.norad_id for r in rows} == {25544, 7530}
+
+
+async def test_scheduler_starts_a_pass_at_lead_time(scheduled: Service, clock: MovingClock) -> None:
+    first = await scheduler_track(scheduled, clock)
+    status = scheduled.track_status()
+    assert status.norad_id == first.norad_id
+    assert near(status.aos, first.aos)
+    assert status.origin is TrackOrigin.SCHEDULER
+    assert status.state is TrackState.ARMED
+
+
+async def test_force_pass_round_trips(scheduled: Service) -> None:
+    await scheduled.scheduler.tick()
+    row = rows_of(scheduled, ScheduleStatus.QUEUED)[0]
+
+    forced = await scheduled.force_pass(row.norad_id, row.aos, forced=True)
+    assert forced.status is ScheduleStatus.FORCED
+    assert [r.aos for r in rows_of(scheduled, ScheduleStatus.FORCED)] == [row.aos]
+
+    unforced = await scheduled.force_pass(row.norad_id, row.aos, forced=False)
+    assert unforced.status is ScheduleStatus.QUEUED
+    assert rows_of(scheduled, ScheduleStatus.FORCED) == []
+
+
+async def test_force_unknown_pass_raises(scheduled: Service) -> None:
+    await scheduled.scheduler.tick()
+    with pytest.raises(ScheduleRejected):
+        await scheduled.force_pass(99999, NOW + timedelta(hours=1), forced=True)
+
+
+def with_satellite(service: Service, norad_id: int, **changes: Any) -> dict[str, Any]:
+    satellites = [s.model_dump(mode="json") for s in service.settings.satellites]
+    next(s for s in satellites if s["norad_id"] == norad_id).update(changes)
+    return {"satellites": satellites}
+
+
+async def test_settings_change_invalidates_the_schedule(scheduled: Service) -> None:
+    await scheduled.scheduler.tick()
+    patch = with_satellite(scheduled, 25544, min_elevation_deg=90.0)
+    patch["satellites"][1]["enabled"] = False
+
+    await scheduled.update_settings(patch)
+    await scheduled.scheduler.tick()
+
+    rows = scheduled.schedule()
+    assert rows
+    assert {r.norad_id for r in rows} == {25544}
+    assert {(r.status, r.reason) for r in rows} == {(ScheduleStatus.CANDIDATE, "below 90° minimum")}
+    updates = [e for e in scheduled.events.recent() if e["type"] == "schedule.updated"]
+    assert updates[-1]["data"]["reason"] == "settings"
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"scheduler": {"horizon_hours": 6}},
+        {"location": {"latitude": -33.9, "longitude": 18.4}},
+    ],
+    ids=["scheduler", "location"],
+)
+async def test_scheduler_and_location_changes_invalidate_the_schedule(
+    scheduled: Service, patch: dict[str, Any]
+) -> None:
+    await scheduled.scheduler.tick()
+    before = [(r.norad_id, r.aos) for r in scheduled.schedule()]
+
+    await scheduled.update_settings(patch)
+    await scheduled.scheduler.tick()
+
+    assert [(r.norad_id, r.aos) for r in scheduled.schedule()] != before
+    updates = [e for e in scheduled.events.recent() if e["type"] == "schedule.updated"]
+    assert updates[-1]["data"]["reason"] == "settings"
+
+
+CELESTRAK = SCHEDULED.replace(
+    'name = "celestrak"\nenabled = false',
+    'name = "celestrak"\nenabled = true\n\n[sources.settings]\ngroups = ["amateur"]',
+)
+
+
+async def test_catalog_update_invalidates_the_schedule(tmp_path: Path, clock: MovingClock) -> None:
+    online = asyncio.Event()
+
+    def celestrak(request: httpx.Request) -> httpx.Response:
+        if not online.is_set():
+            raise httpx.ConnectError("offline", request=request)
+        return httpx.Response(200, text=CSV.read_text())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(celestrak)) as http:
+        service = scheduled_service(tmp_path, http, clock, CELESTRAK)
+        await service.start()
+        try:
+            transponders = [make_transponder(f"t-{n}", norad_id=n) for n in (25544, 7530)]
+            await service.store.upsert_transponders(transponders, source="catalog-a")
+            await service.scheduler.tick()
+            assert service.schedule() == []
+            online.set()
+
+            await service.refresh.refresh_now("celestrak")
+            await service.scheduler.tick()
+
+            assert {r.norad_id for r in service.schedule()} == {25544, 7530}
+            updates = [e for e in service.events.recent() if e["type"] == "schedule.updated"]
+            assert updates[-1]["data"]["reason"] == "catalog"
+        finally:
+            await service.stop()
+
+
+async def test_disabling_a_running_satellite_does_not_stop_its_track(
+    scheduled: Service, clock: MovingClock
+) -> None:
+    first = await scheduler_track(scheduled, clock)
+
+    await scheduled.update_settings(with_satellite(scheduled, 25544, enabled=False))
+    await scheduled.scheduler.tick()
+
+    status = scheduled.track_status()
+    assert near(status.aos, first.aos)
+    assert (status.state, status.reason) == (TrackState.ARMED, None)
+    assert all(r.norad_id != 25544 for r in scheduled.schedule())
+
+
+async def test_restart_queues_only_future_passes(
+    tmp_path: Path, client: httpx.AsyncClient, clock: MovingClock
+) -> None:
+    service = scheduled_service(tmp_path, client, clock)
+    await service.start()
+    try:
+        await load_trackable(service)
+        await service.scheduler.tick()
+        first, *later = rows_of(service, ScheduleStatus.QUEUED)
+        kept = next(r for r in later if r.aos > first.los + timedelta(hours=1))
+        await service.force_pass(kept.norad_id, kept.aos, forced=True)
+    finally:
+        await service.stop()
+
+    clock.set(first.los + timedelta(seconds=1))
+    service = scheduled_service(tmp_path, client, clock, (tmp_path / "stams.toml").read_text())
+    await service.start()
+    try:
+        await service.scheduler.tick()
+        rows = service.schedule()
+        assert rows
+        assert all(r.los > clock.now() for r in rows)
+        assert not near(service.track_status().aos, first.aos)
+        assert not any(near(r.aos, first.aos) for r in await service.history.recent())
+        [row] = [r for r in rows if r.norad_id == kept.norad_id and near(r.aos, kept.aos)]
+        assert row.status is not ScheduleStatus.FORCED
+    finally:
+        await service.stop()
+
+
+async def test_manual_start_over_scheduler_track_needs_preempt(
+    scheduled: Service, clock: MovingClock
+) -> None:
+    first = await scheduler_track(scheduled, clock)
+    second = next(p for p in await iss_passes(scheduled) if p.aos > first.los)
+
+    with pytest.raises(TrackBusy):
+        await scheduled.start_track(second.norad_id, second.aos)
+    status = await scheduled.start_track(second.norad_id, second.aos, preempt=True)
+
+    assert (status.aos, status.origin) == (second.aos, TrackOrigin.MANUAL)
+    records = await scheduled.history.recent()
+    assert near(records[-1].aos, first.aos)
+    assert records[-1].outcome_reason == "preempted by operator"

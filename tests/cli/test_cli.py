@@ -24,7 +24,7 @@ from stams.catalog.store import CatalogStore
 from stams.cli.main import app
 from stams.cli.server import configure_logging
 from stams.db import open_db
-from stams.service import Service
+from tests.service_factory import parked_service
 
 BASE = "http://127.0.0.1:8730/api/v1"
 runner = CliRunner()
@@ -263,6 +263,7 @@ def make_status(
         "f_up_radio": radio_hz[1],
         "retune_count": 0,
         "tuning": "full",
+        "origin": "manual",
     }
 
 
@@ -272,7 +273,8 @@ def local(iso: str) -> str:
 
 def state_line(status: dict[str, Any], rotator: str = "rot") -> str:
     aos, los = local(status["aos"]), local(status["los"])
-    return f"Tracking ISS: {status['state']}, AOS {aos}, LOS {los}, rotator {rotator}"
+    state = f"{status['state']} ({status['origin']})"
+    return f"Tracking ISS: {state}, AOS {aos}, LOS {los}, rotator {rotator}"
 
 
 def test_track_posts_the_satellite_and_prints_the_state_line() -> None:
@@ -292,6 +294,17 @@ def test_track_sends_the_requested_aos_in_utc() -> None:
     assert result.exit_code == 0, result.output
     body = json.loads(route.calls.last.request.content)
     assert body == {"norad_id": 25544, "aos": "2026-12-03T18:00:00+00:00"}
+
+
+def test_track_preempt_sends_the_flag() -> None:
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=make_status())
+        result = runner.invoke(app, ["track", "25544", "--preempt"])
+        plain = runner.invoke(app, ["track", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls[0].request.content) == {"norad_id": 25544, "preempt": True}
+    assert "preempt" not in json.loads(route.calls[1].request.content)
+    assert plain.exit_code == 0, plain.output
 
 
 def test_track_reads_an_aos_without_offset_as_local_time() -> None:
@@ -746,7 +759,7 @@ async def demo_selection(data_dir: Path) -> tuple[int, dict[int, str | None]]:
     finally:
         await db.close()
     async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as http:
-        service = Service(data_dir, http_client=http)
+        service = parked_service(data_dir, http_client=http)
         await service.start()
         try:
             picks: dict[int, str | None] = {}
@@ -880,3 +893,160 @@ def test_track_accepts_the_aos_as_printed_by_passes() -> None:
         result = runner.invoke(app, ["track", "25544", "--aos", printed])
     assert result.exit_code == 0, result.output
     assert json.loads(route.calls.last.request.content)["aos"] == expected
+
+
+def make_row(
+    name: str = "ISS", norad_id: int = 25544, status: str = "queued", reason: str | None = None
+) -> dict[str, Any]:
+    return {**make_pass(name), "norad_id": norad_id, "status": status, "reason": reason}
+
+
+def test_schedule_prints_table() -> None:
+    rows = [make_row(), make_row("AO-7", 7530, "skipped", "overlaps ISS")]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        result = runner.invoke(app, ["schedule"])
+    assert result.exit_code == 0, result.output
+    for text in ("AOS (UTC)", "SATELLITE", "MAX EL", "STATUS", "REASON"):
+        assert text in result.stdout
+    assert "2026-12-03 18:00" in result.stdout
+    assert "62.4" in result.stdout
+    assert "queued" in result.stdout
+    assert "overlaps ISS" in result.stdout
+
+
+def test_schedule_json_passthrough() -> None:
+    rows = [make_row()]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        result = runner.invoke(app, ["--json", "schedule"])
+    assert json.loads(result.stdout) == rows
+
+
+def test_schedule_force_sends_request() -> None:
+    row = make_row(status="forced")
+    with respx.mock:
+        route = respx.post(f"{BASE}/schedule/force").respond(json=row)
+        result = runner.invoke(
+            app, ["schedule", "force", "25544", "--aos", "2026-12-03T18:00:00+00:00"]
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {
+        "norad_id": 25544,
+        "aos": "2026-12-03T18:00:00+00:00",
+        "forced": True,
+    }
+    assert "forced" in result.stdout
+
+
+def set_cli_now(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
+    monkeypatch.setattr("stams.cli.main._now", lambda: now)
+
+
+def test_schedule_force_without_aos_picks_the_first_open_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_cli_now(monkeypatch, datetime(2026, 12, 3, 17, 0, tzinfo=UTC))
+    later = {**make_row(), "aos": "2026-12-03T20:00:00+00:00"}
+    rows = [
+        make_row(status="done"),
+        make_row("AO-7", 7530),
+        {**make_row(status="running"), "aos": "2026-12-03T19:00:00+00:00"},
+        later,
+    ]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        route = respx.post(f"{BASE}/schedule/force").respond(json=later)
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content)["aos"] == later["aos"]
+
+
+def test_schedule_force_without_aos_passes_over_an_ended_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_cli_now(monkeypatch, datetime(2026, 12, 3, 18, 30, tzinfo=UTC))
+    later = {
+        **make_row(),
+        "aos": "2026-12-03T20:00:00+00:00",
+        "los": "2026-12-03T20:10:05+00:00",
+    }
+    rows = [make_row(status="queued"), make_row(status="skipped", reason="overlaps AO-7"), later]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        route = respx.post(f"{BASE}/schedule/force").respond(json=later)
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content)["aos"] == later["aos"]
+
+
+def test_schedule_force_without_aos_fails_when_every_pass_has_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_cli_now(monkeypatch, datetime(2026, 12, 3, 18, 10, 5, tzinfo=UTC))
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=[make_row(status="queued")])
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 1
+    assert "no open pass of satellite 25544" in result.output
+    assert not route.called
+
+
+def test_schedule_unforce_picks_the_forced_pass() -> None:
+    forced = {**make_row(status="forced"), "aos": "2026-12-03T20:00:00+00:00"}
+    rows = [make_row(status="done"), make_row(status="queued"), forced]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "unforce", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {
+        "norad_id": 25544,
+        "aos": forced["aos"],
+        "forced": False,
+    }
+
+
+def test_schedule_unforce_without_a_forced_pass_fails() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=[make_row(status="queued")])
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "unforce", "25544"])
+    assert result.exit_code == 1
+    assert "no forced pass of satellite 25544" in result.output
+    assert not route.called
+
+
+def test_schedule_force_without_an_open_pass_fails() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=[make_row(status="done")])
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 1
+    assert "no open pass of satellite 25544" in result.output
+    assert not route.called
+
+
+@pytest.mark.parametrize(("word", "flag"), [("on", True), ("off", False)])
+def test_auto_patches_settings(word: str, flag: bool) -> None:
+    with respx.mock:
+        route = respx.patch(f"{BASE}/settings").respond(json={})
+        result = runner.invoke(app, ["auto", word])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {"scheduler": {"auto": flag}}
+    assert result.stdout.strip() == f"auto {word}"
+
+
+def test_auto_rejects_other_words() -> None:
+    result = runner.invoke(app, ["auto", "maybe"])
+    assert result.exit_code == 2
+
+
+def test_status_shows_origin() -> None:
+    status = {**make_status("tracking"), "origin": "scheduler"}
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=status)
+        result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "tracking (scheduler)," in result.stdout

@@ -6,7 +6,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { DeviceOut, Role } from "@/api/types";
 import { StationPanel } from "@/components/dashboard/StationPanel";
 import { StationProvider } from "@/store";
-import { device, fakeConnector, requestsWith, source, stubSnapshot } from "@/test/fixtures";
+import {
+  bodiesPatched,
+  device,
+  fakeConnector,
+  requestsWith,
+  scheduledPass,
+  settings,
+  source,
+  stubSnapshot,
+} from "@/test/fixtures";
 import type { Snapshot } from "@/test/fixtures";
 
 afterEach(() => {
@@ -106,4 +115,45 @@ it("toasts the detail of a refused refresh", async () => {
   await userEvent.click(within(row).getByRole("button", { name: "refresh" }));
   await waitFor(() => expect(error).toHaveBeenCalledWith("refresh running"));
   expect(requestsWith(fetchMock, "POST", "/api/v1/sources/celestrak/refresh")).toBe(1);
+});
+
+it("auto switch patches settings", async () => {
+  const fetchMock = mount({ settings: settings(null) });
+  const auto = await screen.findByRole("switch", { name: "AUTO" });
+  await waitFor(() => expect(auto).toBeEnabled());
+  expect(auto).not.toBeChecked();
+  await userEvent.click(auto);
+  await waitFor(() =>
+    expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([{ scheduler: { auto: true } }]),
+  );
+});
+
+it("toasts a refused auto switch", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("id");
+  mount({
+    settings: settings(null),
+    posts: { "/settings": { status: 422, body: { detail: "scheduler needs a location" } } },
+  });
+  const auto = await screen.findByRole("switch", { name: "AUTO" });
+  await waitFor(() => expect(auto).toBeEnabled());
+  await userEvent.click(auto);
+  await waitFor(() => expect(error).toHaveBeenCalledWith("scheduler needs a location"));
+  await waitFor(() => expect(auto).not.toBeChecked());
+});
+
+it("shows the next pass", async () => {
+  mount({
+    routes: {
+      "/schedule": [
+        scheduledPass({ status: "done" }),
+        scheduledPass({ name: "AO-91", aos: "2026-12-03T14:05:00Z", status: "queued" }),
+      ],
+    },
+  });
+  expect(await screen.findByText("Next: AO-91 14:05")).toBeInTheDocument();
+});
+
+it("shows none when nothing is queued", async () => {
+  mount({ routes: { "/schedule": [scheduledPass({ status: "candidate" })] } });
+  expect(await screen.findByText("Next: none")).toBeInTheDocument();
 });

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { DeviceOut, StationEvent, TrackStatus } from "@/api/types";
 import { EMPTY_STATE, LOG_LIMIT, applyEvent, describeEvent } from "@/lib/events";
 import type { StationState } from "@/lib/events";
+import { scheduledPass } from "@/test/fixtures";
 
 const TIME = "2026-12-03T17:40:10Z";
 
@@ -39,6 +40,7 @@ function trackStatus(overrides: Partial<TrackStatus> = {}): TrackStatus {
     tuning: "full",
     cal_down_hz: null,
     cal_up_hz: null,
+    origin: "manual",
     ...overrides,
   };
 }
@@ -115,6 +117,15 @@ describe("applyEvent", () => {
     expect(afterSettings.catalogVersion).toBe(1);
   });
 
+  it("counts schedule updates", () => {
+    const next = applyEvent(
+      EMPTY_STATE,
+      event("schedule.updated", { reason: "auto", next: null, count: 0 }),
+    );
+    expect(next.scheduleVersion).toBe(1);
+    expect(next.catalogVersion).toBe(0);
+  });
+
   it("does not log pong", () => {
     expect(applyEvent(EMPTY_STATE, event("pong")).log).toEqual([]);
   });
@@ -165,6 +176,18 @@ describe("describeEvent", () => {
       "ISS aborted stalled",
     ],
     [event("track.state", trackStatus({ state: "tracking" })), "ISS tracking"],
+    [
+      event("schedule.updated", { reason: "forced", next: null, count: 2 }),
+      "Schedule updated (forced)",
+    ],
+    [
+      event("schedule.updated", {
+        reason: "settings",
+        next: scheduledPass({ name: "AO-91", aos: "2026-12-03T13:05:09Z" }),
+        count: 1,
+      }),
+      "Schedule updated (settings), next AO-91 at 13:05",
+    ],
     [event("pong"), "pong"],
   ])("describes %j as %s", (ev, expected) => {
     expect(describeEvent(ev)).toBe(expected);

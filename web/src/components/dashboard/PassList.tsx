@@ -1,10 +1,10 @@
 import type { KeyboardEvent } from "react";
 
 import { ACTIVE_STATES } from "@/api/types";
-import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
+import type { Pass, SatelliteOut, ScheduledPass, TrackStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
+import { PASS_WINDOW_HOURS, passKey, samePass } from "@/lib/passes";
 import { formatDuration, formatUtcTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -13,6 +13,8 @@ interface PassListProps {
   selected: Pass | null;
   /** The running track; the row for its pass is badged. */
   track?: TrackStatus | null;
+  /** The scheduler row for a pass, if any; a row is badged with its status. */
+  rowFor?: (pass: Pass) => ScheduledPass | undefined;
   onSelect: (pass: Pass) => void;
   minElevation: number;
   onMinElevation: (value: number) => void;
@@ -52,15 +54,39 @@ function transponderText(pass: Pass, satellites: Record<number, SatelliteOut>): 
   return found?.description ?? "";
 }
 
+function ScheduleBadge({ scheduled }: { scheduled: ScheduledPass | undefined }) {
+  switch (scheduled?.status) {
+    case "queued":
+      return (
+        <Badge variant="outline" className="border-accent-edge text-accent">
+          QUEUED
+        </Badge>
+      );
+    case "forced":
+      return <Badge>FORCED</Badge>;
+    case "skipped":
+      return (
+        <Badge variant="secondary" title={scheduled.reason ?? undefined}>
+          SKIPPED
+        </Badge>
+      );
+    case "running":
+      return <Badge variant="outline">RUNNING</Badge>;
+    default:
+      return null;
+  }
+}
+
 interface RowProps {
   pass: Pass;
+  scheduled: ScheduledPass | undefined;
   selected: boolean;
   tracking: boolean;
   description: string;
   onSelect: (pass: Pass) => void;
 }
 
-function PassRow({ pass, selected, tracking, description, onSelect }: RowProps) {
+function PassRow({ pass, scheduled, selected, tracking, description, onSelect }: RowProps) {
   return (
     <button
       type="button"
@@ -78,7 +104,7 @@ function PassRow({ pass, selected, tracking, description, onSelect }: RowProps) 
       <span>· {formatDuration(pass.duration_s)}</span>
       <span>· max {Math.round(pass.max_elevation_deg)}°</span>
       {description !== "" && <span className="text-muted">· {description}</span>}
-      {tracking && <Badge>TRACKING</Badge>}
+      {tracking ? <Badge>TRACKING</Badge> : <ScheduleBadge scheduled={scheduled} />}
       {pass.stale && <Badge variant="outline">STALE</Badge>}
     </button>
   );
@@ -124,8 +150,9 @@ export function PassList(props: PassListProps) {
       >
         {passes.map((pass) => (
           <PassRow
-            key={`${pass.norad_id}|${pass.aos}`}
+            key={passKey(pass)}
             pass={pass}
+            scheduled={props.rowFor?.(pass)}
             selected={samePass(selected, pass)}
             tracking={samePass(running, pass)}
             description={transponderText(pass, satellites)}

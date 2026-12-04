@@ -37,6 +37,13 @@ async def test_post_track_starts_the_first_pass(api: httpx.AsyncClient) -> None:
     assert (await api.get("/track")).json()["state"] == "armed"
 
 
+async def test_post_track_preempt_flag_is_accepted(api: httpx.AsyncClient) -> None:
+    aos = await first_iss_aos(api)
+    response = await api.post("/track", json={"norad_id": 25544, "aos": aos, "preempt": True})
+    assert response.status_code == 201
+    assert response.json()["origin"] == "manual"
+
+
 async def test_post_track_with_aos_selects_that_pass(api: httpx.AsyncClient) -> None:
     aos = await first_iss_aos(api)
     response = await api.post("/track", json={"norad_id": 25544, "aos": aos})

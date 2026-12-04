@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { ACTIVE_STATES } from "@/api/types";
-import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
+import type { Pass, SatelliteOut, ScheduledPass, TrackStatus } from "@/api/types";
 import { LivePanel } from "@/components/dashboard/LivePanel";
 import { PassList } from "@/components/dashboard/PassList";
 import { PassPanel } from "@/components/dashboard/PassPanel";
@@ -9,6 +9,7 @@ import { StationPanel } from "@/components/dashboard/StationPanel";
 import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
+import { useSchedule } from "@/hooks/useSchedule";
 import { filterPasses, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
 import { useTrack } from "@/store";
 
@@ -57,14 +58,18 @@ function LiveTrack({
 function CenterPanel({
   track,
   selected,
+  scheduled,
+  peeking,
   satellites,
 }: {
   track: TrackStatus | null;
+  peeking: boolean;
   selected: Pass | null;
+  scheduled: ScheduledPass | undefined;
   satellites: Record<number, SatelliteOut>;
 }) {
   const [dismissed, setDismissed] = useState<{ passId: number | null } | undefined>();
-  if (track !== null && showsLive(track, dismissed)) {
+  if (track !== null && !peeking && showsLive(track, dismissed)) {
     return (
       <LiveTrack
         track={track}
@@ -81,6 +86,7 @@ function CenterPanel({
       key={`${selected.norad_id}|${selected.aos}`}
       pass={selected}
       satellite={satellites[selected.norad_id]}
+      scheduled={scheduled}
     />
   );
 }
@@ -93,6 +99,34 @@ function showsLive(track: TrackStatus, dismissed: { passId: number | null } | un
   return ended && (dismissed === undefined || dismissed.passId !== track.pass_id);
 }
 
+interface Peek {
+  pass: Pass;
+  passId: number | null;
+}
+
+/**
+ * The pass the operator clicked while a track was active, shown in the center in place of the
+ * live panel. It ends when the track ends or another one starts, and the tracked row ends it.
+ */
+function usePeek(track: TrackStatus | null) {
+  const [peek, setPeek] = useState<Peek | null>(null);
+  const active = track !== null && ACTIVE_STATES.has(track.state);
+  const stale = peek !== null && (!active || peek.passId !== track.pass_id);
+  useEffect(() => {
+    if (stale) {
+      setPeek(null);
+    }
+  }, [stale]);
+  const tracked = active ? track : null;
+  const choose = (pass: Pass) => {
+    setPeek(
+      tracked !== null && !samePass(pass, tracked) ? { pass, passId: tracked.pass_id } : null,
+    );
+  };
+  const peeking = peek !== null && !stale && !samePass(peek.pass, tracked);
+  return { peeking, choose };
+}
+
 export function Dashboard() {
   const track = useTrack();
   const [minElevation, setMinElevation] = useState(readMinElevation);
@@ -100,6 +134,8 @@ export function Dashboard() {
   const [picked, setPicked] = useState<Pass | null>(null);
   const { passes, error, loading } = usePasses({ hours: PASS_WINDOW_HOURS, minElevation });
   const satellites = useSatellites();
+  const { rowFor } = useSchedule();
+  const { peeking: peekedAt, choose } = usePeek(track);
 
   const shown = filterPasses(passes, { query, minElevation, now: new Date() });
   const selected = shown.find((pass) => samePass(picked, pass)) ?? shown[0] ?? null;
@@ -110,6 +146,12 @@ export function Dashboard() {
       setPicked(null);
     }
   }, [pickedGone]);
+
+  const peeking = peekedAt && selected !== null && samePass(picked, selected);
+  const select = (pass: Pass) => {
+    setPicked(pass);
+    choose(pass);
+  };
 
   const changeMinElevation = (value: number) => {
     const clamped = clampElevation(value);
@@ -124,7 +166,8 @@ export function Dashboard() {
           passes={shown}
           selected={selected}
           track={track}
-          onSelect={setPicked}
+          rowFor={rowFor}
+          onSelect={select}
           minElevation={minElevation}
           onMinElevation={changeMinElevation}
           query={query}
@@ -135,7 +178,13 @@ export function Dashboard() {
         />
         {error !== null && <p className="text-sm text-fault">{error}</p>}
       </div>
-      <CenterPanel track={track} selected={selected} satellites={satellites} />
+      <CenterPanel
+        track={track}
+        selected={selected}
+        peeking={peeking}
+        scheduled={selected === null ? undefined : rowFor(selected)}
+        satellites={satellites}
+      />
       <StationPanel />
     </div>
   );

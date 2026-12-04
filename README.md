@@ -32,6 +32,9 @@ receivers.
   plus station, satellites, and log pages.
 - Serves an HTTP API with a WebSocket stream of live events, and a `stams` command
   line client for it.
+- Schedules passes: with `stams auto on` it tracks each pass of an enabled satellite
+  unattended, settles overlaps by priority and peak elevation, and lets you force or
+  withdraw a pass (`stams schedule`, `stams schedule force NORAD`).
 - Runs a self-contained demo with `stams demo`.
 
 ## Supported hardware
@@ -50,7 +53,6 @@ receivers.
 
 ## Planned
 
-- Unattended, scheduled passes
 - Telemetry ingest from external decoders
 - Rotators with an EasyComm interface
 

@@ -1,8 +1,13 @@
+import { useState } from "react";
+
 import { post } from "@/api/client";
 import type { DeviceOut, SourceStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { formatAge } from "@/lib/format";
+import { Switch } from "@/components/ui/switch";
+import { useSchedule } from "@/hooks/useSchedule";
+import { useSettingsPatch } from "@/hooks/useSettingsPatch";
+import { formatAge, formatUtcTime } from "@/lib/format";
 import { reportError } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useStation } from "@/store";
@@ -63,11 +68,44 @@ function SourceRow({ source }: { source: SourceStatus }) {
   );
 }
 
+function AutoSwitch() {
+  const { settings } = useStation();
+  const patchSettings = useSettingsPatch();
+  const { next } = useSchedule();
+  const [saving, setSaving] = useState(false);
+  const toggle = (auto: boolean) => {
+    setSaving(true);
+    patchSettings({ scheduler: { auto } })
+      .catch(reportError)
+      .finally(() => setSaving(false));
+  };
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2 text-sm">
+        <Switch
+          id="auto-switch"
+          aria-label="AUTO"
+          checked={settings?.scheduler.auto ?? false}
+          disabled={settings === null || saving}
+          onCheckedChange={toggle}
+        />
+        <label htmlFor="auto-switch" className="label">
+          AUTO
+        </label>
+      </div>
+      <p className="num text-sm text-muted">
+        {next === null ? "Next: none" : `Next: ${next.name} ${formatUtcTime(next.aos).slice(0, 5)}`}
+      </p>
+    </div>
+  );
+}
+
 export function StationPanel() {
   const { state } = useStation();
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-3">
       <h2 className="label">Station</h2>
+      <AutoSwitch />
       <ul className="flex flex-col gap-2">
         {Object.values(state.devices).map((device) => (
           <DeviceRow key={device.config.name} device={device} />

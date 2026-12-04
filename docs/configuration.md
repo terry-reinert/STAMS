@@ -350,8 +350,8 @@ Operator settings for one satellite.
 | --- | --- | --- |
 | `norad_id` | required | Catalog number |
 | `enabled` | `true` | Whether the satellite is tracked |
-| `priority` | `0` | Accepted and saved; nothing uses it yet |
-| `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking. Accepted and saved for the scheduler, which is not built yet. Pass listings use their own minimum: `stams passes --min-el`, 0 by default. |
+| `priority` | `0` | Ranks this satellite's passes when two overlap: the higher value wins. See [Scheduling](#scheduling) |
+| `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking. The scheduler queues only passes that reach it. Pass listings use their own minimum: `stams passes --min-el`, 0 by default. |
 | `default_transponder` | unset | UUID of the transponder to use. Otherwise the first active one with an uplink, then the first active one |
 | `transponders` | `[]` | Per-transponder overrides, below |
 | `cal_down_hz` | `0` | Downlink calibration offset in hertz, from -50000 to 50000. Added to the radio-frame downlink frequency after Doppler correction. A transponder's own `cal_down_hz` replaces this value for that transponder. |
@@ -398,9 +398,9 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `horizon_hours` | `48` | Default length of the window searched for passes, and the window `stams track` picks its pass from; greater than 0 and at most 168 |
-| `auto` | `false` | Accepted and saved; nothing uses it yet |
-| `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator |
+| `horizon_hours` | `48` | Default length of the window searched for passes, the window `stams track` picks its pass from, and the span the schedule table covers; greater than 0 and at most 168 |
+| `auto` | `false` | Whether the scheduler queues passes and tracks them unattended. `stams auto on` and `stams auto off` set it |
+| `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator. The scheduler starts a pass this long before its AOS and counts the lead as part of the pass when it checks for overlaps |
 | `park_at_los` | `true` | Whether the tracker parks the rotator at loss of signal |
 
 At loss of signal with `park_at_los` set, the tracker sends one park command and stays
@@ -422,6 +422,54 @@ native park that moves and then jams short of home is still recorded `parked`, b
 motion alone cannot tell that from arriving home. A park that moves to a configured
 home, as `gs232` always does and `hamlib_rot` does when the daemon has no park command or `park_to_home` is set,
 is preferred because the tracker can follow it home.
+
+A pass the scheduler decided not to run is recorded `skipped` with the reason. A running
+automatic pass that the operator or a forced pass cuts short is recorded `aborted` with
+reason `preempted by operator` or `preempted by <satellite>`.
+
+## Scheduling
+
+The scheduler keeps a table of the passes of every enabled satellite over
+`horizon_hours`, with a status for each. It predicts them again every 30 minutes, and
+at once when the catalog, the location, the satellite list, or the `[scheduler]` settings
+change. `stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside
+each pass that is a candidate or skipped. Every change is published as a
+`schedule.updated` event.
+
+| Status | Meaning |
+| --- | --- |
+| `candidate` | Predicted but not tracked: the satellite is not enabled, `auto` is off, the peak is below `min_elevation_deg`, or the pass is not trackable |
+| `queued` | Tracked unattended: the satellite is enabled and trackable, the peak reaches `min_elevation_deg`, and `auto` is on |
+| `forced` | Tracked because the operator forced it, whether or not `auto` is on |
+| `running` | The tracker is tracking it now |
+| `done` | Started once and ended |
+| `skipped` | Not tracked: it lost an overlap, its start failed, or it waited for a manual track until its LOS |
+
+With `auto` off nothing is queued. Turning it off stops further queuing, but a running
+pass finishes.
+
+Two passes overlap when their spans, each starting `lead_seconds` before AOS, intersect.
+Only one runs. The stronger pass is chosen by, in order: forced before queued, higher
+`priority`, higher peak elevation, earlier AOS, then lower catalog number. The other is
+`skipped` with a reason naming the winner, and is never partly run. Its history row is
+written when its AOS arrives.
+
+The scheduler starts a pass `lead_seconds` before its AOS. A queued pass waits for a
+running manual track and for a rotator that is still parking. A forced pass stops an
+automatic track that is running, recorded `aborted` with reason `preempted by <satellite>`.
+A running forced pass is never stopped this way: a later forced pass that overlaps it is
+`skipped` with reason `overlaps <satellite> (forced, earlier)`.
+The scheduler never stops a manual track; a pass still waiting for one at its LOS is
+`skipped`. An operator can stop an automatic pass to track another with `POST
+/api/v1/track` and `preempt: true`, or `stams track --preempt`; it is recorded `aborted`
+with reason `preempted by operator`. The web dashboard asks before doing this.
+
+`stams schedule force NORAD` forces a satellite's first open pass, and `--aos` picks a
+pass by its AOS. `stams schedule unforce NORAD` withdraws a force; without `--aos` it
+targets the forced pass. The same is `POST /api/v1/schedule/force` with `norad_id`,
+`aos`, and `forced`, which answers 404 for a pass not in the table and 409 for a pass
+that is not trackable, already started, over, or already skipped for good. Forced marks
+are kept in memory only, so a restart clears them.
 
 ## `[tracker]`
 

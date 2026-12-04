@@ -1,4 +1,12 @@
-import type { DeviceHealth, DeviceOut, SourceStatus, StationEvent, TrackStatus } from "@/api/types";
+import type {
+  DeviceHealth,
+  DeviceOut,
+  ScheduledPass,
+  SourceStatus,
+  StationEvent,
+  TrackStatus,
+} from "@/api/types";
+import { formatUtcTime } from "@/lib/format";
 
 export const LOG_LIMIT = 500;
 
@@ -9,6 +17,7 @@ export interface StationState {
   log: StationEvent[];
   catalogVersion: number;
   settingsVersion: number;
+  scheduleVersion: number;
   connected: boolean;
 }
 
@@ -19,6 +28,7 @@ export const EMPTY_STATE: StationState = {
   log: [],
   catalogVersion: 0,
   settingsVersion: 0,
+  scheduleVersion: 0,
   connected: false,
 };
 
@@ -45,6 +55,7 @@ const REDUCERS: Record<string, Reducer> = {
   },
   "catalog.updated": (state) => ({ ...state, catalogVersion: state.catalogVersion + 1 }),
   "settings.changed": (state) => ({ ...state, settingsVersion: state.settingsVersion + 1 }),
+  "schedule.updated": (state) => ({ ...state, scheduleVersion: state.scheduleVersion + 1 }),
 };
 
 export function applyEvent(state: StationState, event: StationEvent): StationState {
@@ -71,6 +82,11 @@ const DESCRIBERS: Record<string, (data: never) => string> = {
   "catalog.updated": (data: { source: string; records: number }) =>
     `${data.source}: ${data.records} records`,
   "settings.changed": (data: { changed: string[] }) => `settings: ${data.changed.join(", ")}`,
+  "schedule.updated": (data: { reason: string; next: ScheduledPass | null }) =>
+    `Schedule updated (${data.reason})` +
+    (data.next === null
+      ? ""
+      : `, next ${data.next.name} at ${formatUtcTime(data.next.aos).slice(0, 5)}`),
   "track.state": (data: TrackStatus) =>
     [data.name ?? "track", data.state, data.reason].filter(Boolean).join(" "),
 };

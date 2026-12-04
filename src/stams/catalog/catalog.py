@@ -77,7 +77,8 @@ class Catalog:
         self._store = store
         self._settings_provider = settings_provider
 
-    def _configs(self) -> dict[int, SatelliteConfig]:
+    def configs(self) -> dict[int, SatelliteConfig]:
+        """Return the configured satellite settings by catalog number, enabled or not."""
         return {config.norad_id: config for config in self._settings_provider().satellites}
 
     def _view(
@@ -118,7 +119,7 @@ class Catalog:
     async def satellite(self, norad_id: int) -> Satellite | None:
         """Return one satellite, or None if it is neither stored nor configured."""
         names = await self._names()
-        config = self._configs().get(norad_id)
+        config = self.configs().get(norad_id)
         if config is None and norad_id not in names:
             return None
         return await self._build(
@@ -145,7 +146,7 @@ class Catalog:
             Matches ordered by catalog number.
         """
         names = await self._names()
-        configs = self._configs()
+        configs = self.configs()
         elements = await self._store.all_latest_elements()
         transponders = await self._store.all_transponders()
         needle = query.casefold()

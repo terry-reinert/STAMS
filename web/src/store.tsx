@@ -55,6 +55,7 @@ function applySnapshot(state: StationState, snapshot: Snapshot): StationState {
     log: state.log,
     catalogVersion: state.catalogVersion,
     settingsVersion: state.settingsVersion,
+    scheduleVersion: state.scheduleVersion,
   };
 }
 
@@ -103,6 +104,16 @@ export function useTrack(): TrackStatus | null {
     throw new Error("useTrack must be used inside a StationProvider");
   }
   return value;
+}
+
+/** The state without the track, memoized so a track tick leaves it as it was. */
+function useStationView(state: StationState): StationView {
+  const { devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected } =
+    state;
+  return useMemo(
+    () => ({ devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected }),
+    [devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected],
+  );
 }
 
 interface ProviderProps {
@@ -211,11 +222,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     }
   }, [state.settingsVersion]);
 
-  const { track, devices, sources, log, catalogVersion, settingsVersion, connected } = state;
-  const view = useMemo(
-    () => ({ devices, sources, log, catalogVersion, settingsVersion, connected }),
-    [devices, sources, log, catalogVersion, settingsVersion, connected],
-  );
+  const view = useStationView(state);
   const value = useMemo(
     () => ({ state: view, settled, settings, refresh, setTrack, reloadSettings }),
     [view, settled, settings, refresh, setTrack, reloadSettings],
@@ -223,7 +230,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
 
   return (
     <Context value={value}>
-      <TrackContext value={track}>{children}</TrackContext>
+      <TrackContext value={state.track}>{children}</TrackContext>
     </Context>
   );
 }

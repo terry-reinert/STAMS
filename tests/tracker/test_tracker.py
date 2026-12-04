@@ -47,7 +47,7 @@ from stams.station.station import Station
 from stams.tracker import track as track_module
 from stams.tracker.history import PassHistory
 from stams.tracker.path import PathMode
-from stams.tracker.status import TrackIdle
+from stams.tracker.status import TrackIdle, TrackOrigin
 from stams.tracker.tracker import TrackBusy, Tracker, TrackState, TrackStatus
 from tests.drivers.fakes import FakeCivRig, FakeHamlibDaemon
 
@@ -547,6 +547,20 @@ async def test_start_after_a_finished_track_is_allowed(rig, satellite, p, passes
     assert status.aos == passes[1].aos
     assert status.reason is None
     assert status.command_count == 0
+
+
+async def test_start_records_its_origin(rig, satellite, p):
+    tracker = rig.tracker
+    status = await tracker.start(satellite, p, origin=TrackOrigin.SCHEDULER)
+    assert status.origin is TrackOrigin.SCHEDULER
+    await tracker.tick()
+    assert tracker.status.origin is TrackOrigin.SCHEDULER
+
+
+async def test_default_origin_is_manual(rig, satellite, p):
+    status = await rig.tracker.start(satellite, p)
+    assert status.origin is TrackOrigin.MANUAL
+    assert status.model_dump()["origin"] == "manual"
 
 
 async def test_start_without_location_raises(rig, satellite, p):

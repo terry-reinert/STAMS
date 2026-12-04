@@ -87,6 +87,7 @@ export interface TrackStatus {
   tuning: TuningMode;
   cal_down_hz: number | null;
   cal_up_hz: number | null;
+  origin: "manual" | "scheduler";
 }
 
 export interface Transponder {
@@ -291,6 +292,15 @@ export interface Settings {
   server: ServerConfig;
   ptt_policy: PttPolicy;
   tick_rate_hz: number;
+}
+
+export type ScheduleStatus = "candidate" | "queued" | "forced" | "skipped" | "running" | "done";
+
+export interface ScheduledPass extends Pass {
+  status: ScheduleStatus;
+  reason: string | null;
+  priority: number;
+  min_elevation_deg: number;
 }
 
 export interface PassRecord {

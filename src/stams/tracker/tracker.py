@@ -26,7 +26,14 @@ from stams.tracker.park import ParkProgress, ParkSettle
 from stams.tracker.radio_step import RadioStep
 from stams.tracker.rotor import RotatorControl
 from stams.tracker.snapshot import snapshot
-from stams.tracker.status import ACTIVE_STATES, TrackBusy, TrackIdle, TrackState, TrackStatus
+from stams.tracker.status import (
+    ACTIVE_STATES,
+    TrackBusy,
+    TrackIdle,
+    TrackOrigin,
+    TrackState,
+    TrackStatus,
+)
 from stams.tracker.track import Track, prepare_track
 from stams.tracker.watchdog import StallWatchdog
 
@@ -79,6 +86,7 @@ class Tracker:
         self._sleep = sleep
         self._state = TrackState.IDLE
         self._track: Track | None = None
+        self._origin = TrackOrigin.MANUAL
         self._tracker_config = self._settings().tracker
         self._watchdog = StallWatchdog.from_config(self._tracker_config)
         self._tuning = self._settings().doppler.tuning
@@ -116,10 +124,16 @@ class Tracker:
             look=self._look,
             reason=self._reason,
             tuning=tuning,
+            origin=self._origin,
         )
 
     async def start(
-        self, satellite: Satellite, p: Pass, *, transponder_uuid: str | None = None
+        self,
+        satellite: Satellite,
+        p: Pass,
+        *,
+        transponder_uuid: str | None = None,
+        origin: TrackOrigin = TrackOrigin.MANUAL,
     ) -> TrackStatus:
         """Arm a track of one pass and start ticking.
 
@@ -129,6 +143,7 @@ class Tracker:
             satellite: The satellite making the pass.
             p: The pass to track.
             transponder_uuid: Transponder to tune, or None for the satellite's default.
+            origin: Who is starting the track.
 
         Returns:
             The status after arming.
@@ -160,6 +175,7 @@ class Tracker:
             self._radio_step = RadioStep.for_track(
                 track, self._events, settings.doppler, monotonic=self._monotonic
             )
+            self._origin = origin
             self._readback = self._look = self._reason = None
             self._park_home = self._park_settle = None
             self._enter(TrackState.ARMED)
