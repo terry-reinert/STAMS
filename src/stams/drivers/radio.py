@@ -66,6 +66,7 @@ class RadioCapabilities(BaseModel):
         ptt: Whether PTT can be keyed over the control link.
         vfo_readback: Whether the dial frequency can be read back.
         subtone: Whether a CTCSS tone can be set.
+        recording: Whether the application can start and stop a recorder on command.
         modes: Supported operating modes.
         min_step_hz: Smallest frequency step.
         coverage: Tunable ranges per role.
@@ -76,6 +77,7 @@ class RadioCapabilities(BaseModel):
     ptt: bool
     vfo_readback: bool
     subtone: bool
+    recording: bool
     modes: list[Mode]
     min_step_hz: int
     coverage: dict[Role, list[FrequencyRange]]
@@ -155,6 +157,13 @@ class Radio(Protocol):
 
     async def set_subtone(self, hz: float | None) -> None:
         """Set the CTCSS tone or clear it with ``None``; raises if unsupported."""
+        ...
+
+    async def set_recording(self, on: bool) -> None:
+        """Start (``True``) or stop the application's recorder at AOS and LOS.
+
+        Raises ``NotImplementedError`` when the radio has no recorder.
+        """
         ...
 
     async def configure(self, assignment: RoleAssignment) -> None:

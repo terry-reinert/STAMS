@@ -76,16 +76,16 @@ sets which protocol and commands are sent.
 | `full_duplex` | `false` | Whether the radio transmits and receives at once |
 | `coverage_mhz` | `[[0.1, 6000]]` | Tunable `[low, high]` ranges in MHz |
 
-| Profile | Program | Protocol | Roles | PTT | Satellite mode | Subtone | VFO names | Modes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hamlib` | `rigctld` | extended (`+`) | uplink, downlink | `T` | `U SATMODE` | `C` | per `\chk_vfo` | all |
-| `sdrpp` | SDR++ | plain | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
-| `gqrx` | GQRX | plain | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
-| `sdroxide` | SDRoxide | extended (`+`) | uplink, downlink | `T` | no | no | per `\chk_vfo` | all |
+| Profile | Program | Protocol | Roles | PTT | Satellite mode | Subtone | Recording | VFO names | Modes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `hamlib` | `rigctld` | extended (`+`) | uplink, downlink | `T` | `U SATMODE` | `C` | no | per `\chk_vfo` | all |
+| `sdrpp` | SDR++ | plain | downlink | no | no | no | `AOS`, `LOS` | never | FM, AM, USB, LSB, CW |
+| `gqrx` | GQRX | plain | downlink | no | no | no | `AOS`, `LOS` | never | FM, AM, USB, LSB, CW |
+| `sdroxide` | SDRoxide | extended (`+`) | uplink, downlink | `T` | no | no | no | per `\chk_vfo` | all |
 
 Capabilities follow the profile: `coverage` lists the `coverage_mhz` ranges for each
 role in the table, so role selection never gives an `sdrpp` or `gqrx` device the
-uplink. A missing PTT or subtone command raises `NotImplementedError`, and a mode the
+uplink. A missing PTT, subtone, or recording command raises `NotImplementedError`, and a mode the
 profile does not list raises `CommandRejected` before anything is written.
 
 #### Connect
@@ -140,6 +140,12 @@ that starts with `RPRT <code>` is that one line; a value reply is bare lines wit
 | `get_frequency` | `f` | 1 line, the frequency in Hz |
 | `set_mode` | `M <mode> <passband>`, exactly three words | 1 line, `RPRT 0` |
 | `get_mode` | `m` | 2 lines, the mode then the passband |
+| `set_recording(True)` | `AOS` | 1 line, `RPRT 0` |
+| `set_recording(False)` | `LOS` | 1 line, `RPRT 0` |
+
+`AOS` and `LOS` start and stop the application's own recorder. The `hamlib` and
+`sdroxide` profiles do not understand them, so their `set_recording` raises
+`NotImplementedError` and sends nothing.
 
 Any non-zero `RPRT`, positive codes included, raises `CommandRejected` unless it is a
 link error code. A value line where `RPRT` was expected is a link fault.
@@ -379,6 +385,10 @@ downlink role.
      `CommandRejected` reading `<name>: not supported`.
    - Let I/O errors propagate (`OSError`, `TimeoutError`) for link faults. Do not
      catch them to return a default.
+   - `set_recording(on)` starts or stops the application's own recorder at AOS and LOS.
+     A radio with `capabilities.recording` false raises `NotImplementedError`; STAMS
+     only calls radios whose capability is true, and treats a `not supported` refusal
+     as no recorder rather than a failure.
    - A radio's `configure` never raises `NotImplementedError`. It does what the radio
      supports, such as switching satellite mode, and skips the rest: a radio without
      satellite mode sends nothing. A refusal or link fault from `configure` keeps

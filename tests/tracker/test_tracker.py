@@ -1980,6 +1980,7 @@ async def test_follower_lacking_the_data_mode_is_tuned_without_a_mode_command(
 ):
     daemon = FakeHamlibDaemon()
     daemon.accept_any_frequency = True
+    daemon.replies.update({"AOS": "RPRT 0\n", "LOS": "RPRT 0\n"})
     await daemon.start()
     settings = Settings(
         devices=[
@@ -2008,7 +2009,7 @@ async def test_follower_lacking_the_data_mode_is_tuned_without_a_mode_command(
             rig.clock.set(p.aos)
             await rig.tick_every_second(10)
             assert len(daemon.received) > 2
-            assert all(line.startswith(b"F ") for line in daemon.received)
+            assert all(line.startswith(b"F ") for line in daemon.received if line != b"AOS\n")
             assert rig.events.of("track.alert") == []
     finally:
         await daemon.stop()
@@ -2056,3 +2057,124 @@ async def test_next_tick_gives_up_when_the_wait_runs_out(rig):
     tracker = rig.make(sleep=instant)
 
     assert await tracker.next_tick(2) is False
+
+
+def recordings(radio: SimRadio) -> list[str]:
+    return [c for c in radio.commands if c.startswith("recording")]
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_aos_is_sent_when_tracking_begins_and_los_at_pass_end(rig, fm_satellite, p):
+    tracker, rig_radio, sdr = rig.tracker, rig.radio("rig"), rig.radio("sdr")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos - LEAD)
+    await rig.tick()
+    await rig.tick_every_second(int(LEAD.total_seconds()) - 1)
+    assert tracker.status.state is TrackState.PREPOSITIONING
+    assert all(recordings(r) == [] for r in (rig_radio, sdr, rig.radio("hf")))
+
+    await rig.tick_every_second(1)
+    assert tracker.status.state is TrackState.TRACKING
+    assert recordings(rig_radio) == ["recording on"]
+    assert recordings(sdr) == ["recording on"]
+    assert recordings(rig.radio("hf")) == []
+
+    rig.clock.set(p.los - SECOND)
+    await rig.tick()
+    assert recordings(rig_radio) == ["recording on"]
+    rig.clock.set(p.los)
+    while tracker.status.state not in (TrackState.DONE, TrackState.ABORTED):
+        await rig.tick_every_second(1)
+    assert tracker.status.state is TrackState.DONE
+    assert recordings(rig_radio) == ["recording on", "recording off"]
+    assert recordings(sdr) == ["recording on", "recording off"]
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_aos_is_sent_once_when_the_track_starts_inside_the_pass(rig, fm_satellite, p):
+    rig.clock.set(p.aos + SECOND)
+    await rig.tracker.start(fm_satellite, p)
+    await rig.tick_every_second(3)
+    assert rig.tracker.status.state is TrackState.TRACKING
+    assert recordings(rig.radio("sdr")) == ["recording on"]
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_los_follows_aos_on_stop(rig, fm_satellite, p):
+    await rig.tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick()
+    await rig.tick_every_second(2)
+    assert rig.tracker.status.state is TrackState.TRACKING
+    await rig.tracker.stop()
+    assert rig.tracker.status.state is TrackState.ABORTED
+    assert recordings(rig.radio("sdr")) == ["recording on", "recording off"]
+    assert recordings(rig.radio("rig")) == ["recording on", "recording off"]
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_no_los_without_aos(rig, fm_satellite, p):
+    await rig.tracker.start(fm_satellite, p)
+    rig.clock.set(p.los)
+    await rig.tick()
+    assert rig.tracker.status.reason == "pass over"
+    assert all(recordings(rig.radio(n)) == [] for n in ("rig", "sdr", "hf"))
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_stop_while_prepositioning_sends_no_recording_commands(rig, fm_satellite, p):
+    await rig.to_prepositioning(fm_satellite, p)
+    await rig.tracker.stop()
+    assert all(recordings(rig.radio(n)) == [] for n in ("rig", "sdr", "hf"))
+
+
+@pytest.mark.parametrize(
+    "settings", [make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.OFF))]
+)
+async def test_tuning_off_sends_no_recording_commands(rig, fm_satellite, p):
+    await rig.tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick()
+    await rig.tick_every_second(2)
+    await rig.tracker.stop()
+    assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_recording_failure_alerts_once_and_does_not_stop_the_pass(rig, fm_satellite, p):
+    sdr = rig.radio("sdr")
+
+    async def broken(on: bool) -> None:
+        raise OSError("link down")
+
+    sdr.set_recording = broken
+    await rig.tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick()
+    await rig.tick_every_second(3)
+    assert rig.tracker.status.state is TrackState.TRACKING
+    rig.clock.set(p.los)
+    while rig.tracker.status.state not in (TrackState.DONE, TrackState.ABORTED):
+        await rig.tick_every_second(1)
+    assert rig.tracker.status.state is TrackState.DONE
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert [a["device"] for a in alerts] == ["sdr"]
+    assert recordings(rig.radio("rig")) == ["recording on", "recording off"]
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_aos_skips_a_radio_resting_after_a_failure(rig, fm_satellite, p):
+    sdr = rig.radio("sdr")
+
+    async def refuse(vfo: Vfo, hz: int) -> None:
+        raise CommandRejected("refused")
+
+    sdr.set_frequency = refuse
+    await rig.tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos - timedelta(seconds=5))
+    await rig.tick()
+    rig.clock.set(p.aos)
+    await rig.tick()
+    assert rig.tracker.status.state is TrackState.TRACKING
+    assert recordings(sdr) == []
+    assert recordings(rig.radio("rig")) == ["recording on"]

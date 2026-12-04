@@ -178,6 +178,7 @@ export interface RadioCapabilities {
   ptt: boolean;
   vfo_readback: boolean;
   subtone: boolean;
+  recording: boolean;
   modes: Mode[];
   min_step_hz: number;
   coverage: Partial<Record<Role, FrequencyRange[]>>;

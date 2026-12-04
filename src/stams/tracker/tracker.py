@@ -380,6 +380,7 @@ class Tracker:
             return
         if now >= track.p.aos:
             self._enter(TrackState.TRACKING)
+            await self._signal_aos()
             await self._tracking(track)
             return
         self._enter(TrackState.PREPOSITIONING)
@@ -393,6 +394,7 @@ class Tracker:
         await self._tune(track)
         if pointed and self._now() >= track.p.aos:
             self._enter(TrackState.TRACKING)
+            await self._signal_aos()
 
     async def _point_at_aos(self, track: Track) -> bool:
         """Hold the rotator at the AOS position; report whether it is on its way there."""
@@ -544,12 +546,21 @@ class Tracker:
         self._state = state
         self._publish("track.state")
 
+    async def _signal_aos(self) -> None:
+        if self._radio_step is not None:
+            await self._radio_step.aos()
+
+    async def _signal_los(self) -> None:
+        if self._radio_step is not None:
+            await self._radio_step.los()
+
     async def _finish(self, state: TrackState, reason: str) -> None:
         self._reason = reason
         self._enter(state)
         track = self._track
         if track is None:
             return
+        await self._signal_los()
         outcome = "completed" if state is TrackState.DONE else "aborted"
         command_count = self.status.command_count
         step = self._radio_step

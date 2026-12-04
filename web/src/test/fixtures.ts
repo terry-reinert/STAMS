@@ -31,6 +31,7 @@ export function device(name: string, state: DeviceState): DeviceOut {
       ptt: false,
       vfo_readback: false,
       subtone: false,
+      recording: false,
       modes: [],
       min_step_hz: 1,
       coverage: {},

@@ -546,6 +546,12 @@ A dial frequency must be greater than 0 and, for a transponder with downlink edg
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
 answers 422 naming the field.
 
+When tracking begins at AOS, STAMS tells each selected radio whose application has a
+recorder to start recording, and tells it to stop when the pass ends or is stopped.
+Only the SDR++ and GQRX profiles of `hamlib_net` have one. Nothing is sent while the
+rotator is prepositioning, for a pass that never reaches AOS, or when `tuning` is
+`"off"`. A recorder command that fails is handled like any other radio failure.
+
 A radio that refuses or fails a command during a pass is logged, reported once per
 pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
 goes on with the other radios. A radio that reconnects during a pass, for example
@@ -556,7 +562,7 @@ other radio failure.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"`. With `"off"` STAMS leaves the radios alone during a pass: no role, mode, tone, or frequency commands are sent |
+| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"`. With `"off"` STAMS leaves the radios alone during a pass: no role, mode, tone, frequency, or recording commands are sent |
 | `master_dial` | `"downlink"` | Which link an operator's dial turn drives: `"downlink"`, `"uplink"`, or `"both"` |
 | `intent_threshold_hz` | `20` | Greater than 0. Smallest dial movement in hertz treated as an operator's intent to retune rather than drift |
 | `radio_retry_seconds` | `10.0` | Greater than 0. Seconds to wait before retrying a radio that refused or failed a command |

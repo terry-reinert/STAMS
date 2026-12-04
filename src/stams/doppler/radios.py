@@ -7,6 +7,7 @@ from typing import Any, NamedTuple
 from stams.catalog.models import Transponder
 from stams.doppler.engine import TuneDecision
 from stams.doppler.frames import Side, mode_for
+from stams.drivers.errors import CommandRejected
 from stams.drivers.radio import Mode, Radio, RadioCapabilities, Role, Vfo
 from stams.station.roles import Selection
 from stams.station.station import Station
@@ -64,6 +65,13 @@ class RadioError(RuntimeError):
         self.cause = cause
         self.failed_sides = failed_sides
         self.errors: dict[str, BaseException] = dict(errors or {device: cause})
+
+
+def _is_unsupported(err: Exception) -> bool:
+    """Whether a command failed only because the radio lacks it."""
+    if isinstance(err, NotImplementedError):
+        return True
+    return isinstance(err, CommandRejected) and "not supported" in str(err)
 
 
 class _Target(NamedTuple):
@@ -168,6 +176,21 @@ class RadioControl:
             raise RadioError(device, TypeError(f"{device}: not a radio"))
         return caps
 
+    @property
+    def recording_devices(self) -> list[str]:
+        """Selected radios whose application can record, in ``devices`` order.
+
+        A radio the station no longer has is left out.
+        """
+        names: list[str] = []
+        for device in self._assignment:
+            try:
+                if self._capabilities(device).recording:
+                    names.append(device)
+            except RadioError:
+                continue
+        return names
+
     def can_read(self, side: Side) -> bool:
         """Return whether the radio for ``side`` reports its dial frequency.
 
@@ -260,6 +283,36 @@ class RadioControl:
                 _log.warning("%s: cannot set the transponder's %s Hz tone", device, hz)
             return
         await self._call(device, lambda d: _set_subtone(d, device, hz))
+
+    async def set_recording(self, on: bool, devices: Collection[str] | None = None) -> None:
+        """Start or stop the recorder of every selected radio that has one.
+
+        A radio that does not support the command is logged at debug and not counted
+        as a failure. Every radio is tried even after one fails.
+
+        Args:
+            on: True at AOS, False at LOS.
+            devices: Radios to command; every recording-capable radio when None.
+
+        Raises:
+            RadioError: For the first radio that failed, after every radio was tried,
+                with ``errors`` holding every failed radio.
+        """
+        errors: dict[str, BaseException] = {}
+        for device in self.recording_devices:
+            if devices is not None and device not in devices:
+                continue
+            try:
+                await self._station.supervisor(device).call(lambda d: d.set_recording(on))
+            except Exception as err:
+                if _is_unsupported(err):
+                    _log.debug("%s: recording %s not applied: %s", device, on, err)
+                    continue
+                _log.debug("%s: recording %s failed: %s", device, on, err)
+                errors[device] = err
+        if errors:
+            device, cause = next(iter(errors.items()))
+            raise RadioError(device, cause, errors=errors) from cause
 
     def _targets(self, decision: TuneDecision) -> list[_Target]:
         targets: list[_Target] = []
