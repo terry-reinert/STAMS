@@ -200,10 +200,16 @@ function useScheduleTable(scheduleVersion: number, reconnects: number): Schedule
     if (next === null) {
       return;
     }
-    const timer = setTimeout(
-      () => setNow(Date.now()),
-      Math.max(Date.parse(next.aos) - Date.now(), 0) + 1,
-    );
+    const aos = Date.parse(next.aos);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer can fire before the AOS, early or after the clock steps back; it arms again then.
+    const arm = () => {
+      timer = setTimeout(
+        () => (Date.now() > aos ? setNow(Date.now()) : arm()),
+        Math.max(aos - Date.now(), 0) + 1,
+      );
+    };
+    arm();
     return () => clearTimeout(timer);
   }, [next]);
 

@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { DeviceOut, Role } from "@/api/types";
 import { StationPanel } from "@/components/dashboard/StationPanel";
-import { formatUtcTime } from "@/lib/format";
 import { StationProvider } from "@/store";
 import {
   bodiesPatched,
@@ -21,6 +20,7 @@ import {
 import type { Snapshot } from "@/test/fixtures";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -144,17 +144,17 @@ it("toasts a refused auto switch", async () => {
 });
 
 it("shows the next pass", async () => {
-  const aos = new Date(Date.now() + 3600_000).toISOString();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
   mount({
     routes: {
       "/schedule": [
         scheduledPass({ status: "done" }),
-        scheduledPass({ name: "AO-91", aos, status: "queued" }),
+        scheduledPass({ name: "AO-91", aos: "2026-12-03T14:05:00Z", status: "queued" }),
       ],
     },
   });
-  const label = `Next: AO-91 ${formatUtcTime(aos).slice(0, 5)}`;
-  expect(await screen.findByText(label)).toBeInTheDocument();
+  expect(await screen.findByText("Next: AO-91 14:05")).toBeInTheDocument();
 });
 
 it("shows none when nothing is queued", async () => {

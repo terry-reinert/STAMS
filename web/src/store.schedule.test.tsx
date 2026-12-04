@@ -120,6 +120,21 @@ it("moves to the following pass once the next pass's AOS goes by", async () => {
   await waitFor(() => expect(result.current.next).toEqual(queued));
 });
 
+it("arms the timer again when it fires before the next pass's AOS", async () => {
+  let clock = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
+  const soon = scheduledPass({ status: "queued", aos: new Date(clock + 100).toISOString() });
+  stubSnapshot({ routes: { "/schedule": [soon, queued] } });
+  const { result } = mount();
+  await waitFor(() => expect(result.current.next).toEqual(soon));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  });
+  expect(result.current.next).toEqual(soon);
+  clock += 200;
+  await waitFor(() => expect(result.current.next).toEqual(queued));
+});
+
 it("fetches once per schedule.updated event with two consumers mounted", async () => {
   const fetchMock = stubSnapshot({ routes: { "/schedule": [queued] } });
   const connector = mountTwo();
