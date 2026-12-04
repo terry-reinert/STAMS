@@ -76,6 +76,15 @@ async def test_schedule_without_location_is_409(api: httpx.AsyncClient) -> None:
     assert response.json() == {"detail": [{"field": "location", "message": "location is not set"}]}
 
 
+async def test_force_without_location_is_409(api: httpx.AsyncClient) -> None:
+    assert (await api.patch("/settings", json={"location": None})).status_code == 200
+    response = await api.post(
+        "/schedule/force", json={"norad_id": 25544, "aos": "2026-12-02T01:00:00Z"}
+    )
+    assert response.status_code == 409
+    assert response.json() == {"detail": [{"field": "location", "message": "location is not set"}]}
+
+
 @pytest.mark.parametrize(
     ("path", "method", "has_422"),
     [("/api/v1/schedule", "get", False), ("/api/v1/schedule/force", "post", True)],
