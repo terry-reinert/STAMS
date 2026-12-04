@@ -3,21 +3,28 @@
 import asyncio
 
 
-class FakeRotctld:
-    """Fake rotctld speaking the ``+`` extended protocol on an ephemeral loopback port.
+class FakeHamlibDaemon:
+    """Fake Hamlib daemon speaking the ``+`` extended protocol on an ephemeral loopback port.
+
+    ``\\chk_vfo`` is answered ``CHKVFO <chk_vfo>`` and ``\\dump_state`` with success unless
+    ``replies`` says otherwise.
 
     Attributes:
         replies: Reply text keyed by command without the leading ``+``. A command with no
             entry is answered ``RPRT -1``.
-        received: Every request line received, with its newline stripped.
+        received: Every request line received as raw bytes, newline included.
         silent: When true, requests are read but never answered.
         close_without_rprt: When true, the connection is closed on the first request.
         stream_junk: When true, endless non-RPRT lines are sent in answer to a request.
         line_ending: Line terminator used in replies.
     """
 
-    def __init__(self, replies: dict[str, str] | None = None) -> None:
-        self.replies = replies or {}
+    def __init__(self, replies: dict[str, str] | None = None, *, chk_vfo: int = 0) -> None:
+        self.replies = {
+            "\\chk_vfo": f"chk_vfo:\nCHKVFO {chk_vfo}\nRPRT 0\n",
+            "\\dump_state": "dump_state:\nRPRT 0\n",
+            **(replies or {}),
+        }
         self.received: list[bytes] = []
         self.silent = False
         self.close_without_rprt = False

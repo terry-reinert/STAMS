@@ -4,12 +4,12 @@ import pytest
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.hamlib_client import HamlibClient
-from tests.drivers.fakes import FakeRotctld
+from tests.drivers.fakes import FakeHamlibDaemon
 
 
 @pytest.fixture
 async def server():
-    fake = FakeRotctld()
+    fake = FakeHamlibDaemon()
     await fake.start()
     yield fake
     await fake.stop()
@@ -57,7 +57,7 @@ async def test_unsupported_codes_raise_not_implemented(server, make_client, code
 async def test_link_error_codes_raise_os_error(server, make_client, code):
     server.replies["p"] = f"get_pos:\nRPRT {code}\n"
     client = await make_client()
-    with pytest.raises(OSError, match=f"rot: rotctld reported link error {code}"):
+    with pytest.raises(OSError, match=f"rot: daemon reported link error {code}"):
         await client.request("p")
 
 

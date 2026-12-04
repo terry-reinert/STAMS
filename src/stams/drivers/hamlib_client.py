@@ -95,7 +95,7 @@ class HamlibClient:
         if code in _UNSUPPORTED:
             raise NotImplementedError(f"{self._name}: {command} unsupported (RPRT {code})")
         if code in _LINK_ERRORS:
-            raise OSError(f"{self._name}: rotctld reported link error {code}")
+            raise OSError(f"{self._name}: daemon reported link error {code}")
         raise CommandRejected(f"{self._name}: {command} refused (RPRT {code})")
 
 

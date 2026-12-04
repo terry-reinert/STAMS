@@ -8,20 +8,20 @@ from stams.drivers.errors import CommandRejected
 from stams.drivers.hamlib_rot import HamlibRotator, HamlibRotSettings
 from stams.drivers.health import DeviceState
 from stams.drivers.rotator import AzEl, Rotator
-from tests.drivers.fakes import FakeRotctld
+from tests.drivers.fakes import FakeHamlibDaemon
 
 GET_POS = "get_pos:\nAzimuth: 123.000000\nElevation: 45.000000\nRPRT 0\n"
 
 
 @pytest.fixture
 async def server():
-    fake = FakeRotctld({"p": GET_POS})
+    fake = FakeHamlibDaemon({"p": GET_POS})
     await fake.start()
     yield fake
     await fake.stop()
 
 
-def make_rotator(server: FakeRotctld, **overrides) -> HamlibRotator:
+def make_rotator(server: FakeHamlibDaemon, **overrides) -> HamlibRotator:
     settings = HamlibRotSettings(port=server.port, timeout_s=0.5, **overrides)
     return HamlibRotator("rot", settings)
 
