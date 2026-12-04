@@ -251,10 +251,45 @@ def test_winner_is_never_demoted():
     assert (got["B"].status, got["C"].status) == (S.QUEUED, S.FORCED)
 
 
-def test_rank_order_is_independent_of_aos():
-    a, b, c = _never_demoted_passes()
-    forward = run([a, b, c], forced={pass_key(c)})
-    backward = run([c, b, a], forced={pass_key(c)})
-    assert {k: (v.status, v.reason) for k, v in forward.items()} == {
-        k: (v.status, v.reason) for k, v in backward.items()
-    }
+def test_forced_pass_without_config_is_forced():
+    p = make_pass(1, "A", T0, 10, 3.0)
+    got = run([p], configs=[], forced={pass_key(p)}, auto=False)
+    assert (got["A"].status, got["A"].reason) == (S.FORCED, None)
+
+
+def test_unforced_pass_without_config_is_not_enabled_even_with_auto_off():
+    got = run([make_pass(1, "A", T0, 10, 50)], configs=[], auto=False)
+    assert (got["A"].status, got["A"].reason) == (S.CANDIDATE, "not enabled")
+
+
+def test_strongest_pass_with_latest_aos_still_wins_over_the_middle_one():
+    early = make_pass(1, "Early", T0, 10, 40)
+    middle = make_pass(2, "Middle", T0 + timedelta(minutes=8), 12, 50)
+    strong = make_pass(3, "Strong", T0 + timedelta(minutes=18), 10, 80)
+    got = run([early, middle, strong])
+    assert (got["Middle"].status, got["Middle"].reason) == (
+        S.SKIPPED,
+        "overlaps Strong (max elevation 80.0° > 50.0°)",
+    )
+    assert (got["Early"].status, got["Strong"].status) == (S.QUEUED, S.QUEUED)
+
+
+def test_loser_overlapping_two_winners_names_the_strongest():
+    first = make_pass(1, "First", T0, 10, 60)
+    strongest = make_pass(2, "Strongest", T0 + timedelta(minutes=20), 10, 70)
+    loser = make_pass(3, "Loser", T0 + timedelta(minutes=8), 14, 30)
+    got = run([first, loser, strongest])
+    assert (got["Loser"].status, got["Loser"].reason) == (
+        S.SKIPPED,
+        "overlaps Strongest (max elevation 70.0° > 30.0°)",
+    )
+    assert (got["First"].status, got["Strongest"].status) == (S.QUEUED, S.QUEUED)
+
+
+def test_full_tie_goes_to_lower_norad_id_whatever_the_input_order():
+    low = make_pass(5, "Low", T0, 10, 50)
+    high = make_pass(9, "High", T0, 10, 50)
+    for passes in ([low, high], [high, low]):
+        got = run(passes)
+        assert got["Low"].status == S.QUEUED
+        assert (got["High"].status, got["High"].reason) == (S.SKIPPED, "overlaps Low (earlier)")
