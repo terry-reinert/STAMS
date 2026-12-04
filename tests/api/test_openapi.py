@@ -28,6 +28,8 @@ def test_openapi_documents_the_track_and_history_routes(service: Service) -> Non
     assert set(paths["/api/v1/track"]) == {"get", "post", "delete"}
     assert set(paths["/api/v1/track/preposition"]) == {"post"}
     assert set(paths["/api/v1/history"]) == {"get"}
+    assert set(paths["/api/v1/track/dial"]) == {"patch"}
+    assert set(paths["/api/v1/track/calibration"]) == {"patch"}
     assert paths["/api/v1/track"]["post"]["tags"] == ["track"]
     assert {"201", "404", "409", "422"} <= set(paths["/api/v1/track"]["post"]["responses"])
     assert "204" in paths["/api/v1/track"]["delete"]["responses"]
@@ -35,6 +37,8 @@ def test_openapi_documents_the_track_and_history_routes(service: Service) -> Non
         ("/api/v1/track", "post", ["404", "409", "422"]),
         ("/api/v1/track/preposition", "post", ["404", "409", "422"]),
         ("/api/v1/history", "get", ["422"]),
+        ("/api/v1/track/dial", "patch", ["409", "422"]),
+        ("/api/v1/track/calibration", "patch", ["409", "422"]),
     ]
     for path, method, codes in documented:
         responses = paths[path][method]["responses"]

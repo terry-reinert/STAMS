@@ -1270,7 +1270,7 @@ async def test_radio_removed_mid_pass_is_alerted_and_the_pass_goes_on(rig, fm_sa
 
     alerts = [e["data"] for e in rig.events.of("track.alert")]
     assert [a["device"] for a in alerts] == ["sdr"]
-    assert "unknown device 'sdr'" in alerts[0]["reason"]
+    assert alerts[0]["reason"].startswith("sdr: unknown device 'sdr'; configured: [")
     assert tracker.status.state is TrackState.TRACKING
     assert tracker.status.look is not None
     expected = to_radio_downlink(DOWN_HZ, tracker.status.look.range_rate_m_s)

@@ -28,6 +28,7 @@ from stams.config import (
     save_settings,
 )
 from stams.db import open_db
+from stams.doppler.engine import Calibration
 from stams.drivers.health import DeviceHealth
 from stams.drivers.rotator import AzEl
 from stams.errors import ConfigError
@@ -48,7 +49,7 @@ from stams.sources.registry import (
 )
 from stams.station.station import Station
 from stams.tracker.history import PassHistory
-from stams.tracker.status import ACTIVE_STATES, TrackStatus
+from stams.tracker.status import ACTIVE_STATES, TrackIdle, TrackStatus
 from stams.tracker.tracker import Tracker
 
 _LOG = logging.getLogger("stams.service")
@@ -61,6 +62,43 @@ _AOS_TOLERANCE = timedelta(seconds=1)
 
 class PassNotFound(LookupError):  # noqa: N818 - names the condition, like LocationUnset
     """The requested satellite, its elements, or the requested pass do not exist."""
+
+
+class TransponderNotFound(LookupError):  # noqa: N818 - names the condition, like PassNotFound
+    """The requested transponder is not one of the satellite's."""
+
+
+def _with_calibration(
+    settings: Settings, norad_id: int, uuid: str, down_hz: int, up_hz: int
+) -> dict[str, Any]:
+    """Return a settings patch setting one transponder's radio offsets.
+
+    The satellite entry and its transponder override are created when missing; every
+    other field of an existing override is kept.
+
+    Args:
+        settings: Current settings.
+        norad_id: Satellite catalog number.
+        uuid: Transponder uuid.
+        down_hz: Receive offset in hertz.
+        up_hz: Transmit offset in hertz.
+
+    Returns:
+        A patch replacing the ``satellites`` list.
+    """
+    satellites: list[dict[str, Any]] = [s.model_dump(mode="json") for s in settings.satellites]
+    entry: dict[str, Any] | None = next((s for s in satellites if s["norad_id"] == norad_id), None)
+    if entry is None:
+        entry = {"norad_id": norad_id, "transponders": []}
+        satellites.append(entry)
+    overrides: list[dict[str, Any]] = entry["transponders"]
+    override: dict[str, Any] | None = next((o for o in overrides if o["uuid"] == uuid), None)
+    if override is None:
+        override = {"uuid": uuid}
+        overrides.append(override)
+    override["cal_down_hz"] = down_hz
+    override["cal_up_hz"] = up_hz
+    return {"satellites": satellites}
 
 
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -663,13 +701,17 @@ class Service:
             raise PassNotFound(missing)
         return satellite, chosen
 
-    async def start_track(self, norad_id: int, aos: datetime | None) -> TrackStatus:
-        """Track one pass of a satellite with its rotator.
+    async def start_track(
+        self, norad_id: int, aos: datetime | None, transponder: str | None = None
+    ) -> TrackStatus:
+        """Track one pass of a satellite with its rotator, Doppler-tuning its radios.
 
         Args:
             norad_id: Satellite catalog number.
             aos: Acquisition of signal of the pass, matched within one second; None
                 tracks the first pass that has not ended yet.
+            transponder: Uuid of the transponder to work; None for the satellite's
+                default transponder.
 
         Returns:
             The tracker status after arming.
@@ -677,6 +719,7 @@ class Service:
         Raises:
             PassNotFound: The satellite is unknown, has no elements, or has no such pass
                 within the scheduler horizon.
+            TransponderNotFound: The satellite has no transponder with that uuid.
             LocationUnset: The station location is not set.
             TrackBusy: A track is already running.
             RuntimeError: The service is not started.
@@ -684,7 +727,61 @@ class Service:
         async with self._update_lock:
             self._require_started()
             satellite, p = await self._find_pass(norad_id, aos)
-            return await self.tracker.start(satellite, p)
+            if transponder is not None and all(
+                t.uuid != transponder for t in satellite.transponders
+            ):
+                msg = f"no transponder {transponder} for satellite {norad_id}"
+                raise TransponderNotFound(msg)
+            return await self.tracker.start(satellite, p, transponder_uuid=transponder)
+
+    async def set_dial(self, f_down_sat_hz: int) -> TrackStatus:
+        """Move the running track's satellite-frame downlink, as turning the dial would.
+
+        The radios follow from the next tracker tick on.
+
+        Args:
+            f_down_sat_hz: New satellite-frame downlink in hertz.
+
+        Returns:
+            The tracker status.
+
+        Raises:
+            TrackIdle: No track is running, or the running track tunes no radios.
+            RuntimeError: The service is not started.
+        """
+        self.tracker.set_dial(f_down_sat_hz)
+        return self.track_status()
+
+    async def set_calibration(self, down_hz: int, up_hz: int) -> TrackStatus:
+        """Save radio offsets for the running track's transponder and apply them now.
+
+        The offsets are written to ``stams.toml`` as that transponder's override, so
+        later passes start with them; the radios follow from the next tracker tick on.
+
+        Args:
+            down_hz: Receive offset in hertz.
+            up_hz: Transmit offset in hertz.
+
+        Returns:
+            The tracker status.
+
+        Raises:
+            TrackIdle: No track is running, or the running track tunes no radios;
+                checked before anything is saved.
+            ConfigError: The settings file holds an invalid hand edit. Nothing is saved.
+            RuntimeError: The service is not started.
+        """
+        tracker = self.tracker
+        tracker.require_tuning()
+        status = tracker.status
+        norad_id, uuid = status.norad_id, status.transponder_uuid
+        if norad_id is None or uuid is None:
+            raise TrackIdle
+        await self.modify_settings(
+            lambda current: _with_calibration(current, norad_id, uuid, down_hz, up_hz)
+        )
+        tracker.set_calibration(Calibration(down_hz=down_hz, up_hz=up_hz))
+        return self.track_status()
 
     async def stop_track(self) -> None:
         """Abort the running track, if any, and halt its rotator.

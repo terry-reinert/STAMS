@@ -25,8 +25,9 @@ def failure_text(device: str, cause: BaseException) -> str:
 
     Returns:
         ``"<device>: <cause>"``, or the cause text alone when it starts with the name.
+        A ``KeyError`` contributes its message unquoted.
     """
-    text = str(cause)
+    text = str(cause.args[0]) if isinstance(cause, KeyError) and cause.args else str(cause)
     return text if text.startswith(f"{device}:") else f"{device}: {text}"
 
 

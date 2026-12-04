@@ -176,6 +176,14 @@ class Tracker:
         """
         self._tuning_step().doppler.set_calibration(calibration)
 
+    def require_tuning(self) -> None:
+        """Check that a running track tunes radios, as ``set_dial`` requires.
+
+        Raises:
+            TrackIdle: No track is running, or the running track tunes no radios.
+        """
+        self._tuning_step()
+
     def _tuning_step(self) -> RadioStep:
         if self._state not in ACTIVE_STATES:
             raise TrackIdle

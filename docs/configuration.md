@@ -242,8 +242,8 @@ value.
 
 | Transponder key | Default | Meaning |
 | --- | --- | --- |
-| `cal_down_hz` | unset | Downlink calibration offset in hertz for this transponder; replaces the satellite's `cal_down_hz` |
-| `cal_up_hz` | unset | Uplink calibration offset in hertz for this transponder; replaces the satellite's `cal_up_hz` |
+| `cal_down_hz` | unset | Downlink calibration offset in hertz for this transponder; replaces the satellite's `cal_down_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
+| `cal_up_hz` | unset | Uplink calibration offset in hertz for this transponder; replaces the satellite's `cal_up_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
 | `retune_threshold_hz` | unset | Greater than 0. Retune threshold in hertz for this transponder; replaces the `[doppler.retune]` value for its mode |
 
 ## `[[sources]]`
@@ -298,7 +298,12 @@ track; a track already running keeps the values it started with.
 
 ## `[doppler]`
 
-Doppler correction settings, used while a pass is tracked.
+Doppler correction settings, used while a pass is tracked. During a pass,
+`stams dial <hz>` or `PATCH /api/v1/track/dial` moves the satellite-frame downlink,
+and `stams cal --down HZ --up HZ` or `PATCH /api/v1/track/calibration` sets the radio
+offsets for the running transponder. The offsets are saved as that transponder's
+`cal_down_hz` and `cal_up_hz` under its `[[satellites]]` entry, which is created when
+missing.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

@@ -341,6 +341,7 @@ def test_failure_text_names_the_radio_once():
         "rig: device is disconnected"
     )
     assert failure_text("rig", RuntimeError("tone refused")) == "rig: tone refused"
+    assert failure_text("rig", KeyError("unknown device 'rig'")) == "rig: unknown device 'rig'"
     assert failure_text("rig", RuntimeError("rigger: x")) == "rig: rigger: x"
 
 

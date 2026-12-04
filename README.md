@@ -22,6 +22,11 @@ control of real radios comes later.
   reason `service restarted` at the next start.
 - Chooses which radio takes the uplink and which takes the downlink for a transponder,
   from each device's frequency coverage and your preference order.
+- Doppler-corrects the selected radios through a transponder while a pass is tracked:
+  `stams track --transponder` picks the transponder, the radios follow when you turn
+  the dial, `stams dial` moves the downlink from the command line, and `stams cal`
+  sets and saves the radio offsets for that transponder. `stams status` shows the
+  receive and transmit frequencies.
 - Serves an HTTP API with a WebSocket stream of live events, and a `stams` command
   line client for it.
 - Runs a self-contained demo with `stams demo`.
@@ -37,7 +42,6 @@ control of real radios comes later.
 
 ## Planned
 
-- Doppler control of radios and SDR applications on uplink and downlink
 - Unattended, scheduled passes
 - Telemetry ingest from external decoders
 - Icom radios over CI-V

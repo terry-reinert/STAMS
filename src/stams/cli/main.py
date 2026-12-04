@@ -189,10 +189,15 @@ def _render_track(status: dict[str, Any]) -> None:
     if not _running(status):
         typer.echo(f"Last track {status['name']}: {status['state']}, {status['reason']}")
         return
-    typer.echo(
+    line = (
         f"Tracking {status['name']}: {status['state']}, AOS {_local(status['aos'])}, "
         f"LOS {_local(status['los'])}, rotator {status['rotator'] or 'none'}"
     )
+    if status["f_down_radio"] is not None:
+        line += f", down {status['f_down_radio']} Hz"
+    if status["f_up_radio"] is not None:
+        line += f", up {status['f_up_radio']} Hz"
+    typer.echo(line)
 
 
 @app.command()
@@ -207,11 +212,42 @@ def track(
             "Defaults to the next pass."
         ),
     ] = None,
+    transponder: Annotated[
+        str | None,
+        typer.Option(help="Uuid of the transponder to work. Defaults to the satellite's default."),
+    ] = None,
 ) -> None:
-    """Track a pass of a satellite with its rotator."""
+    """Track a pass of a satellite with its rotator, Doppler-tuning its radios."""
     body = _aos_body(norad_id, aos)
+    if transponder is not None:
+        body["transponder"] = transponder
     with _api(ctx) as api:
         data = api.post("/track", body)
+    _emit(ctx, data, _render_track)
+
+
+@app.command()
+@_handled
+def dial(
+    ctx: typer.Context,
+    hz: Annotated[int, typer.Argument(help="Satellite-frame downlink in hertz.")],
+) -> None:
+    """Move the running track's downlink in the satellite frame; the radios follow."""
+    with _api(ctx) as api:
+        data = api.patch("/track/dial", {"f_down_sat_hz": hz})
+    _emit(ctx, data, _render_track)
+
+
+@app.command()
+@_handled
+def cal(
+    ctx: typer.Context,
+    down: Annotated[int, typer.Option(help="Receive offset in hertz.")],
+    up: Annotated[int, typer.Option(help="Transmit offset in hertz.")],
+) -> None:
+    """Set and save radio offsets for the running track's transponder."""
+    with _api(ctx) as api:
+        data = api.patch("/track/calibration", {"cal_down_hz": down, "cal_up_hz": up})
     _emit(ctx, data, _render_track)
 
 

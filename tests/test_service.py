@@ -16,17 +16,24 @@ import pytest
 from stams import __version__
 from stams import service as service_module
 from stams.catalog.omm import parse_omm_csv
-from stams.config import PttPolicy, Settings, default_settings, load_settings
+from stams.config import (
+    PttPolicy,
+    Settings,
+    TransponderOverride,
+    default_settings,
+    load_settings,
+)
 from stams.db import open_db
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset
 from stams.predict.passes import Pass
-from stams.service import PassNotFound, Service
+from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES
 from stams.tracker.history import PassHistory, PassRecord
-from stams.tracker.status import TrackBusy, TrackState
+from stams.tracker.status import TrackBusy, TrackIdle, TrackState
+from tests.catalog.test_store import make_transponder
 from tests.fake_sleep import BoundedSleep
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
@@ -1020,3 +1027,160 @@ async def test_stop_track_racing_service_stop_does_nothing(
 
     [record] = await recorded(tmp_path)
     assert record.outcome_reason == "service stopping"
+
+
+FO_29 = 24278
+
+
+async def tracking_iss(
+    tmp_path: Path, client: httpx.AsyncClient, toml: str = TWO_DEVICES
+) -> tuple[Service, list[str]]:
+    """Start a service two minutes into the first ISS pass, with two ISS transponders."""
+    service = await started_at(tmp_path, client, NOW, toml)
+    try:
+        first = (await iss_passes(service))[0]
+    finally:
+        await service.stop()
+    service = await started_at(tmp_path / "during", client, first.aos + timedelta(minutes=2), toml)
+    uuids = ["t-1", "t-2"]
+    await service.store.upsert_transponders(
+        [make_transponder(uuid) for uuid in uuids], source="catalog-a"
+    )
+    return service, uuids
+
+
+async def test_start_track_works_the_named_transponder(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, uuids = await tracking_iss(tmp_path, client)
+    try:
+        status = await service.start_track(25544, None, transponder=uuids[1])
+        assert (status.transponder_uuid, status.downlink, status.uplink) == (uuids[1], "a", "a")
+        [record] = await service.history.recent()
+        assert record.transponder_uuid == uuids[1]
+    finally:
+        await service.stop()
+
+
+async def test_start_track_refuses_an_unknown_transponder(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, _ = await tracking_iss(tmp_path, client)
+    try:
+        with pytest.raises(TransponderNotFound, match="no transponder nope for satellite 25544"):
+            await service.start_track(25544, None, transponder="nope")
+        assert service.track_status().state is TrackState.IDLE
+    finally:
+        await service.stop()
+
+
+async def test_set_dial_moves_the_downlink_from_the_next_tick(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, _ = await tracking_iss(tmp_path, client)
+    try:
+        await service.start_track(25544, None)
+        await service.tracker.tick()
+        centre = service.track_status().f_down_sat
+        assert centre is not None
+
+        status = await service.set_dial(centre + 1000)
+        assert status.f_down_sat == centre
+        await service.tracker.tick()
+
+        assert service.track_status().f_down_sat == centre + 1000
+    finally:
+        await service.stop()
+
+
+async def test_set_dial_without_a_track_is_refused(two_devices: Service) -> None:
+    with pytest.raises(TrackIdle, match="no track is running"):
+        await two_devices.set_dial(435_800_000)
+
+
+async def test_set_calibration_persists_an_override_and_applies_it_live(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, uuids = await tracking_iss(tmp_path, client)
+    try:
+        await service.start_track(25544, None, transponder=uuids[1])
+        await service.tracker.tick()
+        before = service.track_status()
+        assert before.f_down_radio is not None and before.f_up_radio is not None
+
+        await service.set_calibration(700, -600)
+        await service.tracker.tick()
+
+        after = service.track_status()
+        assert after.f_down_radio == before.f_down_radio + 700
+        assert after.f_up_radio == before.f_up_radio - 600
+        [iss] = [s for s in load_settings(service.settings_path).satellites if s.norad_id == 25544]
+        assert iss.transponders == [
+            TransponderOverride(uuid=uuids[1], cal_down_hz=700, cal_up_hz=-600)
+        ]
+        assert (iss.cal_down_hz, iss.cal_up_hz) == (0, 0)
+    finally:
+        await service.stop()
+
+
+async def test_set_calibration_keeps_the_rest_of_an_existing_override(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    toml = TWO_DEVICES.replace(
+        "norad_id = 25544\n",
+        'norad_id = 25544\n\n[[satellites.transponders]]\nuuid = "t-1"\n'
+        'description = "Linear"\ncal_down_hz = 5\nretune_threshold_hz = 50\n',
+    )
+    service, uuids = await tracking_iss(tmp_path, client, toml)
+    try:
+        await service.start_track(25544, None, transponder=uuids[0])
+        await service.set_calibration(-20, 30)
+        [iss] = [s for s in load_settings(service.settings_path).satellites if s.norad_id == 25544]
+        assert iss.transponders == [
+            TransponderOverride(
+                uuid=uuids[0],
+                description="Linear",
+                cal_down_hz=-20,
+                cal_up_hz=30,
+                retune_threshold_hz=50,
+            )
+        ]
+    finally:
+        await service.stop()
+
+
+async def test_set_calibration_adds_a_satellite_entry_when_missing(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service = await started_at(tmp_path, client, NOW, TWO_DEVICES)
+    try:
+        await service.store.upsert_transponders(
+            [make_transponder("fo-1", norad_id=FO_29)], source="catalog-a"
+        )
+        await service.start_track(FO_29, None)
+        await service.set_calibration(100, 200)
+        [fo] = [s for s in load_settings(service.settings_path).satellites if s.norad_id == FO_29]
+        assert fo.transponders == [TransponderOverride(uuid="fo-1", cal_down_hz=100, cal_up_hz=200)]
+    finally:
+        await service.stop()
+
+
+async def test_set_calibration_without_a_track_leaves_the_settings_alone(
+    two_devices: Service,
+) -> None:
+    before = two_devices.settings_path.read_bytes()
+    with pytest.raises(TrackIdle, match="no track is running"):
+        await two_devices.set_calibration(100, 200)
+    assert two_devices.settings_path.read_bytes() == before
+
+
+async def test_set_calibration_on_a_track_without_a_transponder_is_refused(
+    two_devices: Service,
+) -> None:
+    service = two_devices
+    await load_elements(service)
+    await service.start_track(25544, None)
+    before = service.settings_path.read_bytes()
+    with pytest.raises(TrackIdle, match="no transponder"):
+        await service.set_calibration(100, 200)
+    assert service.settings_path.read_bytes() == before

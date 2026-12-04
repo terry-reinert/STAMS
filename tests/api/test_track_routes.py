@@ -157,7 +157,7 @@ async def test_preposition_without_location_is_409(api: httpx.AsyncClient) -> No
 async def test_an_internal_key_error_is_not_a_404(
     api: httpx.AsyncClient, service: Service, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def broken(*args: object) -> None:
+    async def broken(*args: object, **kwargs: object) -> None:
         raise KeyError("internal")
 
     monkeypatch.setattr(service.tracker, "start", broken)
@@ -202,3 +202,68 @@ async def test_history_limit_outside_1_to_500_is_422(api: httpx.AsyncClient, lim
     response = await api.get("/history", params={"limit": limit})
     assert response.status_code == 422
     assert response.json()["detail"][0]["field"] == "query.limit"
+
+
+async def test_post_track_with_a_transponder_works_it(api: httpx.AsyncClient) -> None:
+    response = await api.post("/track", json={"norad_id": 25544, "transponder": "t-1"})
+    assert response.status_code == 201
+    body = response.json()
+    assert (body["transponder_uuid"], body["downlink"], body["uplink"]) == ("t-1", "radio", "radio")
+
+
+async def test_post_track_with_an_unknown_transponder_is_404(api: httpx.AsyncClient) -> None:
+    response = await api.post("/track", json={"norad_id": 25544, "transponder": "nope"})
+    assert response.status_code == 404
+    assert response.json() == {"detail": "no transponder nope for satellite 25544"}
+    assert (await api.get("/track")).json()["state"] == "idle"
+
+
+async def test_patch_dial_returns_the_track_status(api: httpx.AsyncClient) -> None:
+    await api.post("/track", json={"norad_id": 25544, "transponder": "t-1"})
+    response = await api.patch("/track/dial", json={"f_down_sat_hz": 435_801_000})
+    assert response.status_code == 200
+    assert (response.json()["state"], response.json()["transponder_uuid"]) == ("armed", "t-1")
+
+
+async def test_patch_calibration_persists_and_returns_the_track_status(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    await api.post("/track", json={"norad_id": 25544, "transponder": "t-1"})
+    response = await api.patch("/track/calibration", json={"cal_down_hz": 700, "cal_up_hz": -600})
+    assert response.status_code == 200
+    assert response.json()["transponder_uuid"] == "t-1"
+    iss = next(s for s in service.settings.satellites if s.norad_id == 25544)
+    assert [(o.uuid, o.cal_down_hz, o.cal_up_hz) for o in iss.transponders] == [("t-1", 700, -600)]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/track/dial", {"f_down_sat_hz": 435_801_000}),
+        ("/track/calibration", {"cal_down_hz": 700, "cal_up_hz": -600}),
+    ],
+)
+async def test_patch_tuning_without_a_track_is_409(
+    api: httpx.AsyncClient, path: str, body: dict[str, int]
+) -> None:
+    response = await api.patch(path, json=body)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "no track is running"}
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "field"),
+    [
+        ("/track/dial", {}, "body.f_down_sat_hz"),
+        ("/track/dial", {"f_down_sat_hz": "high"}, "body.f_down_sat_hz"),
+        ("/track/calibration", {"cal_down_hz": 700}, "body.cal_up_hz"),
+        ("/track/calibration", {"cal_down_hz": 1.5, "cal_up_hz": 0}, "body.cal_down_hz"),
+    ],
+)
+async def test_patch_tuning_with_a_bad_body_is_422(
+    api: httpx.AsyncClient, path: str, body: dict[str, object], field: str
+) -> None:
+    await api.post("/track", json={"norad_id": 25544, "transponder": "t-1"})
+    response = await api.patch(path, json=body)
+    assert response.status_code == 422
+    assert [e["field"] for e in response.json()["detail"]] == [field]
