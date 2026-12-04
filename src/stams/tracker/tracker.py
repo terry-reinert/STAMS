@@ -10,11 +10,12 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from stams.api.events import EventHub
-from stams.catalog.models import Satellite
+from stams.catalog.models import Satellite, Transponder
 from stams.config import Settings
 from stams.doppler.engine import Calibration
 from stams.drivers.errors import CommandRejected
 from stams.drivers.rotator import AzEl
+from stams.errors import ConfigError
 from stams.predict.observer import Observer
 from stams.predict.passes import Pass
 from stams.predict.propagate import Look, look_at
@@ -33,6 +34,7 @@ _log = logging.getLogger("stams.tracker")
 _DEVICE_ERRORS = (DeviceUnavailable, OSError, TimeoutError)
 _TICKING_STATES = frozenset({TrackState.PREPOSITIONING, TrackState.TRACKING, TrackState.PARKING})
 _TUNING_STATES = frozenset({TrackState.PREPOSITIONING, TrackState.TRACKING})
+DIAL_MARGIN_HZ = 50_000
 
 
 class Tracker:
@@ -161,9 +163,15 @@ class Tracker:
             f_down_sat: New satellite-frame downlink in hertz.
 
         Raises:
-            TrackIdle: No track is running, or the running track tunes no radios.
+            TrackIdle: No track is running, the pass is over, or the running track tunes
+                no radios.
+            ConfigError: ``f_down_sat`` is more than ``DIAL_MARGIN_HZ`` outside the
+                transponder's downlink, at field ``body.f_down_sat_hz``.
         """
-        self._tuning_step().doppler.set_dial(f_down_sat)
+        step = self._tuning_step()
+        if self._track is not None:
+            _check_dial(self._track.transponder, f_down_sat)
+        step.doppler.set_dial(f_down_sat)
 
     def set_calibration(self, calibration: Calibration) -> None:
         """Replace the radio offsets of the running track from the next tick on.
@@ -172,21 +180,25 @@ class Tracker:
             calibration: New radio offsets.
 
         Raises:
-            TrackIdle: No track is running, or the running track tunes no radios.
+            TrackIdle: No track is running, the pass is over, or the running track tunes
+                no radios.
         """
         self._tuning_step().doppler.set_calibration(calibration)
 
     def require_tuning(self) -> None:
-        """Check that a running track tunes radios, as ``set_dial`` requires.
+        """Check that a running track still tunes radios, as ``set_dial`` requires.
 
         Raises:
-            TrackIdle: No track is running, or the running track tunes no radios.
+            TrackIdle: No track is running, the pass is over, or the running track tunes
+                no radios.
         """
         self._tuning_step()
 
     def _tuning_step(self) -> RadioStep:
         if self._state not in ACTIVE_STATES:
             raise TrackIdle
+        if self._state is TrackState.PARKING:
+            raise TrackIdle("the pass is over and the rotator is parking")
         if self._radio_step is None:
             raise TrackIdle("the running track has no transponder to tune")
         return self._radio_step
@@ -442,6 +454,25 @@ class Tracker:
 
     def _publish(self, kind: str) -> None:
         self._events.publish({"type": kind, "data": self.status.model_dump(mode="json")})
+
+
+def _check_dial(transponder: Transponder | None, f_down_sat: int) -> None:
+    """Refuse a dial more than ``DIAL_MARGIN_HZ`` outside the transponder's downlink edges."""
+    if transponder is None:
+        return
+    low = transponder.downlink_low_hz
+    high = transponder.downlink_high_hz
+    low = high if low is None else low
+    high = low if high is None else high
+    if low is None or high is None:
+        return
+    if low - DIAL_MARGIN_HZ <= f_down_sat <= high + DIAL_MARGIN_HZ:
+        return
+    message = (
+        f"{f_down_sat} Hz is more than {DIAL_MARGIN_HZ} Hz outside the transponder's "
+        f"downlink of {low} to {high} Hz"
+    )
+    raise ConfigError.of("body.f_down_sat_hz", message)
 
 
 def _log_failure(task: asyncio.Task[None]) -> None:

@@ -63,6 +63,9 @@ class RolesConfig(_StrictModel):
     preference: dict[Role, list[str]] = Field(default_factory=dict)
 
 
+MAX_CALIBRATION_HZ = 50_000
+
+
 class TransponderOverride(_StrictModel):
     """Operator changes to one transponder, keyed by its UUID."""
 
@@ -79,8 +82,8 @@ class TransponderOverride(_StrictModel):
     subtone_hz: float | None = None
     callsign: str | None = None
     status: Literal["active", "inactive", "invalid"] | None = None
-    cal_down_hz: int | None = None
-    cal_up_hz: int | None = None
+    cal_down_hz: int | None = Field(default=None, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+    cal_up_hz: int | None = Field(default=None, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
     retune_threshold_hz: int | None = Field(default=None, gt=0)
 
     @field_validator("uplink_high_hz", "downlink_high_hz")
@@ -103,8 +106,8 @@ class SatelliteConfig(_StrictModel):
     min_elevation_deg: float = 10.0
     default_transponder: str | None = None
     transponders: list[TransponderOverride] = Field(default_factory=list)
-    cal_down_hz: int = 0
-    cal_up_hz: int = 0
+    cal_down_hz: int = Field(default=0, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+    cal_up_hz: int = Field(default=0, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
     device_overrides: dict[Role, str] = Field(default_factory=dict)
 
 

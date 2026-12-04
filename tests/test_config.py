@@ -462,3 +462,19 @@ def test_retune_threshold_must_be_positive(value: int) -> None:
 def test_doppler_rejects_bad_values(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         DopplerConfig(**kwargs)
+
+
+@pytest.mark.parametrize("field", ["cal_down_hz", "cal_up_hz"])
+@pytest.mark.parametrize("value", [50_001, -50_001])
+def test_calibration_offsets_are_bounded_to_50_khz(field: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=field):
+        SatelliteConfig.model_validate({"norad_id": 1, field: value})
+    with pytest.raises(ValidationError, match=field):
+        TransponderOverride.model_validate({"uuid": "x", field: value})
+
+
+@pytest.mark.parametrize("value", [50_000, -50_000])
+def test_calibration_offsets_at_50_khz_are_accepted(value: int) -> None:
+    satellite = SatelliteConfig(norad_id=1, cal_down_hz=value, cal_up_hz=value)
+    override = TransponderOverride(uuid="x", cal_down_hz=value, cal_up_hz=value)
+    assert (satellite.cal_down_hz, override.cal_up_hz) == (value, value)

@@ -746,7 +746,10 @@ class Service:
             The tracker status.
 
         Raises:
-            TrackIdle: No track is running, or the running track tunes no radios.
+            TrackIdle: No track is running, the pass is over, or the running track tunes
+                no radios.
+            ConfigError: The frequency is more than 50 kHz outside the transponder's
+                downlink.
             RuntimeError: The service is not started.
         """
         self.tracker.set_dial(f_down_sat_hz)
@@ -766,9 +769,10 @@ class Service:
             The tracker status.
 
         Raises:
-            TrackIdle: No track is running, or the running track tunes no radios;
-                checked before anything is saved.
-            ConfigError: The settings file holds an invalid hand edit. Nothing is saved.
+            TrackIdle: No track is running, the pass is over, or the running track tunes
+                no radios; checked before anything is saved.
+            ConfigError: An offset is beyond 50 kHz either way, or the settings file
+                holds an invalid hand edit. Nothing is saved.
             RuntimeError: The service is not started.
         """
         tracker = self.tracker

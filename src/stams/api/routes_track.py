@@ -3,10 +3,11 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Response
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from stams.api.deps import ServiceDep
 from stams.api.schemas import error_responses
+from stams.config import MAX_CALIBRATION_HZ
 from stams.drivers.rotator import AzEl
 from stams.tracker.history import PassRecord
 from stams.tracker.status import TrackStatus
@@ -44,22 +45,22 @@ class DialRequest(BaseModel):
     """Move the satellite-frame downlink of the running track.
 
     Attributes:
-        f_down_sat_hz: New satellite-frame downlink in hertz.
+        f_down_sat_hz: New satellite-frame downlink in hertz, greater than 0.
     """
 
-    f_down_sat_hz: int
+    f_down_sat_hz: int = Field(gt=0)
 
 
 class CalibrationRequest(BaseModel):
     """Radio offsets for the running track's transponder.
 
     Attributes:
-        cal_down_hz: Offset in hertz added to the receive frequency.
-        cal_up_hz: Offset in hertz added to the transmit frequency.
+        cal_down_hz: Offset in hertz added to the receive frequency, at most 50 kHz either way.
+        cal_up_hz: Offset in hertz added to the transmit frequency, at most 50 kHz either way.
     """
 
-    cal_down_hz: int
-    cal_up_hz: int
+    cal_down_hz: int = Field(ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+    cal_up_hz: int = Field(ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
 
 
 @router.get("/track")
@@ -82,7 +83,9 @@ async def start_track(service: ServiceDep, request: TrackStart) -> TrackStatus:
 async def set_dial(service: ServiceDep, request: DialRequest) -> TrackStatus:
     """Move the running track's satellite-frame downlink; the radios follow next tick.
 
-    Answers 409 when no track is running or the running track tunes no radios.
+    Answers 409 when no track is running, the pass is over, or the running track tunes
+    no radios, and 422 when the frequency is more than 50 kHz outside the transponder's
+    downlink.
     """
     return await service.set_dial(request.f_down_sat_hz)
 
@@ -92,7 +95,8 @@ async def set_calibration(service: ServiceDep, request: CalibrationRequest) -> T
     """Save radio offsets for the running track's transponder and apply them next tick.
 
     The offsets are stored in ``stams.toml`` as the transponder's override. Answers 409
-    when no track is running or the running track tunes no radios.
+    when no track is running, the pass is over, or the running track tunes no radios,
+    and 422 for an offset beyond 50 kHz either way.
     """
     return await service.set_calibration(request.cal_down_hz, request.cal_up_hz)
 

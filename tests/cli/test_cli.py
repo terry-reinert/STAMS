@@ -446,6 +446,17 @@ def test_cal_patches_both_offsets_and_prints_the_state_line() -> None:
     assert json.loads(raw.stdout) == status
 
 
+def test_cal_out_of_range_prints_the_field_error() -> None:
+    detail = [
+        {"field": "body.cal_down_hz", "message": "Input should be less than or equal to 50000"}
+    ]
+    with respx.mock:
+        respx.patch(f"{BASE}/track/calibration").respond(422, json={"detail": detail})
+        result = runner.invoke(app, ["cal", "--down", "60000", "--up", "0"])
+    assert result.exit_code == 1
+    assert "error: body.cal_down_hz: Input should be less than or equal to 50000" in result.stderr
+
+
 def test_cal_requires_both_offsets() -> None:
     result = runner.invoke(app, ["cal", "--down", "700"])
     assert result.exit_code == 2

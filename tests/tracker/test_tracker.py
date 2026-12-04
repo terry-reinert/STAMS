@@ -39,6 +39,7 @@ from stams.drivers.radio import Role, Vfo
 from stams.drivers.rotator import AzEl
 from stams.drivers.sim_radio import SimRadio
 from stams.drivers.sim_rotator import SimRotator
+from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset, Observer
 from stams.predict.passes import Pass, find_passes
 from stams.predict.propagate import look_at, satellite_from_elements
@@ -1373,6 +1374,37 @@ async def test_set_dial_and_calibration_apply_on_next_tick(rig, fm_satellite, p)
     await tracker.stop()
     with pytest.raises(TrackIdle, match="no track is running"):
         tracker.set_dial(DOWN_HZ)
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_dial_more_than_50_khz_outside_the_downlink_is_refused(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await rig.to_prepositioning(fm_satellite, p)
+    for hz in (DOWN_HZ + 50_001, DOWN_HZ - 50_001):
+        with pytest.raises(ConfigError) as info:
+            tracker.set_dial(hz)
+        assert info.value.field == "body.f_down_sat_hz"
+    tracker.set_dial(DOWN_HZ - 50_000)
+    await rig.tick()
+    assert tracker.status.f_down_sat == DOWN_HZ - 50_000
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_dial_and_calibration_are_refused_once_the_pass_is_parking(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await rig.to_prepositioning(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick()
+    tracker.require_tuning()
+    rig.clock.set(p.los)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    with pytest.raises(TrackIdle, match="the pass is over"):
+        tracker.set_dial(DOWN_HZ)
+    with pytest.raises(TrackIdle, match="the pass is over"):
+        tracker.set_calibration(Calibration(down_hz=100))
+    with pytest.raises(TrackIdle, match="the pass is over"):
+        tracker.require_tuning()
 
 
 @pytest.mark.parametrize(

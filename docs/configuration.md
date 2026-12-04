@@ -321,8 +321,8 @@ Operator settings for one satellite.
 | `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking. Accepted and saved for the scheduler, which is not built yet. Pass listings use their own minimum: `stams passes --min-el`, 0 by default. |
 | `default_transponder` | unset | UUID of the transponder to use. Otherwise the first active one with an uplink, then the first active one |
 | `transponders` | `[]` | Per-transponder overrides, below |
-| `cal_down_hz` | `0` | Downlink calibration offset in hertz. Added to the radio-frame downlink frequency after Doppler correction. A transponder's own `cal_down_hz` replaces this value for that transponder. |
-| `cal_up_hz` | `0` | Uplink calibration offset in hertz. Added to the radio-frame uplink frequency after Doppler correction. A transponder's own `cal_up_hz` replaces this value for that transponder. |
+| `cal_down_hz` | `0` | Downlink calibration offset in hertz, from -50000 to 50000. Added to the radio-frame downlink frequency after Doppler correction. A transponder's own `cal_down_hz` replaces this value for that transponder. |
+| `cal_up_hz` | `0` | Uplink calibration offset in hertz, from -50000 to 50000. Added to the radio-frame uplink frequency after Doppler correction. A transponder's own `cal_up_hz` replaces this value for that transponder. |
 | `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device that holds that role |
 
 A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
@@ -336,8 +336,8 @@ value.
 
 | Transponder key | Default | Meaning |
 | --- | --- | --- |
-| `cal_down_hz` | unset | Downlink calibration offset in hertz for this transponder; replaces the satellite's `cal_down_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
-| `cal_up_hz` | unset | Uplink calibration offset in hertz for this transponder; replaces the satellite's `cal_up_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
+| `cal_down_hz` | unset | Downlink calibration offset in hertz for this transponder, from -50000 to 50000; replaces the satellite's `cal_down_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
+| `cal_up_hz` | unset | Uplink calibration offset in hertz for this transponder, from -50000 to 50000; replaces the satellite's `cal_up_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
 | `retune_threshold_hz` | unset | Greater than 0. Retune threshold in hertz for this transponder; replaces the `[doppler.retune]` value for its mode |
 
 ## `[[sources]]`
@@ -397,7 +397,10 @@ Doppler correction settings, used while a pass is tracked. During a pass,
 and `stams cal --down HZ --up HZ` or `PATCH /api/v1/track/calibration` sets the radio
 offsets for the running transponder. The offsets are saved as that transponder's
 `cal_down_hz` and `cal_up_hz` under its `[[satellites]]` entry, which is created when
-missing.
+missing. Both work from arming until LOS; once the rotator is parking they answer 409.
+A dial frequency must be greater than 0 and, for a transponder with downlink edges,
+within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
+answers 422 naming the field.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

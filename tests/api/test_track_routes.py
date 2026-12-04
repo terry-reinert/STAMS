@@ -258,6 +258,12 @@ async def test_patch_tuning_without_a_track_is_409(
         ("/track/dial", {"f_down_sat_hz": "high"}, "body.f_down_sat_hz"),
         ("/track/calibration", {"cal_down_hz": 700}, "body.cal_up_hz"),
         ("/track/calibration", {"cal_down_hz": 1.5, "cal_up_hz": 0}, "body.cal_down_hz"),
+        ("/track/dial", {"f_down_sat_hz": 0}, "body.f_down_sat_hz"),
+        ("/track/dial", {"f_down_sat_hz": -435_800_000}, "body.f_down_sat_hz"),
+        ("/track/dial", {"f_down_sat_hz": 435_850_001}, "body.f_down_sat_hz"),
+        ("/track/dial", {"f_down_sat_hz": 435_749_999}, "body.f_down_sat_hz"),
+        ("/track/calibration", {"cal_down_hz": 50_001, "cal_up_hz": 0}, "body.cal_down_hz"),
+        ("/track/calibration", {"cal_down_hz": 0, "cal_up_hz": -50_001}, "body.cal_up_hz"),
     ],
 )
 async def test_patch_tuning_with_a_bad_body_is_422(
@@ -267,3 +273,32 @@ async def test_patch_tuning_with_a_bad_body_is_422(
     response = await api.patch(path, json=body)
     assert response.status_code == 422
     assert [e["field"] for e in response.json()["detail"]] == [field]
+
+
+async def test_dial_outside_the_transponder_names_the_downlink(api: httpx.AsyncClient) -> None:
+    await api.post("/track", json={"norad_id": 25544, "transponder": "t-1"})
+    response = await api.patch("/track/dial", json={"f_down_sat_hz": 436_000_000})
+    assert response.status_code == 422
+    assert response.json()["detail"] == [
+        {
+            "field": "body.f_down_sat_hz",
+            "message": "436000000 Hz is more than 50000 Hz outside the transponder's "
+            "downlink of 435800000 to 435800000 Hz",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/track/dial", {"f_down_sat_hz": 435_850_000}),
+        ("/track/dial", {"f_down_sat_hz": 435_750_000}),
+        ("/track/calibration", {"cal_down_hz": 50_000, "cal_up_hz": -50_000}),
+    ],
+)
+async def test_patch_tuning_at_the_limits_is_accepted(
+    api: httpx.AsyncClient, path: str, body: dict[str, int]
+) -> None:
+    await api.post("/track", json={"norad_id": 25544, "transponder": "t-1"})
+    response = await api.patch(path, json=body)
+    assert response.status_code == 200

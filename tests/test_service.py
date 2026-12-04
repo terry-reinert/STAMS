@@ -1093,6 +1093,38 @@ async def test_set_dial_moves_the_downlink_from_the_next_tick(
         await service.stop()
 
 
+async def test_set_dial_outside_the_transponder_is_refused(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, _ = await tracking_iss(tmp_path, client)
+    try:
+        await service.start_track(25544, None)
+        await service.tracker.tick()
+        centre = service.track_status().f_down_sat
+        assert centre is not None
+        with pytest.raises(ConfigError) as info:
+            await service.set_dial(centre + 10_000_000)
+        assert info.value.field == "body.f_down_sat_hz"
+        await service.tracker.tick()
+        assert service.track_status().f_down_sat == centre
+    finally:
+        await service.stop()
+
+
+async def test_set_calibration_beyond_50_khz_saves_nothing(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, uuids = await tracking_iss(tmp_path, client)
+    try:
+        await service.start_track(25544, None, transponder=uuids[1])
+        before = service.settings_path.read_bytes()
+        with pytest.raises(ConfigError, match="cal_down_hz"):
+            await service.set_calibration(50_001, 0)
+        assert service.settings_path.read_bytes() == before
+    finally:
+        await service.stop()
+
+
 async def test_set_dial_without_a_track_is_refused(two_devices: Service) -> None:
     with pytest.raises(TrackIdle, match="no track is running"):
         await two_devices.set_dial(435_800_000)
