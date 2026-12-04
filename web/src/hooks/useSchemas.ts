@@ -14,12 +14,15 @@ export interface SourceSchemas {
   transponder_sources: Record<string, JsonSchema>;
 }
 
+export type DecoderSchemas = Record<string, JsonSchema>;
+
 export interface Schemas {
   drivers?: DriverSchemas;
   sources?: SourceSchemas;
+  decoders?: DecoderSchemas;
 }
 
-/** Load the driver and source settings schemas once per mount; each is absent until it arrives. */
+/** Load the driver, source, and decoder settings schemas once per mount; each is absent until it arrives. */
 export function useSchemas(): Schemas {
   const [schemas, setSchemas] = useState<Schemas>({});
 
@@ -30,6 +33,9 @@ export function useSchemas(): Schemas {
       .catch(reportError);
     get<SourceSchemas>("/schema/sources")
       .then((sources) => current && setSchemas((previous) => ({ ...previous, sources })))
+      .catch(reportError);
+    get<DecoderSchemas>("/schema/decoders")
+      .then((decoders) => current && setSchemas((previous) => ({ ...previous, decoders })))
       .catch(reportError);
     return () => {
       current = false;

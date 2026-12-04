@@ -33,6 +33,14 @@ export function formatUtcTime(iso: string): string {
   return new Date(iso).toISOString().slice(11, 19);
 }
 
+const PREVIEW_BYTES = 32;
+
+/** The first bytes of a frame in pairs, with an ellipsis when the frame is longer. */
+export function formatHexPreview(hex: string): string {
+  const pairs = hex.slice(0, PREVIEW_BYTES * 2).match(/.{1,2}/g) ?? [];
+  return pairs.join(" ") + (hex.length > PREVIEW_BYTES * 2 ? " …" : "");
+}
+
 export function formatUtcDate(iso: string): string {
   return new Date(iso).toISOString().slice(0, 10);
 }

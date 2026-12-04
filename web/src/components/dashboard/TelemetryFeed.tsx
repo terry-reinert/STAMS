@@ -10,16 +10,8 @@ import {
 } from "@/components/ui/table";
 import { useSatellites } from "@/hooks/useSatellites";
 import { useTelemetry } from "@/hooks/useTelemetry";
-import { formatUtcTime } from "@/lib/format";
+import { formatHexPreview, formatUtcTime } from "@/lib/format";
 import { useTrack } from "@/store";
-
-const PREVIEW_BYTES = 32;
-
-/** The first bytes of a frame in pairs, with an ellipsis when the frame is longer. */
-function hexPreview(hex: string): string {
-  const pairs = hex.slice(0, PREVIEW_BYTES * 2).match(/.{1,2}/g) ?? [];
-  return pairs.join(" ") + (hex.length > PREVIEW_BYTES * 2 ? " …" : "");
-}
 
 function FrameRow({ frame, satellite }: { frame: TelemetryRecord; satellite: string }) {
   return (
@@ -29,7 +21,7 @@ function FrameRow({ frame, satellite }: { frame: TelemetryRecord; satellite: str
       <TableCell>{frame.source}</TableCell>
       <TableCell className="num">{frame.length}</TableCell>
       <TableCell className="num text-muted" title={frame.raw_hex}>
-        {hexPreview(frame.raw_hex)}
+        {formatHexPreview(frame.raw_hex)}
       </TableCell>
     </TableRow>
   );

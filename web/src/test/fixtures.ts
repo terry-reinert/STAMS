@@ -193,6 +193,7 @@ function getRoutes(snapshot: Snapshot): Record<string, unknown> {
     "/api/v1/devices": snapshot.devices ?? [],
     "/api/v1/sources": snapshot.sources ?? [],
     "/api/v1/decoders": snapshot.decoders ?? [],
+    "/api/v1/schema/decoders": {},
     "/api/v1/settings": snapshot.settings ?? settings(null),
   };
   for (const [path, body] of Object.entries(snapshot.routes ?? {})) {

@@ -5,6 +5,7 @@ import {
   formatCountdown,
   formatDeg,
   formatDuration,
+  formatHexPreview,
   formatHzOffset,
   formatMhz,
   formatUtcDate,
@@ -103,5 +104,13 @@ describe("parseMhz", () => {
     ["-1", null],
   ])("parses %j as %s", (text, expected) => {
     expect(parseMhz(text)).toBe(expected);
+  });
+});
+
+describe("formatHexPreview", () => {
+  it("pairs the bytes and marks a frame longer than 32 bytes", () => {
+    expect(formatHexPreview("c0ffee")).toBe("c0 ff ee");
+    expect(formatHexPreview("0a".repeat(33))).toBe(`${Array(32).fill("0a").join(" ")} …`);
+    expect(formatHexPreview("")).toBe("");
   });
 });
