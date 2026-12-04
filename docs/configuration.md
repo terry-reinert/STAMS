@@ -302,7 +302,7 @@ Doppler correction settings, used while a pass is tracked.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"` |
+| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"`. With `"off"` STAMS leaves the radios alone during a pass: no role, mode, tone, or frequency commands are sent |
 | `master_dial` | `"downlink"` | Which link an operator's dial turn drives: `"downlink"`, `"uplink"`, or `"both"` |
 | `intent_threshold_hz` | `20` | Greater than 0. Smallest dial movement in hertz treated as an operator's intent to retune rather than drift |
 | `radio_retry_seconds` | `10.0` | Greater than 0. Seconds to wait before retrying a radio that refused or failed a command |

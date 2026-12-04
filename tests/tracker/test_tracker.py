@@ -1212,32 +1212,86 @@ async def test_failed_primary_is_retuned_after_the_retry_interval(rig, fm_satell
     assert len(rig.events.of("track.alert")) == 1
 
 
+def configures(radio: SimRadio) -> list[str]:
+    return [c for c in radio.commands if c.startswith("configure")]
+
+
 @pytest.mark.parametrize("settings", [RADIO_SETTINGS])
-async def test_failed_configure_is_retried_after_the_retry_interval(rig, fm_satellite, p):
-    tracker, rig_radio = rig.tracker, rig.radio("rig")
-    configured = rig_radio.configure
-    refusals = [CommandRejected("rig: sat mode refused")]
+@pytest.mark.parametrize(("refused", "other"), [("rig", "sdr"), ("sdr", "rig")])
+async def test_failed_configure_is_retried_after_the_retry_interval(
+    rig, fm_satellite, p, refused, other
+):
+    tracker, failing, working = rig.tracker, rig.radio(refused), rig.radio(other)
+    configured = failing.configure
+    refusals = [CommandRejected(f"{refused}: sat mode refused")]
 
     async def configure_once_refused(assignment: Any) -> None:
         if refusals:
             raise refusals.pop()
         await configured(assignment)
 
-    rig_radio.configure = configure_once_refused
+    failing.configure = configure_once_refused
     await tracker.start(fm_satellite, p)
     rig.clock.set(p.aos - LEAD)
     await rig.tick()
     alerts = [e["data"] for e in rig.events.of("track.alert")]
-    assert alerts == [{"reason": "rig: rig: sat mode refused", "device": "rig", "norad_id": 25544}]
-    assert not any(c.startswith(("configure", "set_mode")) for c in rig_radio.commands)
-    assert set_frequencies(rig_radio) == []
+    reason = f"{refused}: sat mode refused"
+    assert alerts == [{"reason": reason, "device": refused, "norad_id": 25544}]
+    assert failing.commands == []
+    assert len(configures(working)) == 1
+    assert working.commands[0].startswith("configure")
+    assert set_frequencies(working) != []
 
     await rig.tick_every_second(int(RADIO_RETRY_S) - 1)
-    assert not any(c.startswith("configure") for c in rig_radio.commands)
+    assert failing.commands == []
     await rig.tick_every_second(1)
-    assert rig_radio.commands[0] == "configure downlink=MAIN uplink=SUB"
-    assert len(set_frequencies(rig_radio)) == 2
+    assert len(configures(failing)) == 1
+    assert failing.commands[0].startswith("configure")
+    assert set_frequencies(failing) != []
+    assert len(configures(working)) == 1
+    assert len(rig.events.of("track.alert")) == 1
     assert tracker.status.state is TrackState.PREPOSITIONING
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_radio_removed_mid_pass_is_alerted_and_the_pass_goes_on(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    without_sdr = rig.settings.model_copy(
+        update={"devices": [d for d in rig.settings.devices if d.name != "sdr"]}
+    )
+    candidate = Station(lambda: without_sdr, {"sim_radio": SimRadio}, {"sim": clocked(rig.clock)})
+    await rig.station.replace_devices(candidate)
+    rig.settings = without_sdr
+
+    await rig.tick_every_second(60)
+
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert [a["device"] for a in alerts] == ["sdr"]
+    assert "unknown device 'sdr'" in alerts[0]["reason"]
+    assert tracker.status.state is TrackState.TRACKING
+    assert tracker.status.look is not None
+    expected = to_radio_downlink(DOWN_HZ, tracker.status.look.range_rate_m_s)
+    main = await rig.radio("rig").get_frequency(Vfo.MAIN)
+    assert abs(main - expected) <= FM_RETUNE_HZ
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_removed_primary_is_alerted_and_the_pass_goes_on(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    rig.station.devices = [s for s in rig.station.devices if s.name != "rig"]
+
+    await rig.tick_every_second(30)
+
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert [a["device"] for a in alerts] == ["rig"]
+    assert tracker.status.state is TrackState.TRACKING
+    assert tracker.status.command_count > 0
 
 
 @pytest.mark.parametrize("settings", [RADIO_SETTINGS])
@@ -1305,7 +1359,7 @@ async def test_set_dial_and_calibration_apply_on_next_tick(rig, fm_satellite, p)
 @pytest.mark.parametrize(
     "settings", [make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.OFF))]
 )
-async def test_tuning_off_never_tunes(rig, fm_satellite, p):
+async def test_tuning_off_leaves_the_radios_alone(rig, fm_satellite, p):
     tracker = rig.tracker
     await rig.to_prepositioning(fm_satellite, p)
     rig.clock.set(p.aos)
@@ -1315,8 +1369,7 @@ async def test_tuning_off_never_tunes(rig, fm_satellite, p):
     assert status.state is TrackState.TRACKING and status.tuning is TuningMode.OFF
     assert status.f_down_radio is not None
     assert status.retune_count == 0
-    assert set_frequencies(rig.radio("rig")) == set_frequencies(rig.radio("sdr")) == []
-    assert rig.radio("rig").commands[0] == "configure downlink=MAIN uplink=SUB"
+    assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
 
 
 @pytest.mark.parametrize("settings", [RADIO_SETTINGS])
@@ -1405,3 +1458,14 @@ async def test_transponder_without_downlink_tracks_rotator_only(rig, elements, p
     assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
     record = (await rig.history.recent())[0]
     assert (record.transponder_uuid, record.devices) == ("up-1", {"rotator": ROTOR})
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_preposition_skips_radio_selection(rig, fm_satellite, p, monkeypatch):
+    def broken_selection(*_: Any) -> None:
+        raise AssertionError("radio selection is not needed to preposition")
+
+    monkeypatch.setattr(rig.station, "selection_for", broken_selection)
+    target = await rig.tracker.preposition(fm_satellite, p)
+    assert target.azimuth_deg == pytest.approx(p.aos_azimuth_deg)
+    assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))

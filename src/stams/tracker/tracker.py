@@ -23,14 +23,8 @@ from stams.station.supervisor import DeviceUnavailable
 from stams.tracker.history import PassHistory
 from stams.tracker.radio_step import RadioStep
 from stams.tracker.rotor import RotatorControl
-from stams.tracker.status import (
-    ACTIVE_STATES,
-    TrackBusy,
-    TrackIdle,
-    TrackState,
-    TrackStatus,
-    snapshot,
-)
+from stams.tracker.snapshot import snapshot
+from stams.tracker.status import ACTIVE_STATES, TrackBusy, TrackIdle, TrackState, TrackStatus
 from stams.tracker.track import Track, prepare_track
 from stams.tracker.watchdog import StallWatchdog
 
@@ -222,7 +216,7 @@ class Tracker:
             if self._state in ACTIVE_STATES:
                 raise TrackBusy
             track = await prepare_track(
-                self._observer(), self._station, self._settings(), satellite, p
+                self._observer(), self._station, self._settings(), satellite, p, with_radios=False
             )
             if track.control is None:
                 raise CommandRejected("no rotator for satellite", field="body.norad_id")

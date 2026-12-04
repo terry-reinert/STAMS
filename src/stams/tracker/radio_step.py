@@ -2,6 +2,8 @@
 
 No radio failure stops a pass. A radio that fails is logged, alerted once per
 pass, and left alone until the retry interval has passed on the monotonic clock.
+A radio is read and tuned only once it is configured. With tuning ``off`` nothing
+is configured or tuned, and the dials are only read.
 """
 
 import logging
@@ -13,7 +15,7 @@ from stams.api.events import EventHub
 from stams.config import DopplerConfig, TuningMode
 from stams.doppler.engine import DopplerController, TuneDecision
 from stams.doppler.frames import Side
-from stams.doppler.radios import RadioControl, RadioError
+from stams.doppler.radios import RadioControl, RadioError, failure_text
 from stams.tracker.track import Track
 
 _log = logging.getLogger("stams.tracker")
@@ -57,7 +59,8 @@ class RadioStep:
         self._sends_down = config.tuning in _SENDS_DOWN
         self._monotonic = monotonic
         self._alert = alert
-        self._configured = False
+        tunes = config.tuning is not TuningMode.OFF
+        self._unconfigured: set[str] = set(radios.devices) if tunes else set()
         self._configure_at = float("-inf")
         self._retry_at: dict[str, float] = {}
         self._alerted: set[str] = set()
@@ -106,40 +109,43 @@ class RadioStep:
         await self._tune(self.last)
 
     async def _configure_when_due(self) -> None:
-        """Configure every radio, retrying the whole configuration after a failure."""
-        if self._configured or self._monotonic() < self._configure_at:
+        """Configure the radios not yet configured; retry the failed ones after the backoff."""
+        if not self._unconfigured or self._monotonic() < self._configure_at:
             return
         try:
-            await self.radios.configure()
+            await self.radios.configure(self._unconfigured)
         except RadioError as err:
             self._failed(err)
+            self._unconfigured &= set(err.errors)
             self._configure_at = self._monotonic() + self._retry_seconds
             return
-        self._configured = True
+        self._unconfigured.clear()
 
     async def _read(self, side: Side) -> int | None:
-        """Read a side's dial; None when it has no readable radio or the radio is resting."""
+        """Read a side's dial; None when it has no readable radio or the radio is unavailable."""
         device = self.radios.downlink if side is Side.DOWNLINK else self.radios.uplink
-        if device is None or device in self._resting() or not self.radios.can_read(side):
+        if device is None or device in self._unavailable():
             return None
         try:
+            if not self.radios.can_read(side):
+                return None
             return await self.radios.read(side)
         except RadioError as err:
             self._failed(err)
             return None
 
     async def _tune(self, decision: TuneDecision) -> None:
-        """Send a decision to every radio not resting and record what reached the radios.
+        """Send a decision to every available radio and record what reached the radios.
 
         When the controller sends no downlink, the followers still get it after the
         operator turns the primary's dial, and a follower that missed a retune gets
         it once it is tried again.
         """
-        resting = self._resting()
-        failed_sides = await self._send(decision, resting)
+        unavailable = self._unavailable()
+        failed_sides = await self._send(decision, unavailable)
         primary, uplink = self.radios.downlink, self.radios.uplink
-        sent_down = decision.send_down and primary not in resting
-        sent_up = decision.send_up and uplink not in resting
+        sent_down = decision.send_down and primary not in unavailable
+        sent_up = decision.send_up and uplink not in unavailable
         self.doppler.sent(
             replace(
                 decision,
@@ -147,9 +153,9 @@ class RadioStep:
                 send_up=sent_up and Side.UPLINK not in failed_sides,
             )
         )
-        turned = decision.intent is Side.DOWNLINK or bool(self._behind - resting)
+        turned = decision.intent is Side.DOWNLINK or bool(self._behind - unavailable)
         if self._sends_down and not decision.send_down and turned:
-            skip = resting | ({primary} if primary is not None else set())
+            skip = unavailable | ({primary} if primary is not None else set())
             await self._send(replace(decision, send_down=True, send_up=False), skip)
 
     async def _send(self, decision: TuneDecision, skip: set[str]) -> frozenset[Side]:
@@ -165,15 +171,17 @@ class RadioStep:
             self._behind = {f for f in self.radios.followers if f in skip | failed}
         return failed_sides
 
-    def _resting(self) -> set[str]:
+    def _unavailable(self) -> set[str]:
+        """Radios resting after a failure or not yet configured."""
         now = self._monotonic()
-        return {device for device, at in self._retry_at.items() if now < at}
+        resting = {device for device, at in self._retry_at.items() if now < at}
+        return resting | self._unconfigured
 
     def _failed(self, err: RadioError) -> None:
         """Log each failed radio, rest it, and alert the first time it fails this pass."""
         retry_at = self._monotonic() + self._retry_seconds
         for device, cause in err.errors.items():
-            reason = f"{device}: {cause}"
+            reason = failure_text(device, cause)
             _log.warning("%s; retrying in %g s", reason, self._retry_seconds)
             self._retry_at[device] = retry_at
             if device not in self._alerted:

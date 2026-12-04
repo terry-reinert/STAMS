@@ -16,6 +16,20 @@ _log = logging.getLogger("stams.doppler")
 _ROLE = {Side.DOWNLINK: Role.DOWNLINK, Side.UPLINK: Role.UPLINK}
 
 
+def failure_text(device: str, cause: BaseException) -> str:
+    """Describe a radio failure, naming the radio once even when the cause already does.
+
+    Args:
+        device: Configured name of the radio.
+        cause: The exception it raised.
+
+    Returns:
+        ``"<device>: <cause>"``, or the cause text alone when it starts with the name.
+    """
+    text = str(cause)
+    return text if text.startswith(f"{device}:") else f"{device}: {text}"
+
+
 class RadioError(RuntimeError):
     """A radio failed a command during Doppler control.
 
@@ -44,7 +58,7 @@ class RadioError(RuntimeError):
             failed_sides: Sides whose primary radio failed.
             errors: Every failed radio and its exception; just ``device`` when omitted.
         """
-        super().__init__(f"{device}: {cause}")
+        super().__init__(failure_text(device, cause))
         self.device = device
         self.cause = cause
         self.failed_sides = failed_sides
@@ -119,10 +133,23 @@ class RadioControl:
             sides = frozenset({side}) if side is not None else frozenset()
             raise RadioError(device, err, failed_sides=sides) from err
 
+    @property
+    def devices(self) -> list[str]:
+        """Every selected radio: primary downlink, followers, then uplink."""
+        return list(self._assignment)
+
     def _capabilities(self, device: str) -> RadioCapabilities:
-        caps = self._station.supervisor(device).device.capabilities
+        """Return a radio's capabilities.
+
+        Raises:
+            RadioError: The station no longer has the device, or it is not a radio.
+        """
+        try:
+            caps = self._station.supervisor(device).device.capabilities
+        except KeyError as err:
+            raise RadioError(device, err) from err
         if not isinstance(caps, RadioCapabilities):
-            raise TypeError(f"{device}: not a radio")
+            raise RadioError(device, TypeError(f"{device}: not a radio"))
         return caps
 
     def can_read(self, side: Side) -> bool:
@@ -133,6 +160,9 @@ class RadioControl:
 
         Returns:
             The radio's ``vfo_readback`` capability, False when the side has no radio.
+
+        Raises:
+            RadioError: The station no longer has the radio, or it is not a radio.
         """
         device = self._device(side)
         return device is not None and self._capabilities(device).vfo_readback
@@ -156,25 +186,43 @@ class RadioControl:
         hz: int = await self._call(device, lambda d: d.get_frequency(vfo), side=side)
         return hz
 
-    async def configure(self) -> None:
-        """Assign roles to every selected radio, then set modes and the uplink tone.
+    async def configure(self, devices: Collection[str] | None = None) -> None:
+        """Assign roles to the selected radios, then set their modes and the uplink tone.
 
         Each radio gets ``configure`` with its assignment. Each side's VFO gets its
         catalog mode when one is recognised. An uplink radio that supports tones gets
         the transponder's tone, or a clear when the transponder has none; a radio
-        without tone support gets no tone command.
+        without tone support gets no tone command. Every radio is tried even after
+        one fails; a radio stops at its own first failed command.
+
+        Args:
+            devices: Radios to configure; every selected radio when None.
 
         Raises:
-            RadioError: For the radio whose command failed; later commands are not sent.
+            RadioError: For the first radio that failed, after every radio was tried,
+                with ``errors`` holding every failed radio.
         """
-        for device, assignment in self._assignment.items():
-            await self._call(device, lambda d, a=assignment: d.configure(a))
-        receivers = [d for d in (self.downlink, *self.followers) if d is not None]
-        for device in receivers:
+        errors: dict[str, BaseException] = {}
+        for device in self._assignment:
+            if devices is not None and device not in devices:
+                continue
+            try:
+                await self._configure_device(device)
+            except RadioError as err:
+                _log.debug("%s: configure failed: %s", device, err.cause)
+                errors[device] = err.cause
+        if errors:
+            device, cause = next(iter(errors.items()))
+            raise RadioError(device, cause, errors=errors) from cause
+
+    async def _configure_device(self, device: str) -> None:
+        assignment = self._assignment[device]
+        await self._call(device, lambda d: d.configure(assignment))
+        if device == self.downlink or device in self.followers:
             await self._set_mode(device, Side.DOWNLINK, self.down_mode)
-        if self.uplink is not None:
-            await self._set_mode(self.uplink, Side.UPLINK, self.up_mode)
-            await self._configure_subtone(self.uplink)
+        if device == self.uplink:
+            await self._set_mode(device, Side.UPLINK, self.up_mode)
+            await self._configure_subtone(device)
 
     async def _set_mode(self, device: str, side: Side, mode: Mode | None) -> None:
         if mode is None:
@@ -231,7 +279,7 @@ class RadioControl:
                     lambda d, v=vfo, f=hz: d.set_frequency(v, f)
                 )
             except Exception as err:
-                _log.warning("%s: tuning %s to %d Hz failed: %s", device, vfo.name, hz, err)
+                _log.debug("%s: tuning %s to %d Hz failed: %s", device, vfo.name, hz, err)
                 errors.setdefault(device, err)
                 if side is not None:
                     failed_sides.add(side)

@@ -124,7 +124,7 @@ async def _plan_rotator(
     return replace(track, control=control, plan=plan)
 
 
-async def prepare_track(  # noqa: PLR0913 - the transponder is keyword-only
+async def prepare_track(  # noqa: PLR0913 - transponder and radios are keyword-only
     observer: Observer | None,
     station: Station,
     settings: Settings,
@@ -132,13 +132,15 @@ async def prepare_track(  # noqa: PLR0913 - the transponder is keyword-only
     p: Pass,
     *,
     transponder_uuid: str | None = None,
+    with_radios: bool = True,
 ) -> Track:
     """Pick the satellite's rotator, radios, and transponder for one pass.
 
     The pass is sampled in a worker thread so a long pass does not block the event
-    loop. The named transponder is used, else the satellite's default one; a
-    transponder without a downlink frequency, or no transponder at all, leaves the
-    pass to the rotator alone.
+    loop. The named transponder is used, else the satellite's default one. Without
+    a transponder the pass is left to the rotator alone. A transponder without a
+    downlink frequency is still the track's transponder, so its uuid is recorded in
+    pass history, but no radio is selected or tuned for it.
 
     Args:
         observer: The station observer, or None while the location is unset.
@@ -147,6 +149,8 @@ async def prepare_track(  # noqa: PLR0913 - the transponder is keyword-only
         satellite: The satellite making the pass.
         p: The pass.
         transponder_uuid: Transponder to work, or None for the satellite's default.
+        with_radios: False to skip radio selection and Doppler set-up, for a track that
+            only points the rotator.
 
     Returns:
         The prepared track.
@@ -162,7 +166,7 @@ async def prepare_track(  # noqa: PLR0913 - the transponder is keyword-only
     transponder = _pick_transponder(satellite, transponder_uuid)
     sat = satellite_from_elements(satellite.elements)
     track = Track(p, observer, sat, None, None, transponder=transponder)
-    if transponder is not None and transponder.downlink_center_hz is not None:
+    if with_radios and transponder is not None and transponder.downlink_center_hz is not None:
         radios, doppler = _doppler_for(station, settings, satellite, transponder)
         track = replace(track, radios=radios, doppler=doppler)
     name = station.rotator_for(satellite)

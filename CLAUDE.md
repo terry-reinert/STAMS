@@ -57,15 +57,16 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
 - `src/stams/doppler/frames.py` pure frame arithmetic: `Passband` mapping between uplink and downlink in the satellite frame, Doppler scaling to and from radio frequencies, and `mode_for`
 - `src/stams/doppler/engine.py` `DopplerController`: per-tick correction with calibration, retune thresholds, and dial-turn intent detection that ignores Doppler drift and lagging readbacks, returning a `TuneDecision`
-- `src/stams/doppler/radios.py` `RadioControl` over the selected uplink, primary downlink, and followers through their supervisors: configure, modes, subtone, dial readback, and `tune` trying every radio not skipped before raising `RadioError`, which names every failed radio
+- `src/stams/doppler/radios.py` `RadioControl` over the selected uplink, primary downlink, and followers through their supervisors: `configure` and `tune` each trying every radio asked for before raising `RadioError`, which names every failed radio, plus modes, subtone, and dial readback; a radio missing from the station is a `RadioError` too
 - `src/stams/tracker/__init__.py` rotator and radio tracking package
 - `src/stams/tracker/path.py` `plan_path` choosing normal, overlap, or flip pointing for a pass
 - `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
 - `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband
 - `src/stams/tracker/history.py` `PassHistory` recording each tracked pass, its transponder, devices by role (followers as `follower:<name>`), outcome, and retune count in the `passes` table
-- `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan, its transponder (named, else the default), and that transponder's `RadioControl` and `DopplerController` with calibration and retune threshold
-- `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` snapshot with transponder, radios, frequencies, retune count, and tuning mode, `TrackBusy`, and `TrackIdle`
-- `src/stams/tracker/radio_step.py` `RadioStep`: configures a pass's radios once, then each tick reads the dials, ticks the Doppler controller, and tunes; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, and no radio failure stops a pass
+- `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan, its transponder (named, else the default), and unless `with_radios=False` that transponder's `RadioControl` and `DopplerController` with calibration and retune threshold
+- `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` model with transponder, radios, frequencies, retune count, and tuning mode, `TrackBusy`, and `TrackIdle`
+- `src/stams/tracker/snapshot.py` `snapshot` building a `TrackStatus` from the tracker's track, radio step, and readings
+- `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
 - `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall, with the radio step after the rotator step while prepositioning and tracking; `set_dial` and `set_calibration` for the running track; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues
 - `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, static web mount

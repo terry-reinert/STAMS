@@ -10,7 +10,7 @@ from stams.catalog.models import Satellite, Transponder
 from stams.config import DeviceConfig, Location, SatelliteConfig, Settings
 from stams.doppler.engine import TuneDecision
 from stams.doppler.frames import Side
-from stams.doppler.radios import RadioControl, RadioError
+from stams.doppler.radios import RadioControl, RadioError, failure_text
 from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceState
 from stams.drivers.radio import Mode, Role, Vfo
@@ -307,14 +307,41 @@ async def test_single_failure_errors_hold_that_radio(control):
     assert info.value.errors == {"sdr": info.value.cause}
 
 
-async def test_configure_failure_names_the_radio(station, control, sims):
-    await station.supervisor("sdr").stop()
+async def test_configure_tries_every_radio_and_names_each_failure(station, control, sims):
+    await station.supervisor("rig").stop()
     with pytest.raises(RadioError) as info:
         await control.configure()
-    assert info.value.device == "sdr"
-    assert "device is disconnected" in str(info.value)
+    assert info.value.device == "rig"
+    assert str(info.value) == "rig: device is disconnected"
+    assert list(info.value.errors) == ["rig"]
     assert info.value.failed_sides == frozenset()
-    assert sims["rig"].commands == ["configure downlink=MAIN uplink=SUB"]
+    assert sims["sdr"].commands == ["configure downlink=CURRENT", "set_mode CURRENT FM"]
+
+
+async def test_configure_only_the_named_radios(control, sims):
+    await control.configure({"sdr"})
+    assert sims["rig"].commands == []
+    assert sims["sdr"].commands == ["configure downlink=CURRENT", "set_mode CURRENT FM"]
+    assert control.devices == ["rig", "sdr"]
+
+
+async def test_removed_radio_is_a_radio_error(station, control):
+    station.devices = [s for s in station.devices if s.name != "rig"]
+    with pytest.raises(RadioError) as info:
+        control.can_read(Side.DOWNLINK)
+    assert info.value.device == "rig"
+    assert isinstance(info.value.cause, KeyError)
+    with pytest.raises(RadioError) as info:
+        await control.configure({"rig"})
+    assert isinstance(info.value.cause, KeyError)
+
+
+def test_failure_text_names_the_radio_once():
+    assert failure_text("rig", RuntimeError("rig: device is disconnected")) == (
+        "rig: device is disconnected"
+    )
+    assert failure_text("rig", RuntimeError("tone refused")) == "rig: tone refused"
+    assert failure_text("rig", RuntimeError("rigger: x")) == "rig: rigger: x"
 
 
 async def test_read_failure_names_the_radio_and_side(station, control):
