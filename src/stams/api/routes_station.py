@@ -126,7 +126,10 @@ async def patch_device(
     name: str,
     patch: Annotated[dict[str, Any], Body(description="Partial DeviceConfig")],
 ) -> DeviceOut:
-    """Merge a partial ``DeviceConfig`` into the device and reconnect it.
+    """Patch the device with a partial ``DeviceConfig`` and reconnect it.
+
+    Top-level fields patch individually. A ``settings`` object replaces the stored
+    one, so settings of a previous driver do not carry over.
 
     A new ``name`` also renames the device in ``roles.preference`` and in every
     satellite's ``device_overrides``, in the same settings write.
@@ -137,7 +140,10 @@ async def patch_device(
     def build(current: Settings) -> dict[str, Any]:
         devices = _device_dicts(current)
         index = _device_index(devices, name)
-        devices[index] = deep_merge(devices[index], patch)
+        merged = deep_merge(devices[index], patch)
+        if "settings" in patch:
+            merged["settings"] = patch["settings"]
+        devices[index] = merged
         update: dict[str, Any] = {"devices": devices}
         if isinstance(new_name, str) and new_name != name:
             update |= _renamed_references(current, name, new_name)

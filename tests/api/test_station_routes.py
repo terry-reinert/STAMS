@@ -53,6 +53,20 @@ async def test_patch_device_merges_settings(api: httpx.AsyncClient, service: Ser
     assert service.settings.devices[0].settings == {"full_duplex": False}
 
 
+async def test_patch_device_replaces_settings_when_the_driver_changes(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    await api.patch("/devices/radio", json={"settings": {"full_duplex": False}})
+    response = await api.patch(
+        "/devices/radio", json={"driver": "sim", "settings": {"coverage_mhz": [[144, 148]]}}
+    )
+    assert response.status_code == 200
+    assert "full_duplex" not in response.json()["config"]["settings"]
+    assert service.settings.devices[0].settings == {"coverage_mhz": [[144, 148]]}
+    assert service.settings.devices[0].roles == [Role.UPLINK, Role.DOWNLINK]
+    assert "full_duplex" not in load_settings(service.settings_path).devices[0].settings
+
+
 async def test_patch_unknown_device_is_404(api: httpx.AsyncClient) -> None:
     response = await api.patch("/devices/nope", json={"roles": []})
     assert response.status_code == 404
