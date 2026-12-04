@@ -12,6 +12,7 @@ ROUTES_WITHOUT_EXPLICIT_422 = [
     ("get", "/api/v1/roles/selection/{norad_id}"),
     ("post", "/api/v1/sources/{name}/refresh"),
     ("post", "/api/v1/sources/{name}/clear"),
+    ("post", "/api/v1/decoders/{name}/test"),
 ]
 
 
@@ -52,3 +53,11 @@ def test_openapi_documents_422_only_on_routes_that_take_input(service: Service) 
     assert "422" not in paths["/api/v1/settings"]["get"]["responses"]
     assert "422" in paths["/api/v1/settings"]["patch"]["responses"]
     assert "422" in paths["/api/v1/devices/{name}"]["delete"]["responses"]
+
+
+def test_openapi_documents_the_telemetry_routes(service: Service) -> None:
+    paths = create_app(service).openapi()["paths"]
+    assert "422" in paths["/api/v1/telemetry"]["get"]["responses"]
+    assert "422" not in paths["/api/v1/decoders"]["get"]["responses"]
+    assert paths["/api/v1/telemetry"]["get"]["tags"] == ["telemetry"]
+    assert {"200", "404", "422"} <= set(paths["/api/v1/decoders/{name}/test"]["post"]["responses"])

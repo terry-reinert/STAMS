@@ -19,6 +19,7 @@ from stams.api import (
     routes_settings,
     routes_sources,
     routes_station,
+    routes_telemetry,
     routes_track,
 )
 from stams.api.origin import OriginGuard, allowed_host_names
@@ -147,6 +148,7 @@ def create_app(service: Service, bind_host: str = "127.0.0.1") -> FastAPI:
         routes_schedule,
         routes_sources,
         routes_settings,
+        routes_telemetry,
         routes_events,
     )
     for module in modules:
