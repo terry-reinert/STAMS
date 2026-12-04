@@ -30,8 +30,19 @@ jobs:
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run ty check
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "24"
+      # Pinned to the exact version in web/package.json "packageManager".
+      - run: npm install -g --ignore-scripts pnpm@11.15.1  # zizmor: ignore[adhoc-packages]
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web audit --audit-level=moderate
+      - run: pnpm --dir web run check
+      - run: pnpm --dir web run build
       - run: uv run pytest -q
       - run: uv build
+      - name: Check the wheel packs the web build
+        run: unzip -l dist/*.whl | grep -F 'stams/web/dist/index.html'
       - name: Audit dependencies
         run: |
           uv export --locked --format requirements-txt --no-emit-project \

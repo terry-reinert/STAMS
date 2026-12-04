@@ -1,0 +1,174 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@custom-variant dark (&:is(.dark *));
+
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-checked {
+  &:where([data-state="checked"]),
+  &:where([data-checked]:not([data-checked="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-unchecked {
+  &:where([data-state="unchecked"]),
+  &:where([data-unchecked]:not([data-unchecked="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-selected {
+  &:where([data-selected="true"]) {
+    @slot;
+  }
+}
+
+@custom-variant data-disabled {
+  &:where([data-disabled="true"]),
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-active {
+  &:where([data-state="active"]),
+  &:where([data-active]:not([data-active="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
+
+@utility no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@theme inline {
+  --font-sans: var(--font-mono-stack);
+  --font-mono: var(--font-mono-stack);
+  --font-heading: var(--font-mono-stack);
+
+  --color-bg: var(--stams-bg);
+  --color-panel: var(--stams-panel);
+  --color-border: var(--stams-border);
+  --color-fg: var(--stams-fg);
+  --color-muted: var(--stams-muted);
+  --color-accent: var(--stams-accent);
+  --color-accent-wash: var(--stams-accent-wash);
+  --color-accent-edge: var(--stams-accent-edge);
+  --color-control: var(--stams-control);
+  --color-control-edge: var(--stams-control-edge);
+  --color-fault: var(--stams-fault);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+:root {
+  color-scheme: dark;
+
+  --font-mono-stack: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --stams-bg: #15161a;
+  --stams-panel: #1c1e24;
+  --stams-border: #33363f;
+  --stams-fg: #e8e2d0;
+  --stams-muted: #9a9484;
+  --stams-accent: #f5b82e;
+  --stams-accent-wash: #2a2410;
+  --stams-accent-edge: #5a4a16;
+  --stams-control: #24262e;
+  --stams-control-edge: #3c3f4a;
+  --stams-fault: #e5484d;
+
+  --background: var(--stams-bg);
+  --foreground: var(--stams-fg);
+  --card: var(--stams-panel);
+  --card-foreground: var(--stams-fg);
+  --popover: var(--stams-panel);
+  --popover-foreground: var(--stams-fg);
+  --primary: var(--stams-accent);
+  --primary-foreground: var(--stams-bg);
+  --secondary: var(--stams-control);
+  --secondary-foreground: var(--stams-fg);
+  --muted-foreground: var(--stams-muted);
+  --accent-foreground: var(--stams-bg);
+  --destructive: var(--stams-fault);
+  --border: var(--stams-border);
+  --input: var(--stams-control-edge);
+  --ring: var(--stams-accent);
+  --radius: 0.375rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground font-mono;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .label {
+    @apply text-muted uppercase;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+  }
+
+  .num {
+    @apply font-mono;
+    font-variant-numeric: tabular-nums;
+  }
+}

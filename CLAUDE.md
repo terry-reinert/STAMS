@@ -23,6 +23,18 @@ Transitive packages that are too young are pinned in `[tool.uv] constraint-depen
 Zero warnings from every tool is the bar before committing. Git hooks run
 through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 
+The web UI uses Node 24 and pnpm (version pinned by `packageManager` in
+`web/package.json`). Every dependency is exact, and `web/pnpm-workspace.yaml`
+sets a seven-day release cooldown and blocks install scripts.
+
+```sh
+pnpm --dir web install                      # install
+pnpm --dir web run dev                      # dev server proxying /api to 127.0.0.1:8730
+pnpm --dir web run check                    # oxlint, oxfmt --check, tsc --noEmit, vitest run
+pnpm --dir web run build                    # build into src/stams/web/dist/
+pnpm --dir web audit --audit-level=moderate # dependency audit
+```
+
 ## Layout
 
 - `src/stams/` package (src layout, `uv_build` backend)
@@ -88,6 +100,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
 - `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads
+- `web/` React web UI built by Vite: `src/api` the HTTP and event-stream client, `src/lib` shared helpers (`cn` in `utils.ts`), `src/components` app components, `src/pages` one module per page, and `src/components/ui` generated shadcn components, exempt from lint, format, and the function limits; `@/` is the alias for `web/src`
+- `src/stams/web/dist/` web build output: ignored by git, packed into the wheel
 - `scripts/lock_age.py` stdlib-only check that every `uv.lock` release is older than the cooldown
 - `tests/` tests, mirroring the package structure; `tests/conftest.py` installs a session-wide guard that makes any socket connect to a non-loopback address raise `RuntimeError`, so tests must use `MockTransport` or `respx`, never the network
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char

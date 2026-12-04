@@ -24,3 +24,28 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push]
+      - id: web-lint
+        name: web lint
+        entry: pnpm --dir web run lint
+        language: system
+        files: ^web/
+        pass_filenames: false
+      - id: web-format
+        name: web format
+        entry: pnpm --dir web run fmt
+        language: system
+        files: ^web/
+        pass_filenames: false
+      - id: web-typecheck
+        name: web typecheck
+        entry: pnpm --dir web run typecheck
+        language: system
+        files: ^web/
+        pass_filenames: false
+      - id: web-test
+        name: web test
+        entry: pnpm --dir web run test
+        language: system
+        files: ^web/
+        pass_filenames: false
+        stages: [pre-push]

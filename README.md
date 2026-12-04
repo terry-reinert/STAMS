@@ -98,6 +98,15 @@ uv sync
 uv run pytest -q
 ```
 
+The web UI lives in `web/` and needs Node 24 and pnpm:
+
+```sh
+pnpm --dir web install
+pnpm --dir web run dev    # proxies /api to a running `stams serve` or `stams demo`
+pnpm --dir web run check  # lint, format check, type check, tests
+pnpm --dir web run build  # writes the files `stams serve` serves
+```
+
 See `CLAUDE.md` for the full toolchain and module map.
 
 ## Data sources

@@ -53,6 +53,12 @@ def refuse(request: httpx.Request) -> httpx.Response:
     return httpx.Response(429)
 
 
+@pytest.fixture(autouse=True)
+def no_web_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide any local web build so tests see one only when a fixture provides it."""
+    monkeypatch.setattr("stams.api.app.WEB_DIST", tmp_path / "no-web-build")
+
+
 @pytest.fixture
 def settings_toml() -> str:
     return SETTINGS
