@@ -50,7 +50,7 @@ from stams.sources.registry import (
 )
 from stams.station.station import Station
 from stams.tracker.history import PassHistory
-from stams.tracker.status import ACTIVE_STATES, TrackIdle, TrackStatus
+from stams.tracker.status import ACTIVE_STATES, TrackIdle, TrackOrigin, TrackStatus
 from stams.tracker.tracker import Tracker
 
 _LOG = logging.getLogger("stams.service")
@@ -753,7 +753,12 @@ class Service:
         )
 
     async def start_track(
-        self, norad_id: int, aos: datetime | None, transponder: str | None = None
+        self,
+        norad_id: int,
+        aos: datetime | None,
+        transponder: str | None = None,
+        *,
+        preempt: bool = False,
     ) -> TrackStatus:
         """Track one pass of a satellite with its rotator, Doppler-tuning its radios.
 
@@ -763,6 +768,8 @@ class Service:
                 tracks the first pass that has not ended yet.
             transponder: Uuid of the transponder to work; None for the satellite's
                 default transponder.
+            preempt: Stop a running track the scheduler started, with the reason
+                ``preempted by operator``, and start this one in its place.
 
         Returns:
             The tracker status after arming.
@@ -772,7 +779,8 @@ class Service:
                 within the scheduler horizon.
             TransponderNotFound: The satellite has no transponder with that uuid.
             LocationUnset: The station location is not set.
-            TrackBusy: A track is already running.
+            TrackBusy: A track is already running, and it was started by the operator or
+                ``preempt`` is false.
             RuntimeError: The service is not started.
         """
         async with self._update_lock:
@@ -783,6 +791,13 @@ class Service:
             ):
                 msg = f"no transponder {transponder} for satellite {norad_id}"
                 raise TransponderNotFound(msg)
+            running = self.tracker.status
+            if (
+                preempt
+                and running.state in ACTIVE_STATES
+                and running.origin is TrackOrigin.SCHEDULER
+            ):
+                await self.tracker.stop("preempted by operator")
             return await self.tracker.start(satellite, p, transponder_uuid=transponder)
 
     async def set_dial(self, f_down_sat_hz: int) -> TrackStatus:

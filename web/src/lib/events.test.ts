@@ -39,6 +39,7 @@ function trackStatus(overrides: Partial<TrackStatus> = {}): TrackStatus {
     tuning: "full",
     cal_down_hz: null,
     cal_up_hz: null,
+    origin: "manual",
     ...overrides,
   };
 }

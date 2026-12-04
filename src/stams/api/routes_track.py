@@ -36,9 +36,11 @@ class TrackStart(TrackRequest):
     Attributes:
         transponder: Uuid of the transponder to tune the radios to; omit it for the
             satellite's default transponder.
+        preempt: Stop a running track the scheduler started and start this one.
     """
 
     transponder: str | None = None
+    preempt: bool = False
 
 
 class DialRequest(BaseModel):
@@ -74,9 +76,12 @@ async def start_track(service: ServiceDep, request: TrackStart) -> TrackStatus:
     """Track one pass of a satellite with its rotator, Doppler-tuning its radios.
 
     Answers 404 for an unknown satellite, pass, or transponder, and 409 while a track
-    is running or the station location is not set.
+    is running or the station location is not set. With ``preempt``, a running track that
+    the scheduler started is stopped and replaced; one the operator started still answers 409.
     """
-    return await service.start_track(request.norad_id, request.aos, request.transponder)
+    return await service.start_track(
+        request.norad_id, request.aos, request.transponder, preempt=request.preempt
+    )
 
 
 @router.patch("/track/dial", responses=error_responses(409))

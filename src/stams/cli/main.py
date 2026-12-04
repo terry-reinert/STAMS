@@ -216,11 +216,16 @@ def track(
         str | None,
         typer.Option(help="Uuid of the transponder to work. Defaults to the satellite's default."),
     ] = None,
+    preempt: Annotated[
+        bool, typer.Option(help="Stop a track the scheduler started and track this pass instead.")
+    ] = False,
 ) -> None:
     """Track a pass of a satellite with its rotator, Doppler-tuning its radios."""
     body = _aos_body(norad_id, aos)
     if transponder is not None:
         body["transponder"] = transponder
+    if preempt:
+        body["preempt"] = True
     with _api(ctx) as api:
         data = api.post("/track", body)
     _emit(ctx, data, _render_track)

@@ -32,7 +32,7 @@ from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES, TRANSPONDER_SOURCES
 from stams.tracker.history import PassHistory, PassRecord
-from stams.tracker.status import TrackBusy, TrackIdle, TrackState, TrackStatus
+from stams.tracker.status import TrackBusy, TrackIdle, TrackOrigin, TrackState, TrackStatus
 from tests.catalog.test_store import make_transponder
 from tests.fake_sleep import BoundedSleep, ParkTickSleep
 
@@ -848,6 +848,41 @@ async def test_start_track_arms_the_first_pass_with_the_rotator(two_devices: Ser
     assert (stopped.state, stopped.reason) == (TrackState.ABORTED, "stopped by operator")
     [record] = await service.history.recent()
     assert (record.norad_id, record.outcome, record.devices) == (25544, "aborted", {"rotator": "b"})
+
+
+async def start_scheduler_track(service: Service) -> tuple[Pass, Pass]:
+    await load_elements(service)
+    first, second = (await iss_passes(service))[:2]
+    satellite = await service.catalog.satellite(first.norad_id)
+    assert satellite is not None
+    await service.tracker.start(satellite, first, origin=TrackOrigin.SCHEDULER)
+    return first, second
+
+
+async def test_preempt_stops_a_scheduler_track_and_starts_the_new_one(
+    two_devices: Service,
+) -> None:
+    _, second = await start_scheduler_track(two_devices)
+    status = await two_devices.start_track(second.norad_id, second.aos, preempt=True)
+    assert (status.aos, status.origin) == (second.aos, TrackOrigin.MANUAL)
+    records = await two_devices.history.recent()
+    assert (records[-1].outcome, records[-1].outcome_reason) == ("aborted", "preempted by operator")
+
+
+async def test_preempt_never_cuts_a_manual_track(two_devices: Service) -> None:
+    await load_elements(two_devices)
+    first, second = (await iss_passes(two_devices))[:2]
+    await two_devices.start_track(first.norad_id, first.aos)
+    with pytest.raises(TrackBusy):
+        await two_devices.start_track(second.norad_id, second.aos, preempt=True)
+
+
+async def test_start_without_preempt_still_refuses_a_scheduler_track(
+    two_devices: Service,
+) -> None:
+    _, second = await start_scheduler_track(two_devices)
+    with pytest.raises(TrackBusy):
+        await two_devices.start_track(second.norad_id, second.aos, preempt=False)
 
 
 async def test_stop_track_without_a_track_does_nothing(two_devices: Service) -> None:

@@ -420,6 +420,10 @@ motion alone cannot tell that from arriving home. A park that moves to a configu
 home, as `gs232` always does and `hamlib_rot` does when the daemon has no park command,
 is preferred because the tracker can follow it home.
 
+A pass the scheduler decided not to run is recorded `skipped` with the reason. A running
+automatic pass that the operator or a forced pass cuts short is recorded `aborted` with
+reason `preempted by operator` or `preempted by <satellite>`.
+
 ## `[tracker]`
 
 These settings are read once when a track starts. A change applies from the next

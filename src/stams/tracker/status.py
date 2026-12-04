@@ -22,6 +22,13 @@ class TrackState(StrEnum):
     ABORTED = "aborted"
 
 
+class TrackOrigin(StrEnum):
+    """Who started a track."""
+
+    MANUAL = "manual"
+    SCHEDULER = "scheduler"
+
+
 ACTIVE_STATES = frozenset(
     {TrackState.ARMED, TrackState.PREPOSITIONING, TrackState.TRACKING, TrackState.PARKING}
 )
@@ -60,6 +67,7 @@ class TrackStatus(BaseModel):
         cal_up_hz: Uplink calibration offset in hertz, None under the same conditions.
         tuning: Which links Doppler correction retunes: as set when the running track
             started, else the current setting.
+        origin: Who started the track.
     """
 
     state: TrackState
@@ -89,6 +97,7 @@ class TrackStatus(BaseModel):
     tuning: TuningMode
     cal_down_hz: int | None
     cal_up_hz: int | None
+    origin: TrackOrigin = TrackOrigin.MANUAL
 
 
 class TrackBusy(RuntimeError):  # noqa: N818 - names the condition, like LocationUnset

@@ -94,6 +94,7 @@ export function track(state: TrackState): TrackStatus {
     tuning: "full",
     cal_down_hz: null,
     cal_up_hz: null,
+    origin: "manual",
   };
 }
 

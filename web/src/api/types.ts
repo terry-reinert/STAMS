@@ -87,6 +87,7 @@ export interface TrackStatus {
   tuning: TuningMode;
   cal_down_hz: number | null;
   cal_up_hz: number | null;
+  origin: "manual" | "scheduler";
 }
 
 export interface Transponder {

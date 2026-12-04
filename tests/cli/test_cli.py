@@ -294,6 +294,17 @@ def test_track_sends_the_requested_aos_in_utc() -> None:
     assert body == {"norad_id": 25544, "aos": "2026-12-03T18:00:00+00:00"}
 
 
+def test_track_preempt_sends_the_flag() -> None:
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=make_status())
+        result = runner.invoke(app, ["track", "25544", "--preempt"])
+        plain = runner.invoke(app, ["track", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls[0].request.content) == {"norad_id": 25544, "preempt": True}
+    assert "preempt" not in json.loads(route.calls[1].request.content)
+    assert plain.exit_code == 0, plain.output
+
+
 def test_track_reads_an_aos_without_offset_as_local_time() -> None:
     naive = "2026-12-03T18:00:00"
     expected = datetime.fromisoformat(naive).astimezone().astimezone(UTC).isoformat()
