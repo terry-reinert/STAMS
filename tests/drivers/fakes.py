@@ -85,6 +85,7 @@ class FakeSerialPeer:
         self.replies = replies or {}
         self.received: list[bytes] = []
         self.move_reply = b""
+        self._arrived = asyncio.Event()
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
 
@@ -113,6 +114,7 @@ class FakeSerialPeer:
             while True:
                 command = await reader.readuntil(b"\r")
                 self.received.append(command)
+                self._arrived.set()
                 reply = self.replies.get(command, b"")
                 if command.startswith(b"W"):
                     reply = self.move_reply
@@ -126,4 +128,5 @@ class FakeSerialPeer:
         """Wait until ``count`` commands have been received."""
         async with asyncio.timeout(2):
             while len(self.received) < count:
-                await asyncio.sleep(0.001)
+                self._arrived.clear()
+                await self._arrived.wait()
