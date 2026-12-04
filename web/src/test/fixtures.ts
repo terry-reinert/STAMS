@@ -40,7 +40,35 @@ export function source(name: string): SourceStatus {
 }
 
 export function track(state: TrackState): TrackStatus {
-  return { state, tuning: "full", followers: [], retune_count: 0 } as unknown as TrackStatus;
+  return {
+    state,
+    norad_id: null,
+    name: null,
+    aos: null,
+    los: null,
+    max_elevation_deg: null,
+    rotator: null,
+    path_mode: null,
+    crosses_stop: false,
+    commanded: null,
+    readback: null,
+    look: null,
+    command_count: 0,
+    reason: null,
+    pass_id: null,
+    transponder_uuid: null,
+    uplink: null,
+    downlink: null,
+    followers: [],
+    f_down_sat: null,
+    f_up_sat: null,
+    f_down_radio: null,
+    f_up_radio: null,
+    retune_count: 0,
+    tuning: "full",
+    cal_down_hz: null,
+    cal_up_hz: null,
+  };
 }
 
 export function settings(locationName: string | null): Settings {
@@ -58,7 +86,7 @@ export interface Snapshot {
   settings?: Settings;
   /** Extra GET bodies keyed by full path under `/api/v1`; a path without its query is the fallback. */
   routes?: Record<string, unknown>;
-  /** POST replies keyed by path; unlisted POSTs answer 204. */
+  /** POST, PATCH, and DELETE replies keyed by path; unlisted ones answer 204. */
   posts?: Record<string, { status: number; body: unknown }>;
 }
 
@@ -85,11 +113,13 @@ function lookup(routes: Record<string, unknown>, path: string): unknown {
   return path in routes ? routes[path] : routes[path.split("?")[0] ?? path];
 }
 
+const MUTATIONS = new Set(["POST", "PATCH", "DELETE"]);
+
 export function stubSnapshot(snapshot: Snapshot = {}): ReturnType<typeof vi.fn> {
   const routes = getRoutes(snapshot);
   const posts = snapshot.posts ?? {};
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
-    if (init?.method === "POST" || init?.method === "DELETE") {
+    if (MUTATIONS.has(init?.method ?? "GET")) {
       const reply = posts[path.replace("/api/v1", "")];
       return reply === undefined ? respond(204, undefined) : respond(reply.status, reply.body);
     }
@@ -125,8 +155,27 @@ export function callsTo(fetchMock: ReturnType<typeof vi.fn>, path: string): numb
   return fetchMock.mock.calls.filter((call) => call[0] === path).length;
 }
 
-export function bodiesPosted(fetchMock: ReturnType<typeof vi.fn>, path: string): unknown[] {
+function bodiesSent(fetchMock: ReturnType<typeof vi.fn>, method: string, path: string): unknown[] {
   return fetchMock.mock.calls
-    .filter((call) => call[0] === path && (call[1] as RequestInit | undefined)?.method === "POST")
+    .filter((call) => call[0] === path && (call[1] as RequestInit | undefined)?.method === method)
     .map((call) => JSON.parse(String((call[1] as RequestInit).body)));
+}
+
+export function bodiesPosted(fetchMock: ReturnType<typeof vi.fn>, path: string): unknown[] {
+  return bodiesSent(fetchMock, "POST", path);
+}
+
+export function bodiesPatched(fetchMock: ReturnType<typeof vi.fn>, path: string): unknown[] {
+  return bodiesSent(fetchMock, "PATCH", path);
+}
+
+/** Count requests of one method to a path, for calls that carry no body. */
+export function requestsWith(
+  fetchMock: ReturnType<typeof vi.fn>,
+  method: string,
+  path: string,
+): number {
+  return fetchMock.mock.calls.filter(
+    (call) => call[0] === path && (call[1] as RequestInit | undefined)?.method === method,
+  ).length;
 }

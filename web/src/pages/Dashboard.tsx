@@ -1,10 +1,12 @@
 import { useState } from "react";
 
 import { ACTIVE_STATES } from "@/api/types";
-import type { Pass, TrackStatus } from "@/api/types";
+import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
+import { LivePanel } from "@/components/dashboard/LivePanel";
 import { PassList } from "@/components/dashboard/PassList";
 import { PassPanel } from "@/components/dashboard/PassPanel";
 import { StationPanel } from "@/components/dashboard/StationPanel";
+import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
 import { filterPasses, samePass } from "@/lib/passes";
@@ -34,13 +36,57 @@ function saveMinElevation(value: number): void {
   }
 }
 
-function LivePanel({ track }: { track: TrackStatus }) {
+function LiveTrack({
+  track,
+  satellites,
+  onDismiss,
+}: {
+  track: TrackStatus;
+  satellites: Record<number, SatelliteOut>;
+  onDismiss: () => void;
+}) {
+  const path = usePassPath(track.norad_id, track.aos);
+  const satellite = track.norad_id === null ? undefined : satellites[track.norad_id];
+  return <LivePanel track={track} satellite={satellite} path={path} onDismiss={onDismiss} />;
+}
+
+function CenterPanel({
+  track,
+  selected,
+  satellites,
+}: {
+  track: TrackStatus | null;
+  selected: Pass | null;
+  satellites: Record<number, SatelliteOut>;
+}) {
+  const [dismissedPass, setDismissedPass] = useState<number | null>(null);
+  if (track !== null && showsLive(track, dismissedPass)) {
+    return (
+      <LiveTrack
+        track={track}
+        satellites={satellites}
+        onDismiss={() => setDismissedPass(track.pass_id)}
+      />
+    );
+  }
+  if (selected === null) {
+    return null;
+  }
   return (
-    <section className="border border-border bg-panel p-4">
-      <h2 className="text-base font-medium">{track.name}</h2>
-      <p className="label">{track.state}</p>
-    </section>
+    <PassPanel
+      key={`${selected.norad_id}|${selected.aos}`}
+      pass={selected}
+      satellite={satellites[selected.norad_id]}
+    />
   );
+}
+
+function showsLive(track: TrackStatus, dismissedPass: number | null): boolean {
+  if (ACTIVE_STATES.has(track.state)) {
+    return true;
+  }
+  const ended = track.state === "done" || track.state === "aborted";
+  return ended && dismissedPass !== track.pass_id;
 }
 
 export function Dashboard() {
@@ -53,7 +99,6 @@ export function Dashboard() {
 
   const shown = filterPasses(passes, { query, minElevation, now: new Date() });
   const selected = shown.find((pass) => samePass(picked, pass)) ?? shown[0] ?? null;
-  const tracking = state.track !== null && ACTIVE_STATES.has(state.track.state);
 
   const changeMinElevation = (value: number) => {
     setMinElevation(value);
@@ -75,17 +120,7 @@ export function Dashboard() {
         />
         {error !== null && <p className="text-sm text-fault">{error}</p>}
       </div>
-      {tracking && state.track !== null ? (
-        <LivePanel track={state.track} />
-      ) : (
-        selected !== null && (
-          <PassPanel
-            key={`${selected.norad_id}|${selected.aos}`}
-            pass={selected}
-            satellite={satellites[selected.norad_id]}
-          />
-        )
-      )}
+      <CenterPanel track={state.track} selected={selected} satellites={satellites} />
       <StationPanel />
     </div>
   );

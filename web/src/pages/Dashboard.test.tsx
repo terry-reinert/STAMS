@@ -108,7 +108,7 @@ it("keeps the typed minimum when storage cannot be written", async () => {
 it("shows the live panel while a track is active", async () => {
   const active = { ...track("tracking"), name: "ISS" };
   mount({ track: active });
-  expect(await screen.findByText("tracking")).toBeInTheDocument();
+  expect(await screen.findByText("TRACKING")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Start tracking" })).not.toBeInTheDocument();
 });
 
