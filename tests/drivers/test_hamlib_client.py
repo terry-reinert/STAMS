@@ -1,15 +1,15 @@
-"""Tests for the rotctld line client, against a byte-exact fake server."""
+"""Tests for the Hamlib daemon line client, against a byte-exact fake server."""
 
 import pytest
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.hamlib_client import HamlibClient
-from tests.drivers.fakes import FakeRotctld
+from tests.drivers.fakes import FakeHamlibDaemon
 
 
 @pytest.fixture
 async def server():
-    fake = FakeRotctld()
+    fake = FakeHamlibDaemon()
     await fake.start()
     yield fake
     await fake.stop()
@@ -57,7 +57,7 @@ async def test_unsupported_codes_raise_not_implemented(server, make_client, code
 async def test_link_error_codes_raise_os_error(server, make_client, code):
     server.replies["p"] = f"get_pos:\nRPRT {code}\n"
     client = await make_client()
-    with pytest.raises(OSError, match=f"rot: rotctld reported link error {code}"):
+    with pytest.raises(OSError, match=f"rot: daemon reported link error {code}"):
         await client.request("p")
 
 
@@ -123,3 +123,65 @@ async def test_reconnect_replaces_previous_socket(server, make_client):
     await client.connect()
     server.replies["p"] = "get_pos:\nRPRT 0\n"
     assert await client.request("p") == {"get_pos": ""}
+
+
+async def test_request_lines_writes_plain_line_and_reads_count_lines(server, make_client):
+    server.replies["m"] = "FM\n15000\n"
+    client = await make_client()
+    assert await client.request_lines("m", 2) == ["FM", "15000"]
+    assert server.received == [b"m\n"]
+
+
+async def test_request_lines_rprt_zero_is_empty(server, make_client):
+    server.replies["F 145800000"] = "RPRT 0\n"
+    client = await make_client()
+    assert await client.request_lines("F 145800000", 1) == []
+    assert server.received == [b"F 145800000\n"]
+
+
+async def test_request_lines_rprt_ends_reply_early(server, make_client):
+    server.replies["m"] = "RPRT 0\n"
+    client = await make_client(timeout_s=0.2)
+    assert await client.request_lines("m", 2) == []
+
+
+@pytest.mark.parametrize("code", [1, -1, -9])
+async def test_request_lines_other_codes_raise_command_rejected(server, make_client, code):
+    server.replies["X"] = f"RPRT {code}\n"
+    client = await make_client()
+    with pytest.raises(CommandRejected, match=rf"rot: X refused \(RPRT {code}\)"):
+        await client.request_lines("X", 1)
+
+
+async def test_request_lines_link_error_raises_os_error(server, make_client):
+    server.replies["f"] = "RPRT -5\n"
+    client = await make_client()
+    with pytest.raises(OSError, match="daemon reported link error -5"):
+        await client.request_lines("f", 1)
+
+
+async def test_request_lines_unsupported_raises_not_implemented(server, make_client):
+    server.replies["f"] = "RPRT -11\n"
+    client = await make_client()
+    with pytest.raises(NotImplementedError):
+        await client.request_lines("f", 1)
+
+
+async def test_request_lines_short_reply_times_out(server, make_client):
+    server.replies["m"] = "FM\n"
+    client = await make_client(timeout_s=0.05)
+    with pytest.raises(TimeoutError):
+        await client.request_lines("m", 2)
+
+
+async def test_request_lines_eof_raises_connection_error(server, make_client):
+    server.close_without_rprt = True
+    client = await make_client()
+    with pytest.raises(ConnectionError, match="closed before the reply ended"):
+        await client.request_lines("f", 1)
+
+
+async def test_request_lines_before_connect_raises(server):
+    client = HamlibClient("rot", "127.0.0.1", server.port, 1.0)
+    with pytest.raises(ConnectionError, match="rot: not connected"):
+        await client.request_lines("f", 1)

@@ -1,4 +1,4 @@
-# Hardware checklist: Yaesu G-5500 with a GS-232B
+# Hardware checklists: Yaesu G-5500 with a GS-232B, and Icom IC-9100
 
 Run this bench procedure once, with the antennas off the mast or clear of obstacles,
 before leaving a G-5500 on a GS-232B under unattended control. The simulated rotator
@@ -136,3 +136,77 @@ Confirm all of these:
 
 Note the controller firmware, the `variant`, the offsets, and the stall settings that
 worked, so the next bench run can start from them.
+
+## IC-9100 over CI-V
+
+Run this once before tracking with an IC-9100 on the `icom_civ` driver. The byte-exact
+test rig proves the frames, but only this procedure proves the radio's menu settings and
+which band moves.
+
+### 1. Radio menu
+
+1. Set the USB serial function to CI-V, so the USB port carries CI-V frames.
+2. Set the CI-V baud rate to 19200, fixed rather than auto.
+3. Set CI-V transceive off, so the radio does not broadcast every dial change.
+4. Leave the CI-V address at `7C`, the IC-9100 default.
+5. Turn MAIN/SUB tracking off. With it on, tuning MAIN drags SUB along and fights the
+   Doppler correction; the driver warns once per connection when it sees SUB move.
+
+### 2. Configure the device
+
+```toml
+[[devices]]
+name = "ic9100"
+driver = "icom_civ"
+roles = ["uplink", "downlink"]
+
+[devices.settings]
+port = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_IC-9100_02010101-if00-port0"
+model = "ic9100"
+```
+
+The device must reach the `connected` state. A wrong port, baud rate, or address fails
+at connect time because the driver reads the radio's ID once.
+
+### 3. Tune MAIN and SUB
+
+```sh
+stams radio freq ic9100 main 145900000
+stams radio freq ic9100 sub 435300000
+```
+
+Expected: the MAIN display moves to 145.900 MHz and the SUB display to 435.300 MHz, and
+the radio's dial still tunes MAIN afterwards. If the wrong band moves, stop here and
+recheck the menu settings.
+
+### 4. Confirm the transmit band, then key up
+
+Do this before any other key-up. Connect a dummy load to the SUB band's antenna
+connector, or set the radio to its lowest power.
+
+1. Turn satellite mode on at the radio, as STAMS does for a pass that uses both bands.
+2. Confirm the TX indicator sits on the SUB band, not on MAIN. STAMS receives on MAIN
+   and transmits on SUB; if the indicator is on MAIN, stop here.
+3. With `ptt_policy = "manual"` in `stams.toml`, key up briefly through the API and
+   unkey at once, watching the SUB band's power meter:
+
+```sh
+curl -X POST http://127.0.0.1:8730/api/v1/devices/ic9100/ptt -H 'content-type: application/json' -d '{"on": true}'
+curl -X POST http://127.0.0.1:8730/api/v1/devices/ic9100/ptt -H 'content-type: application/json' -d '{"on": false}'
+```
+
+Expected: the radio transmits on SUB at low power or into the dummy load, and stops on
+the second command. Set `ptt_policy` back to `"never"` unless the station is meant to
+key up.
+
+### 5. Track an FM satellite
+
+Start one pass of an FM satellite with `stams track <NORAD>`, then run `stams status`
+several times during the pass.
+
+Confirm all of these:
+
+- Satellite mode turns on at the start of the pass.
+- The downlink and uplink frequencies in `stams status` match the MAIN and SUB displays
+  and change as the Doppler shift changes.
+- No warning about SUB moving appears in the server log.

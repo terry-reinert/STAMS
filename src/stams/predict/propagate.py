@@ -1,4 +1,4 @@
-"""Propagation, look angles, and Doppler shift."""
+"""Propagation and look angles with range rate."""
 
 from datetime import datetime
 from functools import cache
@@ -69,19 +69,3 @@ def look_at(observer: Observer, sat: EarthSatellite, when: datetime) -> Look:
         range_km=distance.km,
         range_rate_m_s=range_rate.m_per_s,
     )
-
-
-def doppler_shift_hz(frequency_hz: int, range_rate_m_s: float) -> float:
-    """Return the Doppler shift of a received signal.
-
-    A positive shift means the received signal is higher than transmitted. That
-    happens while the satellite approaches, when the range rate is negative.
-
-    Args:
-        frequency_hz: Transmitted frequency in hertz.
-        range_rate_m_s: Range rate in metres per second, positive when receding.
-
-    Returns:
-        Received frequency minus transmitted frequency, in hertz.
-    """
-    return -frequency_hz * range_rate_m_s / SPEED_OF_LIGHT_M_S

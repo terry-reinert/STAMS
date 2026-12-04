@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from stams.catalog.models import Satellite, Transponder
 from stams.config import PttPolicy, Settings, driver_registry_for, validate_drivers
 from stams.drivers.errors import CommandRejected
-from stams.drivers.radio import Mode, RadioCapabilities, Role, Vfo
+from stams.drivers.radio import Mode, RadioCapabilities, Role, RoleAssignment, Vfo
 from stams.drivers.rotator import AzEl, RotatorCapabilities
 from stams.station.frame import to_antenna_frame, to_device_frame
 from stams.station.roles import DeviceSummary, Selection, select_devices, select_rotator
@@ -29,6 +29,13 @@ class PttForbidden(PermissionError):  # noqa: N818 - name fixed by the station i
         super().__init__(f"ptt on {device} forbidden by policy {policy.value}")
         self.device = device
         self.policy = policy
+
+
+def _vfos(held: list[Role]) -> dict[Role, Vfo]:
+    """Receive on MAIN and transmit on SUB when holding both roles, else use CURRENT."""
+    if Role.UPLINK in held and Role.DOWNLINK in held:
+        return {Role.DOWNLINK: Vfo.MAIN, Role.UPLINK: Vfo.SUB}
+    return {held[0]: Vfo.CURRENT}
 
 
 def _rotator_capabilities(name: str, caps: object) -> RotatorCapabilities:
@@ -173,6 +180,27 @@ class Station:
             transponder,
             satellite.config.device_overrides,
         )
+
+    def assignment_for(self, selection: Selection) -> dict[str, RoleAssignment]:
+        """Give each selected radio its roles for the pass and the VFO for each role.
+
+        A radio holding both roles receives on ``Vfo.MAIN`` and transmits on
+        ``Vfo.SUB``. A radio holding one role, followers included, uses
+        ``Vfo.CURRENT``.
+
+        Args:
+            selection: Devices chosen for the transponder.
+
+        Returns:
+            One assignment per selected radio: primary downlink, followers, then uplink.
+        """
+        roles: dict[str, list[Role]] = {}
+        for name in (selection.downlink_primary, *selection.downlink_followers):
+            if name is not None:
+                roles.setdefault(name, []).append(Role.DOWNLINK)
+        if selection.uplink is not None:
+            roles.setdefault(selection.uplink, []).append(Role.UPLINK)
+        return {name: RoleAssignment(roles=held, vfos=_vfos(held)) for name, held in roles.items()}
 
     def rotator_for(self, satellite: Satellite) -> str | None:
         """Name the rotator for a satellite: its override, else the preference order."""

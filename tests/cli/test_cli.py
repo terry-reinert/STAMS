@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import tomllib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -226,7 +227,10 @@ def test_radio_freq_and_mode() -> None:
 
 
 def make_status(
-    state: str = "armed", rotator: str | None = "rot", reason: str | None = None
+    state: str = "armed",
+    rotator: str | None = "rot",
+    reason: str | None = None,
+    radio_hz: tuple[int | None, int | None] = (None, None),
 ) -> dict[str, Any]:
     p = make_pass()
     idle = state == "idle"
@@ -246,6 +250,16 @@ def make_status(
         "command_count": 0,
         "reason": reason,
         "pass_id": None if idle else 1,
+        "transponder_uuid": None,
+        "uplink": None,
+        "downlink": None,
+        "followers": [],
+        "f_down_sat": None,
+        "f_up_sat": None,
+        "f_down_radio": radio_hz[0],
+        "f_up_radio": radio_hz[1],
+        "retune_count": 0,
+        "tuning": "full",
     }
 
 
@@ -370,6 +384,85 @@ def test_status_after_a_track_names_the_last_track(state: str, reason: str) -> N
         result = runner.invoke(app, ["status"])
     assert result.exit_code == 0, result.output
     assert result.stdout.strip() == f"Last track ISS: {state}, {reason}"
+
+
+def test_track_sends_the_chosen_transponder() -> None:
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=make_status())
+        result = runner.invoke(app, ["track", "25544", "--transponder", "t-1"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {
+        "norad_id": 25544,
+        "transponder": "t-1",
+    }
+
+
+def test_status_line_names_the_radio_frequencies_while_tuning() -> None:
+    status = make_status("tracking", radio_hz=(435_811_234, 145_950_321))
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=status)
+        result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    expected = state_line(status) + ", down 435811234 Hz, up 145950321 Hz"
+    assert result.stdout.strip() == expected
+
+
+def test_status_line_names_only_the_downlink_on_a_receive_only_pass() -> None:
+    status = make_status("tracking", radio_hz=(437_800_000, None))
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=status)
+        result = runner.invoke(app, ["status"])
+    assert result.stdout.strip() == state_line(status) + ", down 437800000 Hz"
+
+
+def test_dial_patches_the_downlink_and_prints_the_state_line() -> None:
+    status = make_status("tracking", radio_hz=(435_811_234, 145_950_321))
+    with respx.mock:
+        route = respx.patch(f"{BASE}/track/dial").respond(json=status)
+        result = runner.invoke(app, ["dial", "435801000"])
+        raw = runner.invoke(app, ["--json", "dial", "435801000"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {"f_down_sat_hz": 435_801_000}
+    assert result.stdout.strip() == state_line(status) + ", down 435811234 Hz, up 145950321 Hz"
+    assert json.loads(raw.stdout) == status
+
+
+def test_dial_without_a_track_prints_the_error() -> None:
+    with respx.mock:
+        respx.patch(f"{BASE}/track/dial").respond(409, json={"detail": "no track is running"})
+        result = runner.invoke(app, ["dial", "435801000"])
+    assert result.exit_code == 1
+    assert "error: no track is running" in result.output
+
+
+def test_cal_patches_both_offsets_and_prints_the_state_line() -> None:
+    status = make_status("tracking", radio_hz=(435_811_934, 145_949_721))
+    with respx.mock:
+        route = respx.patch(f"{BASE}/track/calibration").respond(json=status)
+        result = runner.invoke(app, ["cal", "--down", "700", "--up", "-600"])
+        raw = runner.invoke(app, ["--json", "cal", "--down", "700", "--up", "-600"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {"cal_down_hz": 700, "cal_up_hz": -600}
+    assert result.stdout.strip() == state_line(status) + ", down 435811934 Hz, up 145949721 Hz"
+    assert json.loads(raw.stdout) == status
+
+
+def test_cal_out_of_range_prints_the_field_error() -> None:
+    detail = [
+        {"field": "body.cal_down_hz", "message": "Input should be less than or equal to 50000"}
+    ]
+    with respx.mock:
+        respx.patch(f"{BASE}/track/calibration").respond(422, json={"detail": detail})
+        result = runner.invoke(app, ["cal", "--down", "60000", "--up", "0"])
+    assert result.exit_code == 1
+    assert "error: body.cal_down_hz: Input should be less than or equal to 50000" in result.stderr
+
+
+def test_cal_requires_both_offsets() -> None:
+    result = runner.invoke(app, ["cal", "--down", "700"])
+    assert result.exit_code == 2
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--up" in plain
 
 
 def make_record(outcome: str | None, reason: str | None) -> dict[str, Any]:

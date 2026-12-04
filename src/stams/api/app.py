@@ -24,10 +24,10 @@ from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
 from stams.predict.observer import LocationUnset
-from stams.service import PassNotFound, Service
+from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.station.station import PttForbidden
 from stams.station.supervisor import DeviceUnavailable
-from stams.tracker.status import TrackBusy
+from stams.tracker.status import TrackBusy, TrackIdle
 
 _LOG = logging.getLogger("stams.api")
 
@@ -121,7 +121,9 @@ def create_app(service: Service) -> FastAPI:
     app.add_exception_handler(DeviceUnavailable, _conflict)
     app.add_exception_handler(LocationUnset, _location_unset)
     app.add_exception_handler(TrackBusy, _conflict)
+    app.add_exception_handler(TrackIdle, _conflict)
     app.add_exception_handler(PassNotFound, _not_found)
+    app.add_exception_handler(TransponderNotFound, _not_found)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(CommandRejected, _rejected)
     modules = (

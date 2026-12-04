@@ -21,6 +21,7 @@ from stams.drivers.rotator import AzEl
 from stams.drivers.sim_radio import SimRadio
 from stams.drivers.sim_rotator import SimRotator
 from stams.errors import ConfigError
+from stams.station.roles import Selection
 from stams.station.station import PttForbidden, Station
 from tests.station.test_roles import make_transponder
 
@@ -351,3 +352,32 @@ async def test_station_rotator_for_is_none_without_a_rotator():
     settings.devices = settings.devices[:1]
     station = Station(lambda: settings, RADIOS, ROTATORS)
     assert station.rotator_for(_satellite({})) is None
+
+
+def test_assignment_for_gives_vfos_by_roles_held():
+    station = Station(make_settings, RADIOS, ROTATORS)
+    both = Selection(
+        uplink="a", downlink_primary="a", downlink_followers=["b"], rotator=None, reasons=[]
+    )
+    assert {n: (a.roles, a.vfos) for n, a in station.assignment_for(both).items()} == {
+        "a": ([Role.DOWNLINK, Role.UPLINK], {Role.DOWNLINK: Vfo.MAIN, Role.UPLINK: Vfo.SUB}),
+        "b": ([Role.DOWNLINK], {Role.DOWNLINK: Vfo.CURRENT}),
+    }
+    split = Selection(
+        uplink="up", downlink_primary="down", downlink_followers=[], rotator="g5500", reasons=[]
+    )
+    assert {n: (a.roles, a.vfos) for n, a in station.assignment_for(split).items()} == {
+        "down": ([Role.DOWNLINK], {Role.DOWNLINK: Vfo.CURRENT}),
+        "up": ([Role.UPLINK], {Role.UPLINK: Vfo.CURRENT}),
+    }
+    follower_uplink = Selection(
+        uplink="b", downlink_primary="a", downlink_followers=["b"], rotator=None, reasons=[]
+    )
+    assert station.assignment_for(follower_uplink)["b"].vfos == {
+        Role.DOWNLINK: Vfo.MAIN,
+        Role.UPLINK: Vfo.SUB,
+    }
+    none = Selection(
+        uplink=None, downlink_primary=None, downlink_followers=[], rotator=None, reasons=[]
+    )
+    assert station.assignment_for(none) == {}

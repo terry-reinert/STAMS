@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from stams.drivers.radio import FrequencyRange, Role
+from stams.drivers.radio import FrequencyRange, Mode, Role
 from stams.errors import ConfigError
 
 
@@ -63,6 +63,9 @@ class RolesConfig(_StrictModel):
     preference: dict[Role, list[str]] = Field(default_factory=dict)
 
 
+MAX_CALIBRATION_HZ = 50_000
+
+
 class TransponderOverride(_StrictModel):
     """Operator changes to one transponder, keyed by its UUID."""
 
@@ -79,6 +82,9 @@ class TransponderOverride(_StrictModel):
     subtone_hz: float | None = None
     callsign: str | None = None
     status: Literal["active", "inactive", "invalid"] | None = None
+    cal_down_hz: int | None = Field(default=None, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+    cal_up_hz: int | None = Field(default=None, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+    retune_threshold_hz: int | None = Field(default=None, gt=0)
 
     @field_validator("uplink_high_hz", "downlink_high_hz")
     @classmethod
@@ -100,8 +106,8 @@ class SatelliteConfig(_StrictModel):
     min_elevation_deg: float = 10.0
     default_transponder: str | None = None
     transponders: list[TransponderOverride] = Field(default_factory=list)
-    cal_down_hz: int = 0
-    cal_up_hz: int = 0
+    cal_down_hz: int = Field(default=0, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+    cal_up_hz: int = Field(default=0, ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
     device_overrides: dict[Role, str] = Field(default_factory=dict)
 
 
@@ -164,6 +170,64 @@ def deadband_for(config: TrackerConfig, elevation_deg: float) -> float:
     return max(applicable, key=lambda b: b.min_elevation_deg).deadband_deg
 
 
+class TuningMode(StrEnum):
+    """Which radio links Doppler correction retunes."""
+
+    FULL = "full"
+    DOWNLINK_ONLY = "downlink_only"
+    UPLINK_ONLY = "uplink_only"
+    OFF = "off"
+
+    @property
+    def sends_down(self) -> bool:
+        """Whether this mode retunes the downlink."""
+        return self in {TuningMode.FULL, TuningMode.DOWNLINK_ONLY}
+
+    @property
+    def sends_up(self) -> bool:
+        """Whether this mode retunes the uplink."""
+        return self in {TuningMode.FULL, TuningMode.UPLINK_ONLY}
+
+
+class MasterDial(StrEnum):
+    """Which link an operator's dial turn drives."""
+
+    DOWNLINK = "downlink"
+    UPLINK = "uplink"
+    BOTH = "both"
+
+
+class RetuneThresholds(_StrictModel):
+    """Largest frequency error in hertz left uncorrected, per mode group; more retunes."""
+
+    ssb_hz: int = Field(default=50, gt=0)
+    cw_hz: int = Field(default=50, gt=0)
+    fm_hz: int = Field(default=500, gt=0)
+    digital_hz: int = Field(default=20, gt=0)
+
+    def for_mode(self, mode: Mode) -> int:
+        """Return the threshold for the group a mode belongs to."""
+        match mode:
+            case Mode.LSB | Mode.USB:
+                return self.ssb_hz
+            case Mode.CW | Mode.CWR:
+                return self.cw_hz
+            case Mode.FM | Mode.AM:
+                return self.fm_hz
+            case Mode.DATA:
+                return self.digital_hz
+
+
+class DopplerConfig(_StrictModel):
+    """Doppler correction behavior while a pass is tracked."""
+
+    tuning: TuningMode = TuningMode.FULL
+    master_dial: MasterDial = MasterDial.DOWNLINK
+    intent_threshold_hz: int = Field(default=20, gt=0)
+    retune: RetuneThresholds = Field(default_factory=RetuneThresholds)
+    radio_retry_seconds: float = Field(default=10.0, gt=0)
+
+
 class ServerConfig(_StrictModel):
     """HTTP server settings."""
 
@@ -188,6 +252,7 @@ class Settings(_StrictModel):
     sources: list[SourceConfig] = Field(default_factory=list)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
+    doppler: DopplerConfig = Field(default_factory=DopplerConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     ptt_policy: PttPolicy = PttPolicy.NEVER
     tick_rate_hz: float = Field(default=1.0, gt=0, le=5)

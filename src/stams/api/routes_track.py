@@ -3,10 +3,11 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Query, Response
-from pydantic import AwareDatetime, BaseModel
+from pydantic import AwareDatetime, BaseModel, Field
 
 from stams.api.deps import ServiceDep
 from stams.api.schemas import error_responses
+from stams.config import MAX_CALIBRATION_HZ
 from stams.drivers.rotator import AzEl
 from stams.tracker.history import PassRecord
 from stams.tracker.status import TrackStatus
@@ -29,6 +30,39 @@ class TrackRequest(BaseModel):
     aos: AwareDatetime | None = None
 
 
+class TrackStart(TrackRequest):
+    """Choose a pass of a satellite and the transponder to work.
+
+    Attributes:
+        transponder: Uuid of the transponder to tune the radios to; omit it for the
+            satellite's default transponder.
+    """
+
+    transponder: str | None = None
+
+
+class DialRequest(BaseModel):
+    """Move the satellite-frame downlink of the running track.
+
+    Attributes:
+        f_down_sat_hz: New satellite-frame downlink in hertz, greater than 0.
+    """
+
+    f_down_sat_hz: int = Field(gt=0)
+
+
+class CalibrationRequest(BaseModel):
+    """Radio offsets for the running track's transponder.
+
+    Attributes:
+        cal_down_hz: Offset in hertz added to the receive frequency, at most 50 kHz either way.
+        cal_up_hz: Offset in hertz added to the transmit frequency, at most 50 kHz either way.
+    """
+
+    cal_down_hz: int = Field(ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+    cal_up_hz: int = Field(ge=-MAX_CALIBRATION_HZ, le=MAX_CALIBRATION_HZ)
+
+
 @router.get("/track")
 async def get_track(service: ServiceDep) -> TrackStatus:
     """Return what the tracker is doing; ``state`` is ``idle`` before the first track."""
@@ -36,13 +70,35 @@ async def get_track(service: ServiceDep) -> TrackStatus:
 
 
 @router.post("/track", status_code=201, responses=error_responses(404, 409))
-async def start_track(service: ServiceDep, request: TrackRequest) -> TrackStatus:
-    """Track one pass of a satellite with its rotator.
+async def start_track(service: ServiceDep, request: TrackStart) -> TrackStatus:
+    """Track one pass of a satellite with its rotator, Doppler-tuning its radios.
 
-    Answers 404 for an unknown satellite or pass, and 409 while a track is running or
-    the station location is not set.
+    Answers 404 for an unknown satellite, pass, or transponder, and 409 while a track
+    is running or the station location is not set.
     """
-    return await service.start_track(request.norad_id, request.aos)
+    return await service.start_track(request.norad_id, request.aos, request.transponder)
+
+
+@router.patch("/track/dial", responses=error_responses(409))
+async def set_dial(service: ServiceDep, request: DialRequest) -> TrackStatus:
+    """Move the running track's satellite-frame downlink; the radios follow next tick.
+
+    Answers 409 when no track is running, the pass is over, or the running track tunes
+    no radios, and 422 when the frequency is more than 50 kHz outside the transponder's
+    downlink.
+    """
+    return await service.set_dial(request.f_down_sat_hz)
+
+
+@router.patch("/track/calibration", responses=error_responses(409))
+async def set_calibration(service: ServiceDep, request: CalibrationRequest) -> TrackStatus:
+    """Save radio offsets for the running track's transponder and apply them next tick.
+
+    The offsets are stored in ``stams.toml`` as the transponder's override. Answers 409
+    when no track is running, the pass is over, or the running track tunes no radios,
+    and 422 for an offset beyond 50 kHz either way.
+    """
+    return await service.set_calibration(request.cal_down_hz, request.cal_up_hz)
 
 
 @router.delete("/track", status_code=204)

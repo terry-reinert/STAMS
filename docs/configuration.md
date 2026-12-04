@@ -125,9 +125,11 @@ A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique
 and each `driver` must be an installed plugin; the server refuses to start otherwise.
 
-The bundled drivers are `sim`, available as both a radio and a rotator, `hamlib_rot`,
-a rotator reached through a Hamlib `rotctld` daemon, and `gs232`, a rotator on a
-GS-232A or GS-232B serial controller. Run
+The bundled drivers are `sim`, available as both a radio and a rotator, `hamlib_net`,
+a radio reached through a Hamlib `rigctld` daemon or an SDR application that answers
+its protocol, `icom_civ`, an Icom radio on a CI-V serial port, `hamlib_rot`, a
+rotator reached through a Hamlib `rotctld` daemon, and
+`gs232`, a rotator on a GS-232A or GS-232B serial controller. Run
 `GET /api/v1/schema/drivers` for the settings of every installed driver.
 
 Simulated radio settings:
@@ -136,6 +138,98 @@ Simulated radio settings:
 | --- | --- | --- |
 | `full_duplex` | `true` | Whether the radio can transmit and receive at once |
 | `coverage_mhz` | `[[144, 148], [430, 450]]` | Tunable `[low, high]` ranges in MHz |
+
+`hamlib_net` radio settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `host` | `127.0.0.1` | Host running the daemon or the application |
+| `port` | unset | TCP port, 1 to 65535; unset means `7356` for `gqrx` and `4532` otherwise |
+| `timeout_s` | `2.0` | Timeout for each connect and each request, greater than 0 |
+| `profile` | `"hamlib"` | `"hamlib"` for `rigctld`, `"sdrpp"` for SDR++, `"gqrx"` for GQRX, `"sdroxide"` for SDRoxide |
+| `full_duplex` | `false` | Whether the radio can transmit and receive at once |
+| `coverage_mhz` | `[[0.1, 6000]]` | Tunable `[low, high]` ranges in MHz; set it to the radio's bands |
+
+The `sdrpp` and `gqrx` profiles are receivers: they cover the downlink only, offer
+the FM, AM, USB, LSB, and CW modes, have no PTT or subtone, and are never chosen for
+the uplink. See `docs/drivers.md` for the commands each profile sends.
+
+A rig behind `rigctld`, transmitting and receiving at once on two bands:
+
+```toml
+[[devices]]
+name = "ic9100"
+driver = "hamlib_net"
+roles = ["uplink", "downlink"]
+
+[devices.settings]
+host = "127.0.0.1"
+port = 4532
+profile = "hamlib"
+full_duplex = true
+coverage_mhz = [[144, 148], [430, 450]]
+```
+
+SDR++ following the downlink as a second receiver. Its rigctl server is set to port
+4534 here, since `rigctld` above holds 4532 and `rotctld` usually holds 4533:
+
+```toml
+[[devices]]
+name = "sdrpp"
+driver = "hamlib_net"
+roles = ["downlink"]
+
+[devices.settings]
+profile = "sdrpp"
+port = 4534
+```
+
+A downlink receiver that is not the primary downlink is tuned as a follower.
+
+`icom_civ` radio settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `port` | required | Serial device path, or a serialx URL such as `socket://host:port` |
+| `baudrate` | `19200` | Serial speed, greater than 0; must match the radio's CI-V baud rate |
+| `model` | `"ic9100"` | `"ic9100"`, `"ic7410"`, or `"generic"` |
+| `address` | unset | CI-V address, `0x01` to `0xDF`; unset means `0x7C` for `ic9100` and `generic`, `0x80` for `ic7410` |
+| `timeout_s` | `0.5` | Time allowed for each reply, greater than 0 |
+| `filter` | `1` | IF filter, `1`, `2`, or `3`, sent with every mode change |
+
+The model sets coverage: `ic9100` covers 1.8 to 54, 144 to 148, and 430 to 450 MHz and
+transmits and receives at once in satellite mode; `ic7410` covers 1.8 to 54 MHz, and
+`generic` covers 0.1 to 60 MHz and has no data mode and no subtone. Narrow it further
+with `coverage`. See `docs/drivers.md` for the frames each call sends.
+
+An IC-9100 holding both roles, receiving on MAIN and transmitting on SUB in satellite
+mode:
+
+```toml
+[[devices]]
+name = "ic9100"
+driver = "icom_civ"
+roles = ["uplink", "downlink"]
+
+[devices.settings]
+port = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_IC-9100_02010101-if00-port0"
+model = "ic9100"
+```
+
+An IC-7410 as the uplink for a 10 m pass, such as a satellite with a 29 MHz uplink,
+with the downlink on another receiver. `coverage` limits it to the 10 m band:
+
+```toml
+[[devices]]
+name = "ic7410"
+driver = "icom_civ"
+roles = ["uplink"]
+coverage = { uplink = [{ low_hz = 28_000_000, high_hz = 29_700_000 }] }
+
+[devices.settings]
+port = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_IC-7410_02010101-if00-port0"
+model = "ic7410"
+```
 
 Simulated rotator settings:
 
@@ -227,17 +321,24 @@ Operator settings for one satellite.
 | `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking. Accepted and saved for the scheduler, which is not built yet. Pass listings use their own minimum: `stams passes --min-el`, 0 by default. |
 | `default_transponder` | unset | UUID of the transponder to use. Otherwise the first active one with an uplink, then the first active one |
 | `transponders` | `[]` | Per-transponder overrides, below |
-| `cal_down_hz` | `0` | Downlink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
-| `cal_up_hz` | `0` | Uplink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
+| `cal_down_hz` | `0` | Downlink calibration offset in hertz, from -50000 to 50000. Added to the radio-frame downlink frequency after Doppler correction. A transponder's own `cal_down_hz` replaces this value for that transponder. |
+| `cal_up_hz` | `0` | Uplink calibration offset in hertz, from -50000 to 50000. Added to the radio-frame uplink frequency after Doppler correction. A transponder's own `cal_up_hz` replaces this value for that transponder. |
 | `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device that holds that role |
 
 A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
 `uplink_low_hz`, `uplink_high_hz`, `downlink_low_hz`, `downlink_high_hz`,
-`uplink_mode`, `downlink_mode`, `inverting`, `baud`, `subtone_hz`, `callsign`, and
-`status` (`"active"`, `"inactive"`, or `"invalid"`). Any value you set replaces what
-the sources report for that transponder. When both edges of a link are set, the low
+`uplink_mode`, `downlink_mode`, `inverting`, `baud`, `subtone_hz`, `callsign`,
+`status` (`"active"`, `"inactive"`, or `"invalid"`), `cal_down_hz`, `cal_up_hz`, and
+`retune_threshold_hz`. Any value you set replaces what the sources report for that
+transponder. When both edges of a link are set, the low
 edge must not exceed the high edge; a single frequency sets both edges to the same
 value.
+
+| Transponder key | Default | Meaning |
+| --- | --- | --- |
+| `cal_down_hz` | unset | Downlink calibration offset in hertz for this transponder, from -50000 to 50000; replaces the satellite's `cal_down_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
+| `cal_up_hz` | unset | Uplink calibration offset in hertz for this transponder, from -50000 to 50000; replaces the satellite's `cal_up_hz`. `stams cal` and `PATCH /api/v1/track/calibration` set it for the running transponder |
+| `retune_threshold_hz` | unset | Greater than 0. Retune threshold in hertz for this transponder; replaces the `[doppler.retune]` value for its mode |
 
 ## `[[sources]]`
 
@@ -288,6 +389,38 @@ track; a track already running keeps the values it started with.
 | `stall_deg` | `5.0` | Greater than 0. A rotator is stalled when its readback is more than `stall_deg` from the commanded position and has moved less than `stall_min_motion_deg` over `stall_seconds` |
 | `stall_min_motion_deg` | `1.0` | Greater than 0. Minimum motion in degrees over `stall_seconds` that counts as moving |
 | `stall_seconds` | `15.0` | Greater than 0. Length in seconds of the window over which motion is measured |
+
+## `[doppler]`
+
+Doppler correction settings, used while a pass is tracked. During a pass,
+`stams dial <hz>` or `PATCH /api/v1/track/dial` moves the satellite-frame downlink,
+and `stams cal --down HZ --up HZ` or `PATCH /api/v1/track/calibration` sets the radio
+offsets for the running transponder. The offsets are saved as that transponder's
+`cal_down_hz` and `cal_up_hz` under its `[[satellites]]` entry, which is created when
+missing. Both work from arming until LOS; once the rotator is parking they answer 409.
+A dial frequency must be greater than 0 and, for a transponder with downlink edges,
+within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
+answers 422 naming the field.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"`. With `"off"` STAMS leaves the radios alone during a pass: no role, mode, tone, or frequency commands are sent |
+| `master_dial` | `"downlink"` | Which link an operator's dial turn drives: `"downlink"`, `"uplink"`, or `"both"` |
+| `intent_threshold_hz` | `20` | Greater than 0. Smallest dial movement in hertz treated as an operator's intent to retune rather than drift |
+| `radio_retry_seconds` | `10.0` | Greater than 0. Seconds to wait before retrying a radio that refused or failed a command |
+
+### `[doppler.retune]`
+
+A radio is retuned only when its frequency is off by more than the threshold for its
+mode. Modes share four groups. A transponder's `retune_threshold_hz` replaces the
+group value for that transponder.
+
+| Key | Default | Modes | Meaning |
+| --- | --- | --- | --- |
+| `ssb_hz` | `50` | LSB, USB | Greater than 0 |
+| `cw_hz` | `50` | CW, CWR | Greater than 0 |
+| `fm_hz` | `500` | FM, AM | Greater than 0 |
+| `digital_hz` | `20` | DATA | Greater than 0 |
 
 ## Example
 

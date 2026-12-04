@@ -1,9 +1,11 @@
 """Tests for the pass tracker state machine."""
 
 import asyncio
+import contextlib
+import itertools
 import sqlite3
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,15 +14,32 @@ from typing import Any
 import pytest
 
 from stams.api.events import EventHub
-from stams.catalog.models import ElementSet, Satellite
+from stams.catalog.models import ElementSet, Satellite, Transponder
 from stams.catalog.omm import parse_omm_csv
-from stams.config import DeviceConfig, Location, SatelliteConfig, SchedulerConfig, Settings
+from stams.config import (
+    DeviceConfig,
+    DopplerConfig,
+    Location,
+    RetuneThresholds,
+    SatelliteConfig,
+    SchedulerConfig,
+    Settings,
+    TransponderOverride,
+    TuningMode,
+)
 from stams.db import open_db
+from stams.doppler.engine import Calibration
+from stams.doppler.frames import from_radio_downlink, to_radio_downlink, to_radio_uplink
+from stams.drivers.civ import decode_frequency, encode_frequency
 from stams.drivers.errors import CommandRejected
+from stams.drivers.hamlib_net import HamlibNetRadio
 from stams.drivers.health import DeviceState
-from stams.drivers.radio import Role
+from stams.drivers.icom_civ import IcomCivRadio
+from stams.drivers.radio import Role, Vfo
 from stams.drivers.rotator import AzEl
+from stams.drivers.sim_radio import SimRadio
 from stams.drivers.sim_rotator import SimRotator
+from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset, Observer
 from stams.predict.passes import Pass, find_passes
 from stams.predict.propagate import look_at, satellite_from_elements
@@ -28,7 +47,9 @@ from stams.station.station import Station
 from stams.tracker import track as track_module
 from stams.tracker.history import PassHistory
 from stams.tracker.path import PathMode
+from stams.tracker.status import TrackIdle
 from stams.tracker.tracker import TrackBusy, Tracker, TrackState, TrackStatus
+from tests.drivers.fakes import FakeCivRig, FakeHamlibDaemon
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "celestrak_amateur_sample.csv"
 STATION = Location(name="Boulder", latitude=40.015, longitude=-105.27, elevation_m=1655.0)
@@ -99,19 +120,56 @@ def observer() -> Observer:
     return Observer.from_location(STATION)
 
 
-def make_satellite(elements: ElementSet, overrides: dict[Role, str] | None = None) -> Satellite:
+UP_HZ = 145_850_000
+DOWN_HZ = 436_795_000
+FM_RETUNE_HZ = RetuneThresholds().fm_hz
+RADIO_RETRY_S = DopplerConfig().radio_retry_seconds
+
+
+def fm_transponder(uuid: str = "fm-1", down_hz: int = DOWN_HZ) -> Transponder:
+    return Transponder(
+        uuid=uuid,
+        norad_id=25544,
+        description="FM voice",
+        kind="transceiver",
+        uplink_low_hz=UP_HZ,
+        uplink_high_hz=UP_HZ,
+        downlink_low_hz=down_hz,
+        downlink_high_hz=down_hz,
+        uplink_mode="FM",
+        downlink_mode="FM",
+        inverting=False,
+        baud=None,
+        subtone_hz=67.0,
+        callsign=None,
+        status="active",
+        source="test",
+    )
+
+
+def make_satellite(
+    elements: ElementSet,
+    overrides: dict[Role, str] | None = None,
+    transponders: list[Transponder] | None = None,
+    config: SatelliteConfig | None = None,
+) -> Satellite:
     return Satellite(
         norad_id=25544,
         name="ISS (ZARYA)",
         elements=elements,
-        transponders=[],
-        config=SatelliteConfig(norad_id=25544, device_overrides=overrides or {}),
+        transponders=transponders or [],
+        config=config or SatelliteConfig(norad_id=25544, device_overrides=overrides or {}),
     )
 
 
 @pytest.fixture
 def satellite(elements) -> Satellite:
     return make_satellite(elements)
+
+
+@pytest.fixture
+def fm_satellite(elements) -> Satellite:
+    return make_satellite(elements, transponders=[fm_transponder()])
 
 
 @pytest.fixture
@@ -179,11 +237,41 @@ class Garbled(SimRotator):
         return None
 
 
-def make_settings(*, rotator: bool = True, park_at_los: bool = True, tick_hz: float = 1.0):
+RADIOS = [
+    DeviceConfig(
+        name="rig",
+        driver="sim_radio",
+        roles=[Role.UPLINK, Role.DOWNLINK],
+        settings={"full_duplex": True, "coverage_mhz": [(144, 148), (430, 450)]},
+    ),
+    DeviceConfig(
+        name="sdr",
+        driver="sim_radio",
+        roles=[Role.DOWNLINK],
+        settings={"full_duplex": False, "coverage_mhz": [(430, 440)]},
+    ),
+    DeviceConfig(
+        name="hf",
+        driver="sim_radio",
+        roles=[Role.UPLINK],
+        settings={"full_duplex": False, "coverage_mhz": [(1.8, 30)]},
+    ),
+]
+
+
+def make_settings(
+    *,
+    rotator: bool = True,
+    park_at_los: bool = True,
+    tick_hz: float = 1.0,
+    radios: bool = False,
+    doppler: DopplerConfig | None = None,
+):
     devices = [DeviceConfig(name=ROTOR, driver="sim", roles=[Role.ROTATOR])] if rotator else []
     return Settings(
-        devices=devices,
+        devices=devices + (RADIOS if radios else []),
         scheduler=SchedulerConfig(park_at_los=park_at_los),
+        doppler=doppler or DopplerConfig(),
         tick_rate_hz=tick_hz,
     )
 
@@ -241,6 +329,16 @@ class Rig:
         assert isinstance(device, SimRotator)
         return device
 
+    def radio(self, name: str) -> SimRadio:
+        device = self.station.supervisor(name).device
+        assert isinstance(device, SimRadio)
+        return device
+
+    def range_rate(self, satellite: Satellite) -> float:
+        assert satellite.elements is not None
+        sat = satellite_from_elements(satellite.elements)
+        return look_at(self.observer, sat, self.clock.now()).range_rate_m_s
+
     async def to_prepositioning(self, satellite: Satellite, p: Pass) -> None:
         await self.tracker.start(satellite, p)
         self.clock.set(p.aos - LEAD)
@@ -258,9 +356,19 @@ class Rig:
             await self.tick()
 
 
-@pytest.fixture
-async def rig(settings, driver_cls, clock, observer, tmp_path: Path) -> AsyncIterator[Rig]:
-    station = Station(lambda: settings, {}, {"sim": clocked(clock, driver_cls)})
+@contextlib.asynccontextmanager
+async def started_rig(  # noqa: PLR0913 - keyword-only driver registries
+    settings: Settings,
+    clock: FakeClock,
+    observer: Observer,
+    tmp_path: Path,
+    *,
+    radios: dict[str, type] | None = None,
+    driver_cls: type[SimRotator] = SimRotator,
+) -> AsyncGenerator[Rig]:
+    """Start a station with the sim radio plus ``radios``, and wire a tracker rig to it."""
+    registry = {"sim_radio": SimRadio, **(radios or {})}
+    station = Station(lambda: settings, registry, {"sim": clocked(clock, driver_cls)})
     await station.start()
     db = await open_db(tmp_path / "stams.db")
     hub = EventHub()
@@ -272,6 +380,12 @@ async def rig(settings, driver_cls, clock, observer, tmp_path: Path) -> AsyncIte
             await tracker.stop()
         await station.stop()
         await db.close()
+
+
+@pytest.fixture
+async def rig(settings, driver_cls, clock, observer, tmp_path: Path) -> AsyncIterator[Rig]:
+    async with started_rig(settings, clock, observer, tmp_path, driver_cls=driver_cls) as built:
+        yield built
 
 
 async def test_full_pass_prepositions_tracks_and_parks(rig, satellite, p):
@@ -617,11 +731,23 @@ async def test_status_dump_is_json(rig):
         command_count=3,
         reason=None,
         pass_id=7,
+        transponder_uuid="fm-1",
+        uplink="rig",
+        downlink="rig",
+        followers=["sdr"],
+        f_down_sat=DOWN_HZ,
+        f_up_sat=UP_HZ,
+        f_down_radio=DOWN_HZ + 9000,
+        f_up_radio=UP_HZ - 3000,
+        retune_count=4,
+        tuning=TuningMode.UPLINK_ONLY,
     )
     dumped = status.model_dump(mode="json")
     assert dumped["state"] == "tracking"
     assert dumped["path_mode"] == "flip"
     assert dumped["aos"] == "2026-12-01T20:00:00Z"
+    assert dumped["tuning"] == "uplink_only"
+    assert dumped["followers"] == ["sdr"]
     assert rig.tracker.status.model_dump(mode="json")["state"] == "idle"
 
 
@@ -629,10 +755,10 @@ async def test_restart_waits_for_the_previous_run_to_end(rig, satellite, p, pass
     finishing, release = asyncio.Event(), asyncio.Event()
     record_finish = rig.history.finish
 
-    async def slow_finish(*args: Any) -> None:
+    async def slow_finish(*args: Any, **kwargs: Any) -> None:
         finishing.set()
         await release.wait()
-        await record_finish(*args)
+        await record_finish(*args, **kwargs)
 
     rig.history.finish = slow_finish
     sleepers: list[asyncio.Task[Any] | None] = []
@@ -728,9 +854,9 @@ async def test_preposition_waits_for_a_start_in_progress(rig, satellite, p, pass
     release = asyncio.Event()
     record_start = rig.history.start
 
-    async def slow_start(*args: Any) -> int:
+    async def slow_start(*args: Any, **kwargs: Any) -> int:
         await release.wait()
-        return await record_start(*args)
+        return await record_start(*args, **kwargs)
 
     rig.history.start = slow_start
     starting = asyncio.create_task(rig.tracker.start(satellite, p))
@@ -838,7 +964,7 @@ async def test_pass_sampling_runs_off_the_event_loop(rig, satellite, p, monkeypa
     assert threading.main_thread() not in threads
 
 
-async def fail_history_write(*_: Any) -> None:
+async def fail_history_write(*_: Any, **__: Any) -> None:
     raise sqlite3.OperationalError("disk I/O error")
 
 
@@ -916,3 +1042,655 @@ async def test_flip_pass_with_an_elevation_offset_runs_to_done(rig, satellite, p
     assert tracker.status.reason == "parked"
     record = (await rig.history.recent())[0]
     assert record.outcome == "completed"
+
+
+RADIO_SETTINGS = make_settings(radios=True)
+
+
+def set_frequencies(radio: SimRadio) -> list[str]:
+    return [c for c in radio.commands if c.startswith("set_frequency")]
+
+
+def main_frequencies(radio: SimRadio) -> list[int]:
+    prefix = "set_frequency MAIN "
+    return [int(c.removeprefix(prefix)) for c in radio.commands if c.startswith(prefix)]
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_pass_configures_radios_before_prepositioning_and_tunes_each_tick(
+    rig, fm_satellite, p
+):
+    tracker, rig_radio, sdr = rig.tracker, rig.radio("rig"), rig.radio("sdr")
+    status = await tracker.start(fm_satellite, p)
+    assert (status.transponder_uuid, status.uplink, status.downlink) == ("fm-1", "rig", "rig")
+    assert status.followers == ["sdr"]
+    assert status.tuning is TuningMode.FULL
+    assert (status.f_down_sat, status.f_down_radio, status.retune_count) == (None, None, 0)
+    assert rig_radio.commands == []
+
+    rig.clock.set(p.aos - LEAD)
+    await rig.tick()
+    rr = rig.range_rate(fm_satellite)
+    down, up = to_radio_downlink(DOWN_HZ, rr), to_radio_uplink(UP_HZ, rr)
+    assert rig_radio.commands == [
+        "configure downlink=MAIN uplink=SUB",
+        "set_mode MAIN FM",
+        "set_mode SUB FM",
+        "set_subtone 67.0",
+        f"set_frequency MAIN {down}",
+        f"set_frequency SUB {up}",
+    ]
+    assert sdr.commands == [
+        "configure downlink=CURRENT",
+        "set_mode CURRENT FM",
+        f"set_frequency CURRENT {down}",
+    ]
+    assert rig.radio("hf").commands == []
+    status = tracker.status
+    assert (status.f_down_sat, status.f_up_sat) == (DOWN_HZ, UP_HZ)
+    assert (status.f_down_radio, status.f_up_radio, status.retune_count) == (down, up, 3)
+
+    rig.clock.set(p.aos)
+    await rig.tick()
+    tracked = 0
+    while rig.clock.now() + SECOND < p.los:
+        await rig.tick_every_second(1)
+        status = tracker.status
+        assert status.state is TrackState.TRACKING and status.look is not None
+        expected = to_radio_downlink(DOWN_HZ, status.look.range_rate_m_s)
+        assert status.f_down_radio == expected
+        main = await rig_radio.get_frequency(Vfo.MAIN)
+        assert abs(main - expected) <= FM_RETUNE_HZ
+        assert await sdr.get_frequency(Vfo.CURRENT) == main
+        tracked += 1
+    assert tracked > 100
+    while tracker.status.state in {TrackState.TRACKING, TrackState.PARKING}:
+        await rig.tick_every_second(1)
+
+    status = tracker.status
+    assert status.state is TrackState.DONE
+    assert [c for c in rig_radio.commands if c.startswith("configure")] == [
+        "configure downlink=MAIN uplink=SUB"
+    ]
+    sent = len(set_frequencies(rig_radio)) + len(set_frequencies(sdr))
+    assert status.retune_count == sent > 10
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.retune_count) == ("completed", status.retune_count)
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_dial_turn_on_primary_moves_uplink(rig, fm_satellite, p):
+    tracker, rig_radio = rig.tracker, rig.radio("rig")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos + timedelta(minutes=2))
+    await rig.tick()
+    main = await rig_radio.get_frequency(Vfo.MAIN)
+    mains_sent = [c for c in rig_radio.commands if c.startswith("set_frequency MAIN")]
+
+    rig_radio.turn_dial(Vfo.MAIN, 2000)
+    await rig.tick()
+
+    status = tracker.status
+    assert status.look is not None
+    rr = status.look.range_rate_m_s
+    assert status.f_down_sat == from_radio_downlink(main + 2000, rr)
+    assert status.f_down_sat == pytest.approx(DOWN_HZ + 2000, abs=1)
+    assert status.f_up_sat == UP_HZ + (status.f_down_sat - DOWN_HZ)
+    assert rig_radio.commands[-1] == f"set_frequency SUB {to_radio_uplink(status.f_up_sat, rr)}"
+    assert [c for c in rig_radio.commands if c.startswith("set_frequency MAIN")] == mains_sent
+    assert status.f_down_radio is not None
+    assert abs(status.f_down_radio - (main + 2000)) <= 1
+    assert await rig.radio("sdr").get_frequency(Vfo.CURRENT) == status.f_down_radio
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.UPLINK_ONLY))],
+)
+async def test_dial_turn_leaves_followers_alone_when_the_downlink_is_not_tuned(
+    rig, fm_satellite, p
+):
+    tracker, rig_radio = rig.tracker, rig.radio("rig")
+    await rig_radio.set_frequency(Vfo.MAIN, DOWN_HZ)
+    rig_radio.commands.clear()
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos + timedelta(minutes=2))
+    await rig.tick()
+    await rig.tick()
+    rig_radio.turn_dial(Vfo.MAIN, 2000)
+    await rig.tick()
+
+    assert tracker.status.look is not None
+    rr = tracker.status.look.range_rate_m_s
+    assert tracker.status.f_down_sat == from_radio_downlink(DOWN_HZ + 2000, rr)
+    assert set_frequencies(rig.radio("sdr")) == []
+    assert all(c.startswith("set_frequency SUB") for c in set_frequencies(rig_radio))
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_radio_refusal_alerts_once_and_keeps_tracking(rig, fm_satellite, p, caplog):
+    tracker, sdr = rig.tracker, rig.radio("sdr")
+    attempts: list[datetime] = []
+
+    async def refuse(vfo: Vfo, hz: int) -> None:
+        attempts.append(rig.clock.now())
+        raise CommandRejected(f"{vfo.name} frequency {hz} Hz is outside coverage")
+
+    sdr.set_frequency = refuse
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos - timedelta(seconds=15))
+    await rig.tick()
+
+    assert len(attempts) == 1
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert len(alerts) == 1
+    assert alerts[0]["device"] == "sdr" and alerts[0]["norad_id"] == 25544
+    assert alerts[0]["reason"].startswith("sdr: CURRENT frequency ")
+    assert "sdr" in caplog.text and "outside coverage" in caplog.text
+    assert len(set_frequencies(rig.radio("rig"))) == 2
+
+    await rig.tick_every_second(int(RADIO_RETRY_S) - 1)
+    assert len(attempts) == 1
+    await rig.tick_every_second(1)
+    assert len(attempts) == 2
+    await rig.tick_every_second(30)
+
+    assert tracker.status.state is TrackState.TRACKING
+    assert len(rig.events.of("track.alert")) == 1
+    gaps = [later - earlier for earlier, later in itertools.pairwise(attempts)]
+    assert len(attempts) == 5
+    assert all(gap == timedelta(seconds=RADIO_RETRY_S) for gap in gaps)
+    assert tracker.status.look is not None
+    expected = to_radio_downlink(DOWN_HZ, tracker.status.look.range_rate_m_s)
+    assert abs(await rig.radio("rig").get_frequency(Vfo.MAIN) - expected) <= FM_RETUNE_HZ
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_failed_primary_is_retuned_after_the_retry_interval(rig, fm_satellite, p):
+    tracker, rig_radio, sdr = rig.tracker, rig.radio("rig"), rig.radio("sdr")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.max_time)
+    await rig.tick()
+    mains = len(main_frequencies(rig_radio))
+    sdr_sends = len(set_frequencies(sdr))
+    await rig.station.supervisor("rig").stop()
+
+    await rig.tick_every_second(4 * int(RADIO_RETRY_S))
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert [a["device"] for a in alerts] == ["rig"]
+    assert "device is disconnected" in alerts[0]["reason"]
+    assert tracker.status.state is TrackState.TRACKING
+    assert len(set_frequencies(sdr)) > sdr_sends
+    assert len(main_frequencies(rig_radio)) == mains
+
+    await rig.station.supervisor("rig").start()
+    await rig.tick_every_second(1)
+    assert tracker.status.look is not None
+    expected = to_radio_downlink(DOWN_HZ, tracker.status.look.range_rate_m_s)
+    assert main_frequencies(rig_radio)[mains:] == [expected]
+    assert await sdr.get_frequency(Vfo.CURRENT) == expected
+    assert len(rig.events.of("track.alert")) == 1
+
+
+def configures(radio: SimRadio) -> list[str]:
+    return [c for c in radio.commands if c.startswith("configure")]
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+@pytest.mark.parametrize(("refused", "other"), [("rig", "sdr"), ("sdr", "rig")])
+async def test_failed_configure_is_retried_after_the_retry_interval(
+    rig, fm_satellite, p, refused, other
+):
+    tracker, failing, working = rig.tracker, rig.radio(refused), rig.radio(other)
+    configured = failing.configure
+    refusals = [CommandRejected(f"{refused}: sat mode refused")]
+
+    async def configure_once_refused(assignment: Any) -> None:
+        if refusals:
+            raise refusals.pop()
+        await configured(assignment)
+
+    failing.configure = configure_once_refused
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos - LEAD)
+    await rig.tick()
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    reason = f"{refused}: sat mode refused"
+    assert alerts == [{"reason": reason, "device": refused, "norad_id": 25544}]
+    assert failing.commands == []
+    assert len(configures(working)) == 1
+    assert working.commands[0].startswith("configure")
+    assert set_frequencies(working) != []
+
+    await rig.tick_every_second(int(RADIO_RETRY_S) - 1)
+    assert failing.commands == []
+    await rig.tick_every_second(1)
+    assert len(configures(failing)) == 1
+    assert failing.commands[0].startswith("configure")
+    assert set_frequencies(failing) != []
+    assert len(configures(working)) == 1
+    assert len(rig.events.of("track.alert")) == 1
+    assert tracker.status.state is TrackState.PREPOSITIONING
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_radio_removed_mid_pass_is_alerted_and_the_pass_goes_on(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    without_sdr = rig.settings.model_copy(
+        update={"devices": [d for d in rig.settings.devices if d.name != "sdr"]}
+    )
+    candidate = Station(lambda: without_sdr, {"sim_radio": SimRadio}, {"sim": clocked(rig.clock)})
+    await rig.station.replace_devices(candidate)
+    rig.settings = without_sdr
+
+    await rig.tick_every_second(60)
+
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert [a["device"] for a in alerts] == ["sdr"]
+    assert alerts[0]["reason"].startswith("sdr: unknown device 'sdr'; configured: [")
+    assert tracker.status.state is TrackState.TRACKING
+    assert tracker.status.look is not None
+    expected = to_radio_downlink(DOWN_HZ, tracker.status.look.range_rate_m_s)
+    main = await rig.radio("rig").get_frequency(Vfo.MAIN)
+    assert abs(main - expected) <= FM_RETUNE_HZ
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_removed_primary_is_alerted_and_the_pass_goes_on(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    rig.station.devices = [s for s in rig.station.devices if s.name != "rig"]
+
+    await rig.tick_every_second(30)
+
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert [a["device"] for a in alerts] == ["rig"]
+    assert tracker.status.state is TrackState.TRACKING
+    assert tracker.status.command_count > 0
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_pass_without_transponder_tracks_rotator_only(rig, satellite, p):
+    tracker = rig.tracker
+    status = await tracker.start(satellite, p)
+    assert (status.transponder_uuid, status.uplink, status.downlink) == (None, None, None)
+    assert (status.followers, status.retune_count) == ([], 0)
+    rig.clock.set(p.aos - LEAD)
+    await rig.tick()
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(30)
+
+    status = tracker.status
+    assert status.state is TrackState.TRACKING and status.command_count > 0
+    assert (status.f_down_sat, status.f_up_sat, status.f_down_radio, status.f_up_radio) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
+    with pytest.raises(TrackIdle, match="no transponder"):
+        tracker.set_dial(DOWN_HZ)
+    await tracker.stop()
+    record = (await rig.history.recent())[0]
+    assert (record.transponder_uuid, record.retune_count) == (None, None)
+    assert record.devices == {"rotator": ROTOR}
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_set_dial_and_calibration_apply_on_next_tick(rig, fm_satellite, p):
+    tracker = rig.tracker
+    with pytest.raises(TrackIdle, match="no track is running"):
+        tracker.set_dial(DOWN_HZ)
+    with pytest.raises(TrackIdle, match="no track is running"):
+        tracker.set_calibration(Calibration(down_hz=100))
+    await rig.to_prepositioning(fm_satellite, p)
+    rr = rig.range_rate(fm_satellite)
+
+    tracker.set_dial(DOWN_HZ + 1000)
+    assert tracker.status.f_down_sat == DOWN_HZ
+    await rig.tick()
+    status = tracker.status
+    assert (status.f_down_sat, status.f_up_sat) == (DOWN_HZ + 1000, UP_HZ + 1000)
+    assert status.f_down_radio == to_radio_downlink(DOWN_HZ + 1000, rr)
+    assert rig.radio("rig").commands[-2:] == [
+        f"set_frequency MAIN {to_radio_downlink(DOWN_HZ + 1000, rr)}",
+        f"set_frequency SUB {to_radio_uplink(UP_HZ + 1000, rr)}",
+    ]
+
+    tracker.set_calibration(Calibration(down_hz=700, up_hz=-600))
+    assert tracker.status.f_down_radio == to_radio_downlink(DOWN_HZ + 1000, rr)
+    await rig.tick()
+    status = tracker.status
+    assert status.f_down_radio == to_radio_downlink(DOWN_HZ + 1000, rr) + 700
+    assert status.f_up_radio == to_radio_uplink(UP_HZ + 1000, rr) - 600
+    assert rig.radio("rig").commands[-1] == f"set_frequency SUB {status.f_up_radio}"
+
+    await tracker.stop()
+    with pytest.raises(TrackIdle, match="no track is running"):
+        tracker.set_dial(DOWN_HZ)
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_dial_more_than_50_khz_outside_the_downlink_is_refused(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await rig.to_prepositioning(fm_satellite, p)
+    for hz in (DOWN_HZ + 50_001, DOWN_HZ - 50_001):
+        with pytest.raises(ConfigError) as info:
+            tracker.set_dial(hz)
+        assert info.value.field == "body.f_down_sat_hz"
+    tracker.set_dial(DOWN_HZ - 50_000)
+    await rig.tick()
+    assert tracker.status.f_down_sat == DOWN_HZ - 50_000
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_dial_and_calibration_are_refused_once_the_pass_is_parking(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await rig.to_prepositioning(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick()
+    tracker.require_tuning()
+    rig.clock.set(p.los)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    with pytest.raises(TrackIdle, match="the pass is over"):
+        tracker.set_dial(DOWN_HZ)
+    with pytest.raises(TrackIdle, match="the pass is over"):
+        tracker.set_calibration(Calibration(down_hz=100))
+    with pytest.raises(TrackIdle, match="the pass is over"):
+        tracker.require_tuning()
+
+
+@pytest.mark.parametrize(
+    "settings", [make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.OFF))]
+)
+async def test_tuning_off_leaves_the_radios_alone(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await rig.to_prepositioning(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(60)
+
+    status = tracker.status
+    assert status.state is TrackState.TRACKING and status.tuning is TuningMode.OFF
+    assert status.f_down_radio is not None
+    assert status.retune_count == 0
+    assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_doppler_settings_are_snapshotted_at_start(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await tracker.start(fm_satellite, p)
+    rig.settings = make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.OFF))
+    rig.clock.set(p.aos - LEAD)
+    await rig.tick()
+    assert tracker.status.tuning is TuningMode.FULL
+    assert len(set_frequencies(rig.radio("rig"))) == 2
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_tuning_follows_the_settings_while_no_track_runs(rig, fm_satellite, p):
+    tracker = rig.tracker
+    assert tracker.status.tuning is TuningMode.FULL
+    rig.settings = make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.OFF))
+    assert tracker.status.tuning is TuningMode.OFF
+    await tracker.start(fm_satellite, p)
+    rig.settings = make_settings(radios=True, doppler=DopplerConfig(tuning=TuningMode.FULL))
+    assert tracker.status.tuning is TuningMode.OFF
+    await tracker.stop()
+    assert tracker.status.state is TrackState.ABORTED
+    assert tracker.status.tuning is TuningMode.FULL
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_history_records_transponder_devices_and_retunes(rig, fm_satellite, p):
+    tracker = rig.tracker
+    await rig.to_prepositioning(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(60)
+    await tracker.stop()
+
+    record = (await rig.history.recent())[0]
+    assert record.transponder_uuid == "fm-1"
+    assert record.devices == {
+        "rotator": ROTOR,
+        "uplink": "rig",
+        "downlink": "rig",
+        "follower:sdr": "sdr",
+    }
+    assert record.outcome == "aborted"
+    assert record.retune_count == tracker.status.retune_count > 3
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_named_transponder_is_tracked(rig, elements, p):
+    other = fm_transponder("fm-2", down_hz=437_800_000)
+    satellite = make_satellite(elements, transponders=[fm_transponder(), other])
+    await rig.tracker.start(satellite, p, transponder_uuid="fm-2")
+    status = rig.tracker.status
+    assert status.transponder_uuid == "fm-2"
+    rig.clock.set(p.aos - LEAD)
+    await rig.tick()
+    assert rig.tracker.status.f_down_sat == 437_800_000
+    assert (await rig.history.recent())[0].transponder_uuid == "fm-2"
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_unknown_transponder_is_a_key_error(rig, fm_satellite, p):
+    with pytest.raises(KeyError, match="no transponder nope for satellite 25544"):
+        await rig.tracker.start(fm_satellite, p, transponder_uuid="nope")
+    assert rig.tracker.status.state is TrackState.IDLE
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_calibration_comes_from_the_transponder_override_else_the_satellite(
+    rig, elements, observer, p
+):
+    config = SatelliteConfig(
+        norad_id=25544,
+        cal_down_hz=10,
+        cal_up_hz=20,
+        transponders=[TransponderOverride(uuid="fm-1", cal_down_hz=-5, retune_threshold_hz=5)],
+    )
+    satellite = make_satellite(elements, transponders=[fm_transponder()], config=config)
+    track = await track_module.prepare_track(observer, rig.station, rig.settings, satellite, p)
+    assert track.doppler is not None and track.radios is not None
+    assert track.transponder == fm_transponder()
+    assert track.doppler.calibration == Calibration(down_hz=-5, up_hz=20)
+    first = track.doppler.tick(-1000.0, down_readback=None, up_readback=None)
+    track.doppler.sent(first)
+    six_hz_closer = -1000.0 - 6 / DOWN_HZ * 299_792_458
+    nudged = track.doppler.tick(six_hz_closer, down_readback=None, up_readback=None)
+    assert nudged.f_down_radio - first.f_down_radio == 6
+    assert nudged.send_down
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_transponder_without_downlink_tracks_rotator_only(rig, elements, p):
+    uplink_only = fm_transponder("up-1").model_copy(
+        update={"downlink_low_hz": None, "downlink_high_hz": None}
+    )
+    satellite = make_satellite(elements, transponders=[uplink_only])
+    await rig.to_prepositioning(satellite, p)
+    status = rig.tracker.status
+    assert (status.transponder_uuid, status.uplink, status.f_down_radio) == ("up-1", None, None)
+    assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
+    record = (await rig.history.recent())[0]
+    assert (record.transponder_uuid, record.devices) == ("up-1", {"rotator": ROTOR})
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_preposition_skips_radio_selection(rig, fm_satellite, p, monkeypatch):
+    def broken_selection(*_: Any) -> None:
+        raise AssertionError("radio selection is not needed to preposition")
+
+    monkeypatch.setattr(rig.station, "selection_for", broken_selection)
+    target = await rig.tracker.preposition(fm_satellite, p)
+    assert target.azimuth_deg == pytest.approx(p.aos_azimuth_deg)
+    assert all(rig.radio(n).commands == [] for n in ("rig", "sdr", "hf"))
+
+
+TEN_METRE_UP_HZ = 29_410_000
+TWO_METRE_DOWN_HZ = 145_910_000
+
+
+def ten_metre_transponder() -> Transponder:
+    return Transponder(
+        uuid="lin-10m",
+        norad_id=25544,
+        description="10 m uplink linear",
+        kind="transponder",
+        uplink_low_hz=TEN_METRE_UP_HZ - 10_000,
+        uplink_high_hz=TEN_METRE_UP_HZ + 10_000,
+        downlink_low_hz=TWO_METRE_DOWN_HZ - 10_000,
+        downlink_high_hz=TWO_METRE_DOWN_HZ + 10_000,
+        uplink_mode="USB",
+        downlink_mode="USB",
+        inverting=False,
+        baud=None,
+        subtone_hz=None,
+        callsign=None,
+        status="active",
+        source="test",
+    )
+
+
+class TuningCivRig(FakeCivRig):
+    """A fake CI-V rig whose frequency reads answer what was last set on the selected VFO."""
+
+    def __init__(self, address: int) -> None:
+        super().__init__(address)
+        self._selected = 0x00
+        self._hz: dict[int, bytes] = {}
+
+    def _default_reply(self, request: bytes) -> bytes:
+        cmd = request[4]
+        if cmd == 0x07:
+            self._selected = request[5]
+        elif cmd == 0x05:
+            self._hz[self._selected] = request[5:10]
+        elif cmd == 0x03:
+            data = self._hz.get(self._selected, encode_frequency(TEN_METRE_UP_HZ))
+            return bytes((0xFE, 0xFE, 0xE0, self.address, 0x03)) + data + b"\xfd"
+        return super()._default_reply(request)
+
+
+def civ_frames(*hex_frames: str) -> list[bytes]:
+    return [bytes.fromhex(f"FEFE80E0{f}FD") for f in hex_frames]
+
+
+def civ_set_hz(frame: bytes) -> int | None:
+    return decode_frequency(frame[5:10]) if frame[4] == 0x05 else None
+
+
+async def test_ic7410_uplink_without_satellite_mode_is_configured_and_tuned(
+    clock, observer, elements, p, tmp_path
+):
+    civ = TuningCivRig(0x80)
+    await civ.start()
+    settings = Settings(
+        devices=[
+            DeviceConfig(name=ROTOR, driver="sim", roles=[Role.ROTATOR]),
+            DeviceConfig(
+                name="vhf",
+                driver="sim_radio",
+                roles=[Role.DOWNLINK],
+                settings={"full_duplex": False, "coverage_mhz": [(144, 148)]},
+            ),
+            DeviceConfig(
+                name="ic7410",
+                driver="icom_civ",
+                roles=[Role.UPLINK],
+                settings={"port": civ.url, "model": "ic7410", "timeout_s": 0.2},
+            ),
+        ]
+    )
+    satellite = make_satellite(elements, transponders=[ten_metre_transponder()])
+    try:
+        radios: dict[str, type] = {"icom_civ": IcomCivRadio}
+        async with started_rig(settings, clock, observer, tmp_path, radios=radios) as rig:
+            status = await rig.tracker.start(satellite, p)
+            assert (status.uplink, status.downlink) == ("ic7410", "vhf")
+            civ.received.clear()
+            rig.clock.set(p.aos - LEAD)
+            await rig.tick()
+            up = to_radio_uplink(TEN_METRE_UP_HZ, rig.range_rate(satellite))
+            assert civ.received == civ_frames(
+                "0700",
+                "060101",
+                "1A0600",
+                "0700",
+                "164200",
+                "0700",
+                "03",
+                "0700",
+                "05" + encode_frequency(up).hex(),
+            )
+            assert rig.radio("vhf").commands[:2] == [
+                "configure downlink=CURRENT",
+                "set_mode CURRENT USB",
+            ]
+
+            rig.clock.set(p.aos)
+            await rig.tick_every_second(30)
+            status = rig.tracker.status
+            assert status.state is TrackState.TRACKING
+            assert status.f_up_radio is not None
+            sent = [hz for hz in map(civ_set_hz, civ.received) if hz is not None]
+            assert len(sent) >= 2
+            assert abs(sent[-1] - status.f_up_radio) <= RetuneThresholds().ssb_hz
+            assert rig.events.of("track.alert") == []
+            assert rig.station.supervisor("ic7410").health.state is DeviceState.CONNECTED
+    finally:
+        await civ.stop()
+
+
+def data_transponder() -> Transponder:
+    return fm_transponder("data-1").model_copy(
+        update={"uplink_mode": "FSK", "downlink_mode": "BPSK", "subtone_hz": None}
+    )
+
+
+async def test_follower_lacking_the_data_mode_is_tuned_without_a_mode_command(
+    clock, observer, elements, p, tmp_path
+):
+    daemon = FakeHamlibDaemon()
+    daemon.accept_any_frequency = True
+    await daemon.start()
+    settings = Settings(
+        devices=[
+            DeviceConfig(name=ROTOR, driver="sim", roles=[Role.ROTATOR]),
+            RADIOS[0],
+            DeviceConfig(
+                name="sdr",
+                driver="hamlib_net",
+                roles=[Role.DOWNLINK],
+                settings={"port": daemon.port, "profile": "sdrpp", "coverage_mhz": [(430, 440)]},
+            ),
+        ]
+    )
+    satellite = make_satellite(elements, transponders=[data_transponder()])
+    try:
+        radios: dict[str, type] = {"hamlib_net": HamlibNetRadio}
+        async with started_rig(settings, clock, observer, tmp_path, radios=radios) as rig:
+            status = await rig.tracker.start(satellite, p)
+            assert (status.downlink, status.followers) == ("rig", ["sdr"])
+            rig.clock.set(p.aos - LEAD)
+            await rig.tick()
+            down = to_radio_downlink(DOWN_HZ, rig.range_rate(satellite))
+            assert "set_mode MAIN DATA" in rig.radio("rig").commands
+            assert daemon.received == [f"F {down}\n".encode()]
+
+            rig.clock.set(p.aos)
+            await rig.tick_every_second(10)
+            assert len(daemon.received) > 2
+            assert all(line.startswith(b"F ") for line in daemon.received)
+            assert rig.events.of("track.alert") == []
+    finally:
+        await daemon.stop()

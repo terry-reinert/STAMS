@@ -32,15 +32,17 @@ class PassRecord(BaseModel):
         id: Row id, assigned when the track starts.
         norad_id: Catalog number of the satellite.
         name: Satellite name.
-        transponder_uuid: Default transponder of the pass, if any.
-        devices: Device name per role used for the pass.
+        transponder_uuid: Transponder tuned during the pass, if any.
+        devices: Device name per role used for the pass; followers appear as
+            ``follower:<name>``.
         aos: Predicted acquisition of signal.
         los: Predicted loss of signal.
         max_elevation_deg: Predicted peak elevation.
         outcome: ``completed`` or ``aborted``; None while the track runs.
         outcome_reason: Why the track ended; None while it runs.
         command_count: Rotator commands sent; None while the track runs.
-        retune_count: Radio retunes sent; None until radios are tuned during passes.
+        retune_count: Radio retunes sent; None while the track runs or when the pass
+            tuned no radios.
     """
 
     id: int
@@ -74,12 +76,13 @@ class PassHistory:
         """Wrap a connection returned by ``stams.db.open_db``."""
         self._db = db
 
-    async def start(self, p: Pass, devices: dict[str, str]) -> int:
+    async def start(self, p: Pass, devices: dict[str, str], *, transponder_uuid: str | None) -> int:
         """Record that tracking of a pass has started.
 
         Args:
             p: The pass being tracked.
             devices: Device name per role used for the pass.
+            transponder_uuid: Transponder tuned during the pass, if any.
 
         Returns:
             The new record's id.
@@ -90,7 +93,7 @@ class PassHistory:
             (
                 p.norad_id,
                 p.name,
-                p.transponder_uuid,
+                transponder_uuid,
                 json.dumps(devices),
                 _encode_time(p.aos),
                 _encode_time(p.los),
@@ -103,7 +106,13 @@ class PassHistory:
         return cursor.lastrowid
 
     async def finish(
-        self, pass_id: int, outcome: str, reason: str | None, command_count: int
+        self,
+        pass_id: int,
+        outcome: str,
+        reason: str | None,
+        command_count: int,
+        *,
+        retune_count: int | None,
     ) -> None:
         """Record how a tracked pass ended.
 
@@ -112,13 +121,15 @@ class PassHistory:
             outcome: ``completed`` or ``aborted``.
             reason: Why the track ended.
             command_count: Rotator commands sent during the pass.
+            retune_count: Radio retunes sent during the pass, None when it tuned no radios.
 
         Raises:
             KeyError: No record has that id.
         """
         cursor = await self._db.execute(
-            "UPDATE passes SET outcome = ?, outcome_reason = ?, command_count = ? WHERE id = ?",
-            (outcome, reason, command_count, pass_id),
+            "UPDATE passes SET outcome = ?, outcome_reason = ?, command_count = ?, "
+            "retune_count = ? WHERE id = ?",
+            (outcome, reason, command_count, retune_count, pass_id),
         )
         await self._db.commit()
         if cursor.rowcount == 0:

@@ -158,7 +158,12 @@ class Radio(Protocol):
         ...
 
     async def configure(self, assignment: RoleAssignment) -> None:
-        """Prepare the radio for a pass with the given role assignment."""
+        """Prepare the radio for a pass with the given role assignment.
+
+        Does what the radio supports, such as switching satellite mode on or off, and
+        skips the rest: a radio without satellite mode sends nothing. Never raises
+        ``NotImplementedError``.
+        """
         ...
 
     def health(self) -> DeviceHealth:
