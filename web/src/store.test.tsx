@@ -267,3 +267,39 @@ it("reloads settings and devices when settings change", async () => {
   await waitFor(() => expect(callsTo(fetchMock, "/api/v1/settings")).toBe(2));
   expect(callsTo(fetchMock, "/api/v1/devices")).toBe(2);
 });
+
+it("leaves the station view as it was when a telemetry frame arrives", async () => {
+  stubSnapshot({ devices: [device("rig", "connected")] });
+  const views: unknown[] = [];
+  function Capture() {
+    views.push(useStation().state);
+    return null;
+  }
+  const connector = fakeConnector();
+  render(
+    <StationProvider connect={connector.connect}>
+      <Capture />
+    </StationProvider>,
+  );
+  await waitFor(() => expect(views.length).toBeGreaterThan(1));
+  const before = views.length;
+  const last = views.at(-1);
+  act(() =>
+    connector.options().onEvent({
+      type: "telemetry.frame",
+      time: "2026-12-03T00:00:00Z",
+      data: {
+        id: 1,
+        pass_id: null,
+        norad_id: null,
+        source: "s",
+        received_at: "",
+        raw_hex: "",
+        length: 0,
+        decoded: null,
+      },
+    }),
+  );
+  expect(views.length).toBe(before);
+  expect(views.at(-1)).toBe(last);
+});

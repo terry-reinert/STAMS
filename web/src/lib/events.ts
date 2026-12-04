@@ -25,6 +25,8 @@ export interface StationState {
   settingsVersion: number;
   scheduleVersion: number;
   connected: boolean;
+  /** Times the event socket came back after a drop. */
+  reconnects: number;
 }
 
 export const EMPTY_STATE: StationState = {
@@ -38,6 +40,7 @@ export const EMPTY_STATE: StationState = {
   settingsVersion: 0,
   scheduleVersion: 0,
   connected: false,
+  reconnects: 0,
 };
 
 type Reducer = (state: StationState, data: unknown) => StationState;

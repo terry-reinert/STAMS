@@ -39,6 +39,8 @@ it("lists frames newest first with time, satellite name, decoder, bytes, and hex
   const rows = screen.getAllByRole("row");
   const first = within(rows[1] as HTMLElement).getAllByRole("cell");
   expect(first.map((cell) => cell.textContent)).toEqual(["12:16:05", "ISS", "dec-b", "2", "ab cd"]);
+  expect(first[3]).toHaveClass("num");
+  expect(first[0]).toHaveClass("num");
   expect(within(rows[2] as HTMLElement).getByText("99999")).toBeInTheDocument();
   expect(screen.getByText("latest frames")).toBeInTheDocument();
 });

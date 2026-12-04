@@ -17,6 +17,7 @@ import type {
   Settings,
   SourceStatus,
   StationEvent,
+  TelemetryRecord,
   TrackStatus,
 } from "@/api/types";
 import { EMPTY_STATE, applyEvent } from "@/lib/events";
@@ -28,7 +29,8 @@ type Action =
   | { type: "event"; event: StationEvent }
   | { type: "snapshot"; snapshot: Snapshot }
   | { type: "track"; track: TrackStatus }
-  | { type: "connected"; connected: boolean };
+  | { type: "connected"; connected: boolean }
+  | { type: "reconnected" };
 
 interface Snapshot {
   track: TrackStatus;
@@ -78,11 +80,16 @@ function reduce(state: StationState, action: Action): StationState {
       return { ...state, track: action.track };
     case "connected":
       return { ...state, connected: action.connected };
+    case "reconnected":
+      return { ...state, reconnects: state.reconnects + 1 };
   }
 }
 
-/** The station state without the track, which changes on every tick and has `useTrack`. */
-export type StationView = Omit<StationState, "track">;
+/**
+ * The station state without the track and the frames, which change often and have `useTrack`
+ * and `useFrames`.
+ */
+export type StationView = Omit<StationState, "track" | "frames">;
 
 interface StationContext {
   state: StationView;
@@ -97,6 +104,7 @@ interface StationContext {
 
 const Context = createContext<StationContext | null>(null);
 const TrackContext = createContext<TrackStatus | null | undefined>(undefined);
+const FramesContext = createContext<TelemetryRecord[] | undefined>(undefined);
 
 export function useStation(): StationContext {
   const value = use(Context);
@@ -115,41 +123,50 @@ export function useTrack(): TrackStatus | null {
   return value;
 }
 
-/** The state without the track, memoized so a track tick leaves it as it was. */
+/** The live telemetry frames, newest last. */
+export function useFrames(): TelemetryRecord[] {
+  const value = use(FramesContext);
+  if (value === undefined) {
+    throw new Error("useFrames must be used inside a StationProvider");
+  }
+  return value;
+}
+
+/** The state without the track and frames, memoized so a track tick leaves it as it was. */
 function useStationView(state: StationState): StationView {
   const {
     devices,
     sources,
     decoders,
-    frames,
     log,
     catalogVersion,
     settingsVersion,
     scheduleVersion,
     connected,
+    reconnects,
   } = state;
   return useMemo(
     () => ({
       devices,
       sources,
       decoders,
-      frames,
       log,
       catalogVersion,
       settingsVersion,
       scheduleVersion,
       connected,
+      reconnects,
     }),
     [
       devices,
       sources,
       decoders,
-      frames,
       log,
       catalogVersion,
       settingsVersion,
       scheduleVersion,
       connected,
+      reconnects,
     ],
   );
 }
@@ -241,6 +258,9 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
         onStatus: (status) => {
           dispatch({ type: "connected", connected: status === "connected" });
           if (status === "connected") {
+            if (reconnected.current) {
+              dispatch({ type: "reconnected" });
+            }
             void loadRef.current(reconnected.current);
             reconnected.current = true;
           } else {
@@ -269,7 +289,9 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
 
   return (
     <Context value={value}>
-      <TrackContext value={state.track}>{children}</TrackContext>
+      <TrackContext value={state.track}>
+        <FramesContext value={state.frames}>{children}</FramesContext>
+      </TrackContext>
     </Context>
   );
 }

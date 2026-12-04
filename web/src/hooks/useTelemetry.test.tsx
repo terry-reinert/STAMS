@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { TrackState } from "@/api/types";
+import { FRAME_LIMIT } from "@/lib/events";
 import { useTelemetry } from "@/hooks/useTelemetry";
 import { StationProvider } from "@/store";
 import { callsTo, fakeConnector, frame, stubSnapshot, track } from "@/test/fixtures";
@@ -87,4 +88,65 @@ it("reports a failed fetch", async () => {
   );
   const { result } = renderHook(() => useTelemetry(), { wrapper });
   await waitFor(() => expect(result.current.error).not.toBeNull());
+});
+
+function setTrack(
+  connector: ReturnType<typeof fakeConnector>,
+  state: TrackState,
+  passId: number | null,
+) {
+  const data = { ...track(state), pass_id: passId };
+  act(() => connector.options().onEvent({ type: "track.state", time: "t", data }));
+}
+
+it("refetches for each of two consecutive track ends with the same pass", async () => {
+  const { result, connector, fetchMock } = mount("tracking", {
+    "/telemetry?limit=200&pass_id=7": [],
+    "/telemetry?limit=50": [],
+  });
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  setTrack(connector, "done", 7);
+  setTrack(connector, "idle", null);
+  setTrack(connector, "tracking", 7);
+  setTrack(connector, "done", 7);
+  await waitFor(() => expect(callsTo(fetchMock, "/api/v1/telemetry?limit=50")).toBe(2));
+});
+
+it("drops the old pass's frames and fetches the next pass", async () => {
+  const { result, connector, fetchMock } = mount("tracking", {
+    "/telemetry?limit=200&pass_id=7": [frame(1, { pass_id: 7 })],
+    "/telemetry?limit=200&pass_id=8": [frame(2, { pass_id: 8 })],
+  });
+  await waitFor(() => expect(result.current.frames.map((f) => f.id)).toEqual([1]));
+  setTrack(connector, "tracking", 8);
+  await waitFor(() => expect(result.current.frames.map((f) => f.id)).toEqual([2]));
+  expect(callsTo(fetchMock, "/api/v1/telemetry?limit=200&pass_id=8")).toBe(1);
+});
+
+it("fetches the latest frames when mounted after a track has ended", async () => {
+  const { result } = mount("done", { "/telemetry?limit=50": [frame(1)] });
+  await waitFor(() => expect(result.current.frames).toHaveLength(1));
+});
+
+it("refetches after the event socket reconnects", async () => {
+  const { result, connector, fetchMock } = mount("idle", { "/telemetry?limit=50": [] });
+  act(() => connector.options().onStatus("connected"));
+  await waitFor(() => expect(callsTo(fetchMock, "/api/v1/telemetry?limit=50")).toBe(1));
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  const before = 1;
+  act(() => connector.options().onStatus("disconnected"));
+  act(() => connector.options().onStatus("connected"));
+  await waitFor(() => expect(callsTo(fetchMock, "/api/v1/telemetry?limit=50")).toBe(before + 1));
+});
+
+it("caps the merged frames at the frame limit, newest first", async () => {
+  const many = Array.from({ length: FRAME_LIMIT }, (_, i) =>
+    frame(FRAME_LIMIT - i, { pass_id: 7 }),
+  );
+  const { result, connector } = mount("tracking", { "/telemetry?limit=200&pass_id=7": many });
+  await waitFor(() => expect(result.current.frames).toHaveLength(FRAME_LIMIT));
+  live(connector, frame(FRAME_LIMIT + 1, { pass_id: 7 }));
+  expect(result.current.frames).toHaveLength(FRAME_LIMIT);
+  expect(result.current.frames[0]?.id).toBe(FRAME_LIMIT + 1);
+  expect(result.current.frames.at(-1)?.id).toBe(2);
 });

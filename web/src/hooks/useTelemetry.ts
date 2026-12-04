@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { get } from "@/api/client";
 import { ACTIVE_STATES } from "@/api/types";
-import type { TelemetryRecord } from "@/api/types";
+import type { TelemetryRecord, TrackState } from "@/api/types";
 import { FRAME_LIMIT } from "@/lib/events";
-import { useStation, useTrack } from "@/store";
+import { useFrames, useStation, useTrack } from "@/store";
 
 const IDLE_FETCH_LIMIT = 50;
 
@@ -15,6 +15,19 @@ interface TelemetryResult {
   error: string | null;
 }
 
+/** How many times a track has ended, counted as entries into `done` or `aborted`. */
+function useTrackEnds(trackState: TrackState | undefined): number {
+  const [seen, setSeen] = useState(trackState);
+  const [ends, setEnds] = useState(0);
+  if (trackState !== seen) {
+    setSeen(trackState);
+    if (trackState === "done" || trackState === "aborted") {
+      setEnds(ends + 1);
+    }
+  }
+  return ends;
+}
+
 /**
  * The frames to show: the tracked pass's while a track is active, else the latest of any pass.
  *
@@ -22,17 +35,18 @@ interface TelemetryResult {
  */
 export function useTelemetry(): TelemetryResult {
   const { state } = useStation();
+  const liveFrames = useFrames();
   const track = useTrack();
   const active = track !== null && ACTIVE_STATES.has(track.state);
   const passId = active ? track.pass_id : null;
-  const ended = track !== null && (track.state === "done" || track.state === "aborted");
+  const trackEnds = useTrackEnds(track?.state);
 
-  // Nothing is fetched before the first snapshot says whether a track is active. Once a track ends the key holds through idle, so only the next track or end refetches.
-  const idleKey = useRef("latest");
-  if (ended) {
-    idleKey.current = `end:${track.pass_id}`;
-  }
-  const key = track === null ? null : active ? `pass:${passId}` : idleKey.current;
+  // Nothing is fetched before the first snapshot says whether a track is active. Each new pass,
+  // track end, and socket reconnect gets its own fetch; the idle key holds across idle states.
+  const key =
+    track === null
+      ? null
+      : `${active ? `pass:${passId}` : "idle"}:${trackEnds}:${state.reconnects}`;
 
   const [fetched, setFetched] = useState<TelemetryRecord[]>([]);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -56,6 +70,7 @@ export function useTelemetry(): TelemetryResult {
       })
       .catch((err: unknown) => {
         if (current) {
+          setFetched([]);
           setError(err instanceof Error ? err.message : String(err));
         }
       })
@@ -73,13 +88,13 @@ export function useTelemetry(): TelemetryResult {
   const frames = useMemo(() => {
     const wanted = (frame: TelemetryRecord) => passId === null || frame.pass_id === passId;
     const byId = new Map<number, TelemetryRecord>();
-    for (const frame of [...fetched, ...state.frames]) {
+    for (const frame of [...fetched, ...liveFrames]) {
       if (wanted(frame)) {
         byId.set(frame.id, frame);
       }
     }
     return [...byId.values()].toSorted((a, b) => b.id - a.id).slice(0, FRAME_LIMIT);
-  }, [fetched, state.frames, passId]);
+  }, [fetched, liveFrames, passId]);
 
   return { frames, loading: loadedKey !== key, error };
 }
