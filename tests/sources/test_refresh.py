@@ -334,7 +334,8 @@ async def test_concurrent_refreshes_of_one_source_are_serialised(
     first = asyncio.create_task(loop.refresh_now("a"))
     await source.entered.wait()
     second = asyncio.create_task(loop.refresh_now("a"))
-    await lock.contended.wait()
+    async with asyncio.timeout(5):
+        await lock.contended.wait()
     source.gate.set()
     await asyncio.gather(first, second)
     assert source.calls == 2
@@ -351,7 +352,8 @@ async def test_clear_halt_waits_for_running_fetch_and_is_not_clobbered(
     running = asyncio.create_task(loop.refresh_now("a"))
     await source.entered.wait()
     clearing = asyncio.create_task(loop.clear_halt("a"))
-    await lock.contended.wait()
+    async with asyncio.timeout(5):
+        await lock.contended.wait()
     source.gate.set()
     await asyncio.gather(running, clearing)
     assert not (await status_of(store, "a")).halted
