@@ -193,6 +193,23 @@ def test_running_pass_blocks_queued_overlaps_but_not_forced():
     assert got["F"].status == S.FORCED
 
 
+def test_running_forced_pass_blocks_a_later_forced_overlap():
+    r = make_pass(1, "R", T0, 10, 20)
+    f = make_pass(2, "F", T0 + timedelta(minutes=5), 10, 80)
+    got = run([r, f], forced={pass_key(r), pass_key(f)}, running=pass_key(r))
+    assert got["R"].status == S.RUNNING
+    assert (got["F"].status, got["F"].reason) == (S.SKIPPED, "overlaps R (forced, earlier)")
+
+
+def test_running_forced_pass_leaves_a_forced_pass_clear_of_it_forced():
+    r = make_pass(1, "R", T0, 10, 20)
+    f = make_pass(2, "F", T0 + timedelta(hours=1), 10, 80)
+    got = run(
+        [r, f], forced={pass_key(r), pass_key(f)}, running=pass_key(r), lead=timedelta(seconds=120)
+    )
+    assert got["F"].status == S.FORCED
+
+
 def test_finished_passes_are_done():
     a = make_pass(1, "A", T0, 10, 50)
     b = make_pass(2, "B", T0 + timedelta(minutes=5), 10, 40)

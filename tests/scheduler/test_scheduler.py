@@ -331,6 +331,25 @@ async def test_forced_pass_preempts_a_parking_automatic_pass(env):
     assert env.reasons()[-2:] == ["preempted SO-50", "started ISS (ZARYA)"]
 
 
+async def test_running_forced_pass_is_not_preempted_by_a_later_forced_pass(env):
+    rival = so50(T0 + timedelta(hours=1))
+    p = iss(rival.aos + timedelta(seconds=60))
+    can(env, p, rival)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    await env.scheduler.force(ISS, p.aos, True)
+    await env.scheduler.force(SO50, rival.aos, True)
+    await env.tick_at(rival.aos - LEAD)
+    assert env.tracker.started == [(SO50, rival.aos, TrackOrigin.SCHEDULER)]
+    await env.tick_at(p.aos - LEAD)
+    await env.tick_at(p.aos)
+    assert env.tracker.stopped == []
+    assert len(env.tracker.started) == 1
+    reason = "overlaps SO-50 (forced, earlier)"
+    assert (env.row(p).status, env.row(p).reason) == (S.SKIPPED, reason)
+    assert await env.skipped() == [(ISS, p.aos, reason)]
+
+
 async def test_forced_pass_waits_for_a_manual_track(env):
     manual = so50(T0 + timedelta(hours=1), minutes=30)
     forced = iss(manual.aos + timedelta(minutes=5))

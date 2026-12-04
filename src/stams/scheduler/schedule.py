@@ -123,21 +123,32 @@ def _skipped(p: ScheduledPass, winner: str, why: str) -> ScheduledPass:
 
 
 def _running_blocker(
-    p: ScheduledPass, running: Sequence[ScheduledPass], lead: timedelta
-) -> ScheduledPass | None:
-    if p.status is not ScheduleStatus.QUEUED:
+    p: ScheduledPass, running: Sequence[ScheduledPass], inputs: ResolveInput
+) -> tuple[ScheduledPass, str] | None:
+    """The running pass that keeps ``p`` from being tracked, and why.
+
+    A running pass blocks a queued pass, and a forced pass only when it was forced too;
+    a forced pass overlapping a running pass that was not forced preempts it instead.
+    """
+    if p.status is ScheduleStatus.QUEUED:
+        blockers, why = running, "running"
+    elif p.status is ScheduleStatus.FORCED:
+        blockers, why = [r for r in running if pass_key(r) in inputs.forced], "forced, earlier"
+    else:
         return None
-    return next((r for r in running if overlaps(r, p, lead)), None)
+    blocker = next((r for r in blockers if overlaps(r, p, inputs.lead)), None)
+    return (blocker, why) if blocker is not None else None
 
 
-def _resolve_overlaps(rows: Sequence[ScheduledPass], lead: timedelta) -> list[ScheduledPass]:
+def _resolve_overlaps(rows: Sequence[ScheduledPass], inputs: ResolveInput) -> list[ScheduledPass]:
+    lead = inputs.lead
     result = list(rows)
     running = [r for r in rows if r.status is ScheduleStatus.RUNNING]
     contenders = []
     for i, row in enumerate(rows):
-        blocker = _running_blocker(row, running, lead)
-        if blocker is not None:
-            result[i] = _skipped(row, blocker.name, "running")
+        blocked = _running_blocker(row, running, inputs)
+        if blocked is not None:
+            result[i] = _skipped(row, blocked[0].name, blocked[1])
         elif row.status in _CONTENDERS:
             contenders.append(i)
     winners: list[int] = []
@@ -172,4 +183,4 @@ def resolve(inputs: ResolveInput) -> list[ScheduledPass]:
                 min_elevation_deg=config.min_elevation_deg if config else 10.0,
             )
         )
-    return _resolve_overlaps(rows, inputs.lead)
+    return _resolve_overlaps(rows, inputs)
