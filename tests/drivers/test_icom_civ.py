@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Callable
 from importlib.metadata import entry_points
 
 import pytest
@@ -26,6 +27,19 @@ TRANSCEIVE = bytes.fromhex("FEFE007C000000804501FD")
 SUB_SET_145850 = frames("FEFE7CE007D1FD", "FEFE7CE0050000854501FD", "FEFE7CE007D0FD")
 READ_FREQ = bytes.fromhex("FEFE7CE003FD")
 READ_MODE = bytes.fromhex("FEFE7CE004FD")
+
+
+class FakeClock:
+    """A monotonic clock that moves only when the test advances it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
 
 
 @pytest.fixture
@@ -53,10 +67,15 @@ async def make_radio():
     radios: list[IcomCivRadio] = []
 
     async def make(
-        rig: FakeCivRig, *, connect: bool = True, timeout_s: float = 0.2, **overrides
+        rig: FakeCivRig,
+        *,
+        connect: bool = True,
+        timeout_s: float = 0.2,
+        clock: Callable[[], float] = time.monotonic,
+        **overrides,
     ) -> IcomCivRadio:
         settings = IcomCivSettings(port=rig.url, timeout_s=timeout_s, **overrides)
-        radio = IcomCivRadio("rig", settings)
+        radio = IcomCivRadio("rig", settings, clock=clock)
         radios.append(radio)
         if connect:
             await radio.connect()
@@ -507,13 +526,14 @@ async def test_generic_has_no_subtone(rig, make_radio, hz):
 
 
 async def test_endless_transceive_without_a_reply_times_out_within_the_limit(make_rig, make_radio):
+    clock = FakeClock()
     rig = await make_rig(transceive=[TRANSCEIVE])
-    radio = await make_radio(rig, timeout_s=0.05)
+    radio = await make_radio(rig, timeout_s=1.0, clock=clock)
     rig.stream_transceive = True
-    started = time.monotonic()
+    rig.on_stream_frame = lambda: clock.advance(0.1)
     with pytest.raises(TimeoutError, match="no reply"):
         await radio.set_ptt(False)
-    assert time.monotonic() - started < 0.5
+    assert clock.now >= 1.0
     assert radio.health().state is DeviceState.FAULTED
 
 
