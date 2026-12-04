@@ -1,5 +1,7 @@
 """Tests for rotator control."""
 
+import asyncio
+
 import pytest
 
 from stams.config import DeadbandBand, DeviceConfig, TrackerConfig
@@ -31,6 +33,11 @@ class ClockedSim(SimRotator):
         super().__init__(name, settings, clock=CLOCK)
 
 
+class StopFailsSim(ClockedSim):
+    async def stop(self) -> None:
+        raise OSError("link down")
+
+
 @pytest.fixture(autouse=True)
 def _reset_clock():
     CLOCK.now = 1000.0
@@ -46,9 +53,11 @@ def rotor_config() -> DeviceConfig:
 async def make_stack():
     supervisors: list[DeviceSupervisor] = []
 
-    async def build(tracker: TrackerConfig | None = None):
+    async def build(
+        tracker: TrackerConfig | None = None, driver_cls: type = ClockedSim, **supervisor_kwargs
+    ):
         config = rotor_config()
-        supervisor = DeviceSupervisor(config, ClockedSim, index=0)
+        supervisor = DeviceSupervisor(config, driver_cls, index=0, **supervisor_kwargs)
         supervisors.append(supervisor)
         await supervisor.start()
         return RotatorControl(supervisor, config, tracker or TrackerConfig()), supervisor
@@ -179,3 +188,28 @@ async def test_fault_stops_rotator_and_faults_supervisor(stack):
     assert supervisor.health.state is DeviceState.FAULTED
     assert supervisor.health.message == "stalled"
     assert target_of(supervisor).azimuth_deg == pytest.approx(30)
+
+
+async def test_fault_forgets_the_last_command_when_the_device_stop_fails(make_stack):
+    control, supervisor = await make_stack(driver_cls=StopFailsSim)
+    await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)
+    await control.fault("x")
+    assert control.commanded is None
+    assert supervisor.health.state is DeviceState.FAULTED
+
+
+async def test_command_after_fault_and_reconnect_sends_within_the_old_deadband(make_stack):
+    reconnected = asyncio.Event()
+
+    async def instant_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    control, supervisor = await make_stack(sleep=instant_sleep)
+    await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)
+    supervisor.on_health(
+        lambda _n, h: reconnected.set() if h.state is DeviceState.CONNECTED else None
+    )
+    await control.fault("stalled")
+    await asyncio.wait_for(reconnected.wait(), timeout=1)
+    assert await control.command(AzEl(azimuth_deg=100.5, elevation_deg=10), 10)
+    assert target_of(supervisor) == AzEl(azimuth_deg=102.5, elevation_deg=9)
