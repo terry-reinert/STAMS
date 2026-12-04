@@ -47,8 +47,8 @@ class DeviceConfig(_StrictModel):
     settings: dict[str, Any] = Field(default_factory=dict)
     roles: list[Role] = Field(default_factory=list)
     coverage: dict[Role, list[FrequencyRange]] | None = None
-    az_offset_deg: float = 0.0
-    el_offset_deg: float = 0.0
+    az_offset_deg: float = Field(default=0.0, ge=-180, le=180, allow_inf_nan=False)
+    el_offset_deg: float = Field(default=0.0, ge=-180, le=180, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _offsets_need_rotator_role(self) -> DeviceConfig:
@@ -138,6 +138,13 @@ class TrackerConfig(_StrictModel):
     stall_deg: float = Field(default=5.0, gt=0)
     stall_min_motion_deg: float = Field(default=1.0, gt=0)
     stall_seconds: float = Field(default=15.0, gt=0)
+
+    @model_validator(mode="after")
+    def _bands_are_distinct(self) -> TrackerConfig:
+        elevations = [b.min_elevation_deg for b in self.deadband_bands]
+        if len(set(elevations)) != len(elevations):
+            raise ValueError("deadband bands must have distinct min_elevation_deg")
+        return self
 
 
 def deadband_for(config: TrackerConfig, elevation_deg: float) -> float:

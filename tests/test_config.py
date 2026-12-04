@@ -366,3 +366,29 @@ def test_tracker_bounds(key: str, value: float) -> None:
 def test_deadband_band_bounds(band: tuple[float, float]) -> None:
     with pytest.raises(ValidationError):
         DeadbandBand(min_elevation_deg=band[0], deadband_deg=band[1])
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("az_offset_deg", float("nan")),
+        ("el_offset_deg", float("inf")),
+        ("el_offset_deg", 200.0),
+        ("az_offset_deg", -180.5),
+    ],
+)
+def test_rotator_offsets_must_be_finite_and_within_180(key: str, value: float) -> None:
+    with pytest.raises(ValidationError):
+        DeviceConfig.model_validate(
+            {"name": "g", "driver": "sim", "roles": [Role.ROTATOR], key: value}
+        )
+
+
+def test_duplicate_deadband_band_elevations_are_rejected() -> None:
+    with pytest.raises(ValidationError, match="deadband bands must have distinct"):
+        TrackerConfig(
+            deadband_bands=[
+                DeadbandBand(min_elevation_deg=30, deadband_deg=1.0),
+                DeadbandBand(min_elevation_deg=30, deadband_deg=1.5),
+            ]
+        )

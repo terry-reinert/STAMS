@@ -116,8 +116,8 @@ One table per radio or rotator.
 | `settings` | `{}` | Driver-specific settings table |
 | `roles` | `[]` | Any of `"uplink"`, `"downlink"`, `"rotator"` |
 | `coverage` | unset | Tunable ranges per role, as `{ low_hz, high_hz }` |
-| `az_offset_deg` | `0.0` | Azimuth calibration offset in degrees; rotators only, non-zero is rejected on any other device |
-| `el_offset_deg` | `0.0` | Elevation calibration offset in degrees; rotators only, non-zero is rejected on any other device |
+| `az_offset_deg` | `0.0` | Azimuth calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device |
+| `el_offset_deg` | `0.0` | Elevation calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device |
 
 A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique
@@ -217,11 +217,11 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `deadband_deg` | `2.0` | Greater than 0. Angular error below which the rotator is not commanded |
-| `deadband_bands` | `[]` | Elevation-dependent deadbands, each `{ min_elevation_deg, deadband_deg }` with `min_elevation_deg` from 0 to 90 and `deadband_deg` greater than 0. The band with the highest `min_elevation_deg` at or below the target elevation wins; below every band `deadband_deg` applies |
+| `deadband_bands` | `[]` | Elevation-dependent deadbands with distinct `min_elevation_deg`, each `{ min_elevation_deg, deadband_deg }` with `min_elevation_deg` from 0 to 90 and `deadband_deg` greater than 0. The band with the highest `min_elevation_deg` at or below the target elevation wins; below every band `deadband_deg` applies |
 | `flip_elevation_deg` | `75.0` | Greater than 0 and at most 90. Peak elevation above which the tracker flips the pass |
-| `stall_deg` | `5.0` | Greater than 0. Position error that counts toward a stall |
-| `stall_min_motion_deg` | `1.0` | Greater than 0. Motion within `stall_seconds` below which the rotator is considered stalled |
-| `stall_seconds` | `15.0` | Greater than 0. Time window for stall detection |
+| `stall_deg` | `5.0` | Greater than 0. A rotator is stalled when its readback is more than `stall_deg` from the commanded position and has moved less than `stall_min_motion_deg` over `stall_seconds` |
+| `stall_min_motion_deg` | `1.0` | Greater than 0. Minimum motion in degrees over `stall_seconds` that counts as moving |
+| `stall_seconds` | `15.0` | Greater than 0. Length in seconds of the window over which motion is measured |
 
 ## Example
 
