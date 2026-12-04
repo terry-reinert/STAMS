@@ -155,6 +155,12 @@ Simulated rotator settings:
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
+| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command |
+| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command |
+
+`park` sends the daemon's park command. A backend without one, such as the GS-232
+backends, answers that it is unsupported, and the driver moves to `home_az_deg` and
+`home_el_deg` instead.
 
 ```toml
 [[devices]]

@@ -86,6 +86,28 @@ async def test_stop_and_park_write_commands(server):
     assert server.received[1:] == [b"+S\n", b"+K\n"]
 
 
+@pytest.mark.parametrize("code", [-11, -4])
+async def test_park_unsupported_falls_back_to_home_position(server, code):
+    server.replies["K"] = f"park:\nRPRT {code}\n"
+    server.replies["P 0.0 0.0"] = "set_pos: 0.0 0.0\nRPRT 0\n"
+    rotator = make_rotator(server)
+    await rotator.connect()
+    await rotator.park()
+    await rotator.close()
+    assert server.received[1:] == [b"+K\n", b"+P 0.0 0.0\n"]
+
+
+async def test_park_fallback_uses_configured_home(server):
+    server.replies["K"] = "park:\nRPRT -11\n"
+    server.replies["P 180.0 90.0"] = "set_pos: 180.0 90.0\nRPRT 0\n"
+    rotator = make_rotator(server, home_az_deg=180, home_el_deg=90)
+    await rotator.connect()
+    await rotator.park()
+    await rotator.close()
+    assert server.received[1:] == [b"+K\n", b"+P 180.0 90.0\n"]
+    assert rotator.capabilities.has_park
+
+
 @pytest.mark.parametrize(("az", "el"), [(-0.1, 10), (450.1, 10), (10, -0.1), (10, 180.1)])
 async def test_out_of_range_target_rejected_without_write(server, az, el):
     rotator = make_rotator(server)

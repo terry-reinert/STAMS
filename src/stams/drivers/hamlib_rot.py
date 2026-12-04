@@ -21,6 +21,8 @@ class HamlibRotSettings(BaseModel):
         az_max_deg: Highest azimuth the rotator accepts.
         el_min_deg: Lowest elevation the rotator accepts.
         el_max_deg: Highest elevation the rotator accepts.
+        home_az_deg: Azimuth driven to by ``park`` when the daemon has no park command.
+        home_el_deg: Elevation driven to by ``park`` when the daemon has no park command.
     """
 
     host: str = "127.0.0.1"
@@ -30,6 +32,8 @@ class HamlibRotSettings(BaseModel):
     az_max_deg: float = 450
     el_min_deg: float = 0
     el_max_deg: float = 180
+    home_az_deg: float = 0
+    home_el_deg: float = 0
 
 
 class HamlibRotator:
@@ -58,6 +62,7 @@ class HamlibRotator:
             resolution_deg=0.1,
             has_park=True,
         )
+        self._home = AzEl(azimuth_deg=settings.home_az_deg, elevation_deg=settings.home_el_deg)
         self._client = HamlibClient(name, settings.host, settings.port, settings.timeout_s)
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
@@ -129,8 +134,15 @@ class HamlibRotator:
         await self._guarded(lambda: self._client.request("S"))
 
     async def park(self) -> None:
-        """Send the daemon's park command."""
-        await self._guarded(lambda: self._client.request("K"))
+        """Send the daemon's park command, or move to the home position without one.
+
+        A backend with no park function answers ``K`` as unsupported; the rotator is then
+        sent to ``home_az_deg``/``home_el_deg``.
+        """
+        try:
+            await self._guarded(lambda: self._client.request("K"))
+        except NotImplementedError:
+            await self.set_position(self._home)
 
     def health(self) -> DeviceHealth:
         """Return the cached connection health."""

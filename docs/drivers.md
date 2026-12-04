@@ -27,6 +27,14 @@ readback the health `last_value` reads `az=<A> el=<E>`.
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
+| `home_az_deg` | `0` | Azimuth `park()` moves to when the daemon has no park command |
+| `home_el_deg` | `0` | Elevation `park()` moves to when the daemon has no park command |
+
+`park()` sends `+K`. Some Hamlib backends, the GS-232 ones among them, have no park
+function and answer `RPRT -11` or `RPRT -4`. The driver then sends `+P` to
+`home_az_deg` and `home_el_deg` instead, so capabilities report `has_park` true and
+parking works by one path or the other. A home outside the limits raises
+`CommandRejected` from that fallback.
 
 The daemon ends each reply with `RPRT <code>`. A non-zero code maps as follows.
 
