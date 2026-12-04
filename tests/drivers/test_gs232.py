@@ -3,6 +3,7 @@
 from importlib.metadata import entry_points
 
 import pytest
+import serialx
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.gs232 import Gs232Rotator, Gs232Settings
@@ -303,3 +304,39 @@ async def test_connect_twice_closes_the_first_handle(peer, sleeps):
     await rotator.connect()
     await rotator.close()
     assert peer.received == [b"C2\r", b"C2\r"]
+
+
+class FailingCloseSerial:
+    """Stand-in serial handle whose close raises a serialx error."""
+
+    async def close(self) -> None:
+        raise serialx.SerialException("close failed")
+
+
+async def test_close_failure_is_oserror_and_still_disconnects(peer, sleeps):
+    rotator = await connected(peer, sleeps)
+    real = rotator._serial
+    rotator._serial = FailingCloseSerial()  # ty: ignore[invalid-assignment]
+    with pytest.raises(OSError, match="close"):
+        await rotator.close()
+    assert rotator.health().state is DeviceState.DISCONNECTED
+    await rotator.close()
+    assert real is not None
+    await real.close()
+
+
+async def test_connect_keeps_original_error_when_close_also_fails(peer, sleeps, monkeypatch):
+    peer.replies.clear()
+    rotator = make_rotator(peer, sleeps)
+
+    async def failing_close(self) -> None:
+        raise serialx.SerialException("close failed")
+
+    real_close = serialx.AsyncSerial.close
+    monkeypatch.setattr(serialx.AsyncSerial, "close", failing_close)
+    try:
+        with pytest.raises(TimeoutError):
+            await rotator.connect()
+    finally:
+        monkeypatch.setattr(serialx.AsyncSerial, "close", real_close)
+    assert rotator.health().state is DeviceState.FAULTED

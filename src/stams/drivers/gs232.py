@@ -1,6 +1,7 @@
 """Rotator driver for a Yaesu GS-232A or GS-232B controller on a serial port."""
 
 import asyncio
+import logging
 import re
 from collections.abc import Awaitable, Callable
 from typing import Literal
@@ -12,6 +13,7 @@ from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.rotator import AzEl, RotatorCapabilities
 
+_log = logging.getLogger("stams.drivers.gs232")
 WRITE_SETTLE_S = 0.05
 REPLY_CHUNK_BYTES = 64
 DRAIN_TIMEOUT_S = 0.005
@@ -44,7 +46,12 @@ class Gs232Settings(BaseModel):
 
 
 class Gs232Rotator:
-    """Az/el rotator driven through the GS-232 serial command set."""
+    """Az/el rotator driven through the GS-232 serial command set.
+
+    Each command first drains pending input for up to ``DRAIN_TIMEOUT_S`` (5 ms), so a late
+    reply to the previous command cannot be misread as the next answer, at the cost of 5 ms
+    per command.
+    """
 
     settings_model = Gs232Settings
 
@@ -136,7 +143,7 @@ class Gs232Rotator:
 
     async def connect(self) -> None:
         """Open the serial port and issue one ``C2`` to confirm the controller answers."""
-        await self.close()
+        await self._close_quietly()
         self._health = DeviceHealth(state=DeviceState.CONNECTING)
         serial: serialx.AsyncSerial | None = None
         try:
@@ -148,9 +155,8 @@ class Gs232Rotator:
             self._serial = serial
             await self._read_position()
         except BaseException as error:
-            await self.close()
-            if serial is not None:
-                await serial.close()
+            await self._close_quietly()
+            await self._close_handle_quietly(serial)
             if isinstance(error, serialx.SerialException):
                 link_error = OSError(f"{self.name}: serial error: {error}")
                 self._fault(link_error)
@@ -160,12 +166,35 @@ class Gs232Rotator:
             raise
         self._health = DeviceHealth(state=DeviceState.CONNECTED, last_value=self._health.last_value)
 
-    async def close(self) -> None:
-        """Close the serial port; safe to call when already closed."""
-        serial, self._serial = self._serial, None
-        if serial is not None:
+    async def _close_quietly(self) -> None:
+        try:
+            await self.close()
+        except OSError as error:
+            _log.warning("%s: closing the serial port failed: %s", self.name, error)
+
+    async def _close_handle_quietly(self, serial: serialx.AsyncSerial | None) -> None:
+        if serial is None:
+            return
+        try:
             await serial.close()
-        self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
+        except (OSError, serialx.SerialException) as error:
+            _log.warning("%s: closing the serial port failed: %s", self.name, error)
+
+    async def close(self) -> None:
+        """Close the serial port; safe to call when already closed.
+
+        Raises:
+            OSError: If the port reports an error while closing. The driver is still
+                disconnected afterwards.
+        """
+        serial, self._serial = self._serial, None
+        try:
+            if serial is not None:
+                await serial.close()
+        except serialx.SerialException as error:
+            raise OSError(f"{self.name}: serial error while closing: {error}") from error
+        finally:
+            self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
     async def get_position(self) -> AzEl:
         """Return the pointing direction reported by the controller."""

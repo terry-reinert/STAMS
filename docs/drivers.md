@@ -55,6 +55,10 @@ raises `OSError`, and a silent controller raises `TimeoutError`.
 | Read position | `C2\r` | Reads through `\n`. A reply that does not parse raises `OSError`. |
 | Stop | `S\r` | No reply is read. |
 
+Each command first drains pending input for up to 5 ms (`DRAIN_TIMEOUT_S`), so a late
+reply to the previous command cannot be misread as the next answer, at the cost of 5 ms
+per command.
+
 Targets are rounded to whole degrees first and then checked against the limits. A
 target outside them raises `CommandRejected` before anything is written. After each
 position readback the health `last_value` reads `az=<A> el=<E>`.
