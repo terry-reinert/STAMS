@@ -222,7 +222,7 @@ export interface SourceStatus {
   last_error: string | null;
   halted: boolean;
   message: string;
-  interval_s: number;
+  interval_s: number | null;
 }
 
 export interface SourceConfig {

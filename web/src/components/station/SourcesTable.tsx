@@ -61,7 +61,7 @@ function SourceRow({ config, status, locked, onToggle, onEdit }: RowProps) {
         />
       </TableCell>
       <TableCell className="num text-muted">
-        {status === undefined || status.interval_s === 0 ? "-" : formatDuration(status.interval_s)}
+        {status?.interval_s == null ? "-" : formatDuration(status.interval_s)}
       </TableCell>
       <TableCell className={cn("text-muted", status?.halted === true && "text-fault")}>
         {statusText(status)}

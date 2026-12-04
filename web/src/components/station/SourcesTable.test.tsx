@@ -151,8 +151,14 @@ it("shows each source's fetch interval", async () => {
   expect(screen.getByText("24h 00m")).toBeInTheDocument();
 });
 
-it("shows no interval for a source that has not run", async () => {
-  mount([]);
+it("shows the interval of a configured source that has never run", async () => {
+  mount([{ ...source("celestrak"), interval_s: 7200 }]);
+  expect((await screen.findAllByText("never run")).length).toBeGreaterThan(0);
+  expect(screen.getByText("2h 00m")).toBeInTheDocument();
+});
+
+it("shows a dash where no configured source supplies an interval", async () => {
+  mount([{ ...source("celestrak"), interval_s: null }]);
   await screen.findByText("celestrak");
   expect(screen.getByRole("columnheader", { name: "Interval" })).toBeInTheDocument();
   expect(screen.getAllByText("-")).toHaveLength(2);

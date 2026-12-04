@@ -70,3 +70,10 @@ async def test_static_files_served_at_root_when_web_build_exists(
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         assert "<h1>stams</h1>" in (await client.get("/")).text
         assert (await client.get("/api/v1/sources")).status_code == 200
+
+
+async def test_sources_lists_the_configured_source_with_its_interval(
+    api: httpx.AsyncClient,
+) -> None:
+    [status] = (await api.get("/sources")).json()
+    assert (status["name"], status["interval_s"]) == ("celestrak", 7200)

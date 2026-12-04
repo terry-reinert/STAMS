@@ -161,7 +161,7 @@ class SourceStatus(BaseModel):
         halted: True when the feed has been stopped after repeated failures.
         message: Human-readable status line.
         interval_s: Seconds between fetches, taken from the configured source when the
-            status is published and not stored; 0 when no configured source has the name.
+            status is published and not stored; None when no configured source has the name.
     """
 
     name: str
@@ -170,7 +170,7 @@ class SourceStatus(BaseModel):
     last_error: str | None
     halted: bool
     message: str
-    interval_s: int = 0
+    interval_s: int | None = None
 
 
 class Satellite(BaseModel):
