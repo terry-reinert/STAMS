@@ -254,12 +254,14 @@ Simulated rotator settings:
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
-| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command |
-| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command |
+| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command, from `az_min_deg` to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command, from `el_min_deg` to `el_max_deg` |
 
 `park` sends the daemon's park command. A backend without one, such as the GS-232
 backends, answers that it is unsupported, and the driver moves to `home_az_deg` and
-`home_el_deg` instead.
+`home_el_deg` instead. The home position is in the device frame: it is sent as given,
+without the device's calibration offsets. A home outside the limits is rejected when
+settings load, as a field error on the home setting.
 
 ```toml
 [[devices]]
@@ -282,8 +284,12 @@ port = 4533
 | `timeout_s` | `0.4` | Timeout for each read, greater than 0 |
 | `az_max_deg` | `450` | `360`, or `450` when overlap is enabled on the controller |
 | `el_max_deg` | `180` | `90` or `180` |
-| `home_az_deg` | `0` | Azimuth that `park` moves to |
-| `home_el_deg` | `0` | Elevation that `park` moves to |
+| `home_az_deg` | `0` | Azimuth that `park` moves to, from 0 to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation that `park` moves to, from 0 to `el_max_deg` |
+
+The home position is in the device frame: it is sent as given, without the device's
+calibration offsets. A home outside the limits is rejected when settings load, as a
+field error on the home setting.
 
 ```toml
 [[devices]]
