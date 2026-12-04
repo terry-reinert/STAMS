@@ -96,11 +96,12 @@ function JsonControl({ id, field, value, onChange, describedBy, onValidityChange
 }
 
 function FieldControl(props: ControlProps) {
-  const { field, value, onChange, describedBy } = props;
+  const { id, field, value, onChange, describedBy } = props;
   switch (field.kind) {
     case "boolean":
       return (
         <Switch
+          id={id}
           aria-label={field.title}
           aria-describedby={describedBy}
           checked={typeof value === "boolean" ? value : field.default === true}
@@ -110,6 +111,7 @@ function FieldControl(props: ControlProps) {
     case "enum":
       return (
         <Choice
+          id={id}
           label={field.title}
           value={typeof value === "string" ? value : (shownDefault(field) ?? null)}
           options={field.options ?? []}

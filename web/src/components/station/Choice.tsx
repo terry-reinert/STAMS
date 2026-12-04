@@ -8,6 +8,8 @@ import {
 
 interface ChoiceProps {
   label: string;
+  /** Id of the trigger, for a `Label` whose `htmlFor` points at it. */
+  id?: string;
   value: string | null;
   options: readonly string[];
   /** Display text for options whose value is not meant to be read, such as an id. */
@@ -21,6 +23,7 @@ interface ChoiceProps {
 /** A labelled select over plain string options. */
 export function Choice({
   label,
+  id,
   value,
   options,
   labels = {},
@@ -37,7 +40,7 @@ export function Choice({
       disabled={disabled}
       onValueChange={(next) => next !== null && onChange(next)}
     >
-      <SelectTrigger aria-label={label} aria-describedby={describedBy} className="w-full">
+      <SelectTrigger id={id} aria-label={label} aria-describedby={describedBy} className="w-full">
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>

@@ -110,3 +110,24 @@ it("reads and shows the rotator position", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Read" }));
   expect(await screen.findByText("az 12.3° el 4.5°")).toBeInTheDocument();
 });
+
+it.each(["0x10", "1e2", " "])("keeps Go disabled for the angle %j", async (text) => {
+  mount();
+  await screen.findByRole("combobox", { name: "Rotator" });
+  await userEvent.type(screen.getByLabelText("az"), text);
+  await userEvent.type(screen.getByLabelText("el"), "30");
+  expect(screen.getByRole("button", { name: "Go" })).toBeDisabled();
+});
+
+it("accepts a signed decimal angle", async () => {
+  const fetchMock = mount();
+  await screen.findByRole("combobox", { name: "Rotator" });
+  await userEvent.type(screen.getByLabelText("az"), "-12.5");
+  await userEvent.type(screen.getByLabelText("el"), "+3.");
+  await userEvent.click(screen.getByRole("button", { name: "Go" }));
+  await waitFor(() =>
+    expect(bodiesPosted(fetchMock, "/api/v1/devices/rot/rotor")).toEqual([
+      { azimuth_deg: -12.5, elevation_deg: 3 },
+    ]),
+  );
+});
