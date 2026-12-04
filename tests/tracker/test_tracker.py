@@ -875,3 +875,44 @@ async def test_failed_run_halts_the_rotator_when_the_history_write_fails(rig, sa
     position = await SimRotator.get_position(rig.sim)
     assert position.azimuth_deg == pytest.approx(30)
     assert rig.sim.target == position
+
+
+EL_OFFSET = 3.0
+
+
+def offset_settings() -> Settings:
+    settings = make_settings()
+    rotator = settings.devices[0].model_copy(update={"el_offset_deg": EL_OFFSET})
+    return settings.model_copy(update={"devices": [rotator]})
+
+
+@pytest.mark.parametrize("settings", [offset_settings()])
+async def test_flip_pass_with_an_elevation_offset_runs_to_done(rig, satellite, passes):
+    tracker, sim = rig.tracker, rig.sim
+    flip = passes[1]
+    assert sim.capabilities.el_max_deg == 180
+    await tracker.start(satellite, flip)
+    assert tracker.status.path_mode is PathMode.FLIP
+
+    rig.clock.set(flip.aos - LEAD)
+    await rig.tick()
+    checked = 0
+    while rig.clock.now() < flip.los:
+        count = tracker.status.command_count
+        await rig.tick_every_second(1)
+        status, sent = tracker.status, sim.target.elevation_deg
+        moved = status.command_count > count
+        if status.state is not TrackState.TRACKING or not moved or sent >= 180:
+            continue
+        assert status.look is not None
+        assert sent > 90 + EL_OFFSET
+        assert sent == pytest.approx(180 - status.look.elevation_deg + EL_OFFSET)
+        checked += 1
+    assert checked > 10
+    while tracker.status.state is TrackState.PARKING:
+        await rig.tick_every_second(1)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    record = (await rig.history.recent())[0]
+    assert record.outcome == "completed"
