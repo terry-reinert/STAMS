@@ -61,7 +61,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol, whose `set_recording` starts or stops an application's recorder and whose `recording` capability says which radios have one
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol, whose `park` returns the device-frame home or None when unreported
 - `src/stams/drivers/health.py` device connection state and health snapshot
-- `src/stams/drivers/errors.py` `CommandRejected`, raised for refused input; the supervisor does not fault the device
+- `src/stams/drivers/errors.py` `CommandRejected`, raised for refused input, and its subclass `CommandUnsupported`, which the supervisor raises when a driver raises `NotImplementedError`; neither faults the device
 - `src/stams/drivers/hamlib_client.py` line client for a Hamlib daemon: `request` in the `+` extended protocol and `request_lines` in the plain one, with `RPRT` code mapping
 - `src/stams/drivers/gs232.py` `gs232` rotator driver for GS-232A/B serial controllers
 - `src/stams/drivers/hamlib_rot.py` `hamlib_rot` rotator driver over that client
