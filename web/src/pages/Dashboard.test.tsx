@@ -134,3 +134,35 @@ it("reloads and drops a pass when its LOS passes", async () => {
   expect(screen.queryByRole("option", { name: /ISS/ })).not.toBeInTheDocument();
   expect(screen.getByRole("option", { name: /AO-91/ })).toBeInTheDocument();
 });
+
+function ended(passId: number | null) {
+  return { ...track("done"), name: "ISS", reason: "pass complete", pass_id: passId };
+}
+
+async function publish(
+  connector: ReturnType<typeof fakeConnector>,
+  status: ReturnType<typeof track>,
+) {
+  await act(async () =>
+    connector.options().onEvent({ type: "track.state", time: iso(0), data: status }),
+  );
+}
+
+it("shows the live panel with the reason once a track is done", async () => {
+  mount({ track: ended(7) });
+  expect(await screen.findByText("pass complete")).toBeInTheDocument();
+});
+
+it("shows the live panel for an ended track without a pass id", async () => {
+  mount({ track: ended(null) });
+  expect(await screen.findByText("pass complete")).toBeInTheDocument();
+});
+
+it("returns to the pass panel on Dismiss and reopens for a new pass", async () => {
+  const { connector } = mount({ track: ended(7) });
+  await userEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByText("pass complete")).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Start tracking" })).toBeInTheDocument();
+  await publish(connector, ended(8));
+  expect(await screen.findByText("pass complete")).toBeInTheDocument();
+});

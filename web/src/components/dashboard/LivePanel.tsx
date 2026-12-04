@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 import { del, patch, post } from "@/api/client";
 import { ACTIVE_STATES } from "@/api/types";
 import type { AzEl, Look, SatelliteOut, TrackState, TrackStatus, Transponder } from "@/api/types";
@@ -174,10 +176,20 @@ function Header({
   );
 }
 
+function useNow(): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
 function SkyColumn({ track, path }: { track: TrackStatus; path: Look[] }) {
+  const now = useNow();
   const at = track.look ?? track.commanded;
   const marker = at === null ? null : { az: at.azimuth_deg, el: at.elevation_deg };
-  const seconds = track.los === null ? null : (Date.parse(track.los) - Date.now()) / 1000;
+  const seconds = track.los === null ? null : (Date.parse(track.los) - now) / 1000;
   return (
     <div className="flex flex-col items-center gap-1">
       <SkyPlot path={path} marker={marker} size={220} />
@@ -186,11 +198,14 @@ function SkyColumn({ track, path }: { track: TrackStatus; path: Look[] }) {
   );
 }
 
-function calibrate(down: number, up: number): void {
-  run(patch("/track/calibration", { cal_down_hz: down, cal_up_hz: up }));
-}
-
 export function LivePanel({ track, satellite, path, onDismiss }: LivePanelProps) {
+  const [calibrating, setCalibrating] = useState(false);
+  const calibrate = (down: number, up: number) => {
+    setCalibrating(true);
+    patch("/track/calibration", { cal_down_hz: down, cal_up_hz: up })
+      .catch(reportError)
+      .finally(() => setCalibrating(false));
+  };
   const transponder = satellite?.transponders.find((t) => t.uuid === track.transponder_uuid);
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-4">
@@ -206,7 +221,7 @@ export function LivePanel({ track, satellite, path, onDismiss }: LivePanelProps)
       <CalNudge
         down={track.cal_down_hz ?? 0}
         up={track.cal_up_hz ?? 0}
-        disabled={!ACTIVE_STATES.has(track.state) || track.tuning === "off"}
+        disabled={calibrating || !ACTIVE_STATES.has(track.state) || track.tuning === "off"}
         onChange={calibrate}
       />
       <div className="flex gap-2">

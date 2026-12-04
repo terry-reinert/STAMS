@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -105,4 +105,35 @@ it("offers park and dismiss after the pass ends", async () => {
   await waitFor(() => expect(requestsWith(fetchMock, "POST", "/api/v1/devices/rot/park")).toBe(1));
   await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(onDismiss).toHaveBeenCalled();
+});
+
+it("counts the LOS down every second", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-12-03T12:00:00Z"));
+  mount({ ...tracking, los: "2026-12-03T12:10:00Z" });
+  expect(screen.getByText("LOS 10m 0s")).toBeInTheDocument();
+  act(() => {
+    vi.advanceTimersByTime(1000);
+  });
+  expect(screen.getByText("LOS 9m 59s")).toBeInTheDocument();
+  vi.useRealTimers();
+});
+
+it("ignores nudges while a calibration is pending", async () => {
+  let resolvePatch: ((response: Response) => void) | null = null;
+  const fetchMock = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        resolvePatch = resolve;
+      }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  render(<LivePanel track={tracking} satellite={satellite} path={path} onDismiss={vi.fn()} />);
+  const plus10 = screen.getAllByRole("button", { name: "+10" })[0] as HTMLElement;
+  await userEvent.click(plus10);
+  await waitFor(() => expect(plus10).toBeDisabled());
+  await userEvent.click(plus10);
+  expect(bodiesPatched(fetchMock, "/api/v1/track/calibration")).toHaveLength(1);
+  await act(async () => resolvePatch?.(new Response(JSON.stringify(tracking), { status: 200 })));
+  await waitFor(() => expect(plus10).toBeEnabled());
 });

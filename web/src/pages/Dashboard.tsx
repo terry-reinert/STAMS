@@ -59,13 +59,13 @@ function CenterPanel({
   selected: Pass | null;
   satellites: Record<number, SatelliteOut>;
 }) {
-  const [dismissedPass, setDismissedPass] = useState<number | null>(null);
-  if (track !== null && showsLive(track, dismissedPass)) {
+  const [dismissed, setDismissed] = useState<{ passId: number | null } | undefined>();
+  if (track !== null && showsLive(track, dismissed)) {
     return (
       <LiveTrack
         track={track}
         satellites={satellites}
-        onDismiss={() => setDismissedPass(track.pass_id)}
+        onDismiss={() => setDismissed({ passId: track.pass_id })}
       />
     );
   }
@@ -81,12 +81,12 @@ function CenterPanel({
   );
 }
 
-function showsLive(track: TrackStatus, dismissedPass: number | null): boolean {
+function showsLive(track: TrackStatus, dismissed: { passId: number | null } | undefined): boolean {
   if (ACTIVE_STATES.has(track.state)) {
     return true;
   }
   const ended = track.state === "done" || track.state === "aborted";
-  return ended && dismissedPass !== track.pass_id;
+  return ended && (dismissed === undefined || dismissed.passId !== track.pass_id);
 }
 
 export function Dashboard() {
