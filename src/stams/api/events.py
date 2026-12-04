@@ -16,6 +16,7 @@ class EventHub:
     def __init__(self) -> None:
         """Create a hub with no subscribers."""
         self._queues: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._dropped: dict[asyncio.Queue[dict[str, Any]], int] = {}
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         """Register and return a new subscriber queue holding up to 256 events."""
@@ -26,12 +27,14 @@ class EventHub:
     def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         """Stop delivering to ``queue``; unknown queues are ignored."""
         self._queues.discard(queue)
+        self._dropped.pop(queue, None)
 
     def publish(self, event: dict[str, Any]) -> None:
         """Put a timestamped copy of ``event`` on every subscriber queue.
 
         A ``time`` key (UTC ISO 8601) is added when missing. A subscriber whose queue
-        is full misses the event and a warning is logged.
+        is full misses the event. A warning is logged at its first missed event, and
+        the count it missed is logged once its queue has room again.
 
         Raises:
             ValueError: The event has no ``type``.
@@ -40,9 +43,21 @@ class EventHub:
             raise ValueError(f"event has no 'type': {event!r}")
         event = {"time": datetime.now(UTC).isoformat(), **event}
         for queue in self._queues:
-            try:
-                queue.put_nowait(event)
-            except asyncio.QueueFull:
+            self._deliver(queue, event)
+
+    def _deliver(self, queue: asyncio.Queue[dict[str, Any]], event: dict[str, Any]) -> None:
+        dropped = self._dropped.get(queue, 0)
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            if not dropped:
                 _LOG.warning(
-                    "dropping %r event for a subscriber with a full queue", event.get("type")
+                    "dropping %r event for a subscriber with a full queue; further drops "
+                    "are counted until it drains",
+                    event["type"],
                 )
+            self._dropped[queue] = dropped + 1
+            return
+        if dropped:
+            del self._dropped[queue]
+            _LOG.info("subscriber resumed delivery after dropping %d events", dropped)

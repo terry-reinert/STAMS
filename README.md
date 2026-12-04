@@ -1,9 +1,10 @@
 # STAMS
 
 Satellite Tracking and Monitoring Station, a service for amateur radio satellite
-ground stations. This is phase 1: pass prediction, the satellite catalog, device
-selection, and the HTTP API and command line, with simulated radios and rotators.
-Control of real hardware comes in later phases.
+ground stations: pass prediction, rotator tracking of a pass, the satellite catalog,
+device selection, and the HTTP API and command line. Rotators can be driven through a
+Hamlib `rotctld` daemon or a GS-232 serial interface; radios are simulated so far, and
+control of real radios comes later.
 
 ## What it does today
 
@@ -14,6 +15,11 @@ Control of real hardware comes in later phases.
   such as a corrected frequency or a chosen default transponder.
 - Drives a simulated radio and a simulated rotator, so the API, command line, and
   device handling can be used without hardware.
+- Tracks a pass with the satellite's rotator: `stams track` pre-positions the rotator
+  before AOS, follows the satellite, parks or holds at LOS, and stops on a stall.
+  `stams status` shows the track and `stams history` lists past passes and how each
+  one ended. A pass still open when the service stopped is recorded as aborted with
+  reason `service restarted` at the next start.
 - Chooses which radio takes the uplink and which takes the downlink for a transponder,
   from each device's frequency coverage and your preference order.
 - Serves an HTTP API with a WebSocket stream of live events, and a `stams` command
@@ -22,16 +28,21 @@ Control of real hardware comes in later phases.
 
 ## Supported hardware
 
-Phase 1 ships simulated devices only: the `sim` radio and `sim` rotator drivers.
+- Simulated devices: the `sim` radio and `sim` rotator drivers.
+- Rotators: any az/el rotator reachable through a Hamlib `rotctld` daemon, with the
+  `hamlib_rot` driver. See `docs/drivers.md`.
+- Rotators: GS-232A and GS-232B serial interfaces, with the `gs232` driver. The Yaesu
+  G-5500 with a GS-232B is the reference setup; see `docs/hardware-checklist.md`.
+- Radios: simulated only so far.
 
 ## Planned
 
 - Doppler control of radios and SDR applications on uplink and downlink
-- Rotator tracking during a pass and unattended, scheduled passes
+- Unattended, scheduled passes
 - Telemetry ingest from external decoders
 - Icom radios over CI-V
-- Hamlib-compatible rigs and rotators
-- Rotators with a GS-232 interface
+- Hamlib-compatible rigs through `rigctld`
+- Rotators with an EasyComm interface
 - SDR applications that accept rigctl-style tuning commands
 
 ## Quick start
@@ -56,7 +67,7 @@ stams serve    # uses the default data directory and its stams.toml
 The first run writes a default `stams.toml` without a station location, and pass
 prediction is refused until you set one. Set your location and devices as described in
 [docs/configuration.md](docs/configuration.md); the running server picks up edits to
-the file within a few seconds. Run `stams --help` for the satellite, source, device, rotator, and radio
+the file within a few seconds. Run `stams --help` for the satellite, source, device, rotator, radio, and tracking
 commands.
 
 `stams demo` uses a small file bundled with the package that holds Celestrak element

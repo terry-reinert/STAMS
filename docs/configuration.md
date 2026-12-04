@@ -17,7 +17,8 @@ STAMS keeps everything in one data directory:
 
 If `stams.toml` does not exist, the server writes one with defaults and no
 `[location]` table. The server logs a warning at every start while the location is
-not set, and `GET /api/v1/passes` answers 409 until it is:
+not set, and `GET /api/v1/passes`, `POST /api/v1/track`, and
+`POST /api/v1/track/preposition` answer 409 until it is:
 
 ```json
 {"detail": [{"field": "location", "message": "location is not set"}]}
@@ -54,6 +55,7 @@ Applying a change restarts only what the change touches:
 | `[[sources]]` | The source refresh loop is rebuilt with the new sources |
 | `[[devices]]` | Only devices whose table was added, removed, or changed reconnect; the others stay connected |
 | `[roles.preference]` | Used for the next role selection; no device reconnects |
+| `[tracker]` | Used from the next track; a running track keeps the values it started with |
 | `[server]` | Saved; takes effect after a restart |
 
 Every other setting takes effect immediately.
@@ -77,7 +79,7 @@ only the first.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `ptt_policy` | `"never"` | `"never"` refuses every request to key a transmitter. `"manual"` and `"auto"` allow keying. Unkeying is always allowed. |
-| `tick_rate_hz` | `1.0` | Must be greater than 0. Accepted and saved; nothing uses it yet. |
+| `tick_rate_hz` | `1.0` | Greater than 0 and at most 5. How many times per second the tracker updates the rotator. |
 
 ## `[location]`
 
@@ -116,12 +118,16 @@ One table per radio or rotator.
 | `settings` | `{}` | Driver-specific settings table |
 | `roles` | `[]` | Any of `"uplink"`, `"downlink"`, `"rotator"` |
 | `coverage` | unset | Tunable ranges per role, as `{ low_hz, high_hz }` |
+| `az_offset_deg` | `0.0` | Azimuth calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device. Applies to manual commands and tracking: added to every command before the limit check, subtracted from every readback |
+| `el_offset_deg` | `0.0` | Elevation calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device. Applies to manual commands and tracking: added to every command before the limit check, subtracted from every readback |
 
 A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique
 and each `driver` must be an installed plugin; the server refuses to start otherwise.
 
-The bundled driver is `sim`, available as both a radio and a rotator. Run
+The bundled drivers are `sim`, available as both a radio and a rotator, `hamlib_rot`,
+a rotator reached through a Hamlib `rotctld` daemon, and `gs232`, a rotator on a
+GS-232A or GS-232B serial controller. Run
 `GET /api/v1/schema/drivers` for the settings of every installed driver.
 
 Simulated radio settings:
@@ -138,6 +144,59 @@ Simulated rotator settings:
 | `slew_deg_s` | `6.0` | Slew rate on each axis, greater than 0 |
 | `az_max_deg` | `450` | Highest reachable azimuth |
 | `el_max_deg` | `180` | Highest reachable elevation |
+
+`hamlib_rot` rotator settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `host` | `127.0.0.1` | Host running `rotctld` |
+| `port` | `4533` | `rotctld` TCP port, 1 to 65535 |
+| `timeout_s` | `2.0` | Timeout for each connect and request, greater than 0 |
+| `az_min_deg` | `0` | Lowest azimuth accepted |
+| `az_max_deg` | `450` | Highest azimuth accepted |
+| `el_min_deg` | `0` | Lowest elevation accepted |
+| `el_max_deg` | `180` | Highest elevation accepted |
+| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command |
+| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command |
+
+`park` sends the daemon's park command. A backend without one, such as the GS-232
+backends, answers that it is unsupported, and the driver moves to `home_az_deg` and
+`home_el_deg` instead.
+
+```toml
+[[devices]]
+name = "g5500"
+driver = "hamlib_rot"
+roles = ["rotator"]
+
+[devices.settings]
+host = "127.0.0.1"
+port = 4533
+```
+
+`gs232` rotator settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `port` | required | Serial device path, or a serialx URL such as `socket://host:port` |
+| `baudrate` | `9600` | Serial speed, greater than 0; the link is 8N1 |
+| `variant` | `"B"` | `"A"` or `"B"`, the controller's position reply format |
+| `timeout_s` | `0.4` | Timeout for each read, greater than 0 |
+| `az_max_deg` | `450` | `360`, or `450` when overlap is enabled on the controller |
+| `el_max_deg` | `180` | `90` or `180` |
+| `home_az_deg` | `0` | Azimuth that `park` moves to |
+| `home_el_deg` | `0` | Elevation that `park` moves to |
+
+```toml
+[[devices]]
+name = "g5500"
+driver = "gs232"
+roles = ["rotator"]
+
+[devices.settings]
+port = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A1B2C3-if00-port0"
+variant = "B"
+```
 
 ## `[roles.preference]`
 
@@ -170,7 +229,7 @@ Operator settings for one satellite.
 | `transponders` | `[]` | Per-transponder overrides, below |
 | `cal_down_hz` | `0` | Downlink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
 | `cal_up_hz` | `0` | Uplink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
-| `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device |
+| `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device that holds that role |
 
 A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
 `uplink_low_hz`, `uplink_high_hz`, `downlink_low_hz`, `downlink_high_hz`,
@@ -205,10 +264,30 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `horizon_hours` | `48` | Default length of the window searched for passes; greater than 0 and at most 168 |
+| `horizon_hours` | `48` | Default length of the window searched for passes, and the window `stams track` picks its pass from; greater than 0 and at most 168 |
 | `auto` | `false` | Accepted and saved; nothing uses it yet |
-| `lead_seconds` | `120` | Greater than 0. Accepted and saved; nothing uses it yet |
-| `park_at_los` | `true` | Accepted and saved; nothing uses it yet |
+| `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator |
+| `park_at_los` | `true` | Whether the tracker parks the rotator at loss of signal |
+
+At loss of signal with `park_at_los` set, the tracker sends one park command. The pass
+is recorded `completed` with reason `parked` as soon as the rotator accepts it; STAMS
+does not follow the readback while the rotator drives home. A rotator that refuses the
+park, for example because its home is outside its limits, still ends the pass
+`completed`, with reason `park refused: <message>`.
+
+## `[tracker]`
+
+These settings are read once when a track starts. A change applies from the next
+track; a track already running keeps the values it started with.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `deadband_deg` | `2.0` | Greater than 0. Angular error below which the rotator is not commanded |
+| `deadband_bands` | `[]` | Elevation-dependent deadbands with distinct `min_elevation_deg`, each `{ min_elevation_deg, deadband_deg }` with `min_elevation_deg` from 0 to 90 and `deadband_deg` greater than 0. The band with the highest `min_elevation_deg` at or below the target elevation wins; below every band `deadband_deg` applies |
+| `flip_elevation_deg` | `75.0` | Greater than 0 and at most 90. Peak elevation above which the tracker flips the pass |
+| `stall_deg` | `5.0` | Greater than 0. A rotator is stalled when its readback is more than `stall_deg` from the commanded position and has moved less than `stall_min_motion_deg` over `stall_seconds` |
+| `stall_min_motion_deg` | `1.0` | Greater than 0. Minimum motion in degrees over `stall_seconds` that counts as moving |
+| `stall_seconds` | `15.0` | Greater than 0. Length in seconds of the window over which motion is measured |
 
 ## Example
 

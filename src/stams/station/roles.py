@@ -220,6 +220,31 @@ def _select_rotator(
     return candidates[0].name
 
 
+def select_rotator(
+    devices: list[DeviceSummary],
+    preference: dict[Role, list[str]],
+    override: str | None,
+) -> str | None:
+    """Choose the rotator for a satellite.
+
+    Args:
+        devices: Configured devices in configuration order.
+        preference: Preferred device names per role, best first.
+        override: Operator-chosen rotator, which wins when set.
+
+    Returns:
+        The override, else the first rotator in preference order, else None.
+
+    Raises:
+        ValueError: The override names an unknown device or one without the rotator role.
+    """
+    if override is not None:
+        _check_overrides(devices, {Role.ROTATOR: override})
+    reasons = _Reasons()
+    candidates = _candidates(devices, preference, Role.ROTATOR, reasons)
+    return _select_rotator(candidates, override, reasons)
+
+
 def select_devices(
     devices: list[DeviceSummary],
     preference: dict[Role, list[str]],

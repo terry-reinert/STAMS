@@ -225,9 +225,219 @@ def test_radio_freq_and_mode() -> None:
     assert json.loads(mode.calls.last.request.content) == {"vfo": "main", "mode": "fm"}
 
 
+def make_status(
+    state: str = "armed", rotator: str | None = "rot", reason: str | None = None
+) -> dict[str, Any]:
+    p = make_pass()
+    idle = state == "idle"
+    return {
+        "state": state,
+        "norad_id": None if idle else 25544,
+        "name": None if idle else "ISS",
+        "aos": None if idle else p["aos"],
+        "los": None if idle else p["los"],
+        "max_elevation_deg": None if idle else 62.4,
+        "rotator": None if idle else rotator,
+        "path_mode": None,
+        "crosses_stop": False,
+        "commanded": None,
+        "readback": None,
+        "look": None,
+        "command_count": 0,
+        "reason": reason,
+        "pass_id": None if idle else 1,
+    }
+
+
+def local(iso: str) -> str:
+    return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def state_line(status: dict[str, Any], rotator: str = "rot") -> str:
+    aos, los = local(status["aos"]), local(status["los"])
+    return f"Tracking ISS: {status['state']}, AOS {aos}, LOS {los}, rotator {rotator}"
+
+
+def test_track_posts_the_satellite_and_prints_the_state_line() -> None:
+    status = make_status()
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=status)
+        result = runner.invoke(app, ["track", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {"norad_id": 25544}
+    assert result.stdout.strip() == state_line(status)
+
+
+def test_track_sends_the_requested_aos_in_utc() -> None:
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=make_status())
+        result = runner.invoke(app, ["track", "25544", "--aos", "2026-12-03T19:00:00+01:00"])
+    assert result.exit_code == 0, result.output
+    body = json.loads(route.calls.last.request.content)
+    assert body == {"norad_id": 25544, "aos": "2026-12-03T18:00:00+00:00"}
+
+
+def test_track_reads_an_aos_without_offset_as_local_time() -> None:
+    naive = "2026-12-03T18:00:00"
+    expected = datetime.fromisoformat(naive).astimezone().astimezone(UTC).isoformat()
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=make_status())
+        result = runner.invoke(app, ["track", "25544", "--aos", naive])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content)["aos"] == expected
+
+
+def test_track_rejects_a_malformed_aos() -> None:
+    result = runner.invoke(app, ["track", "25544", "--aos", "tomorrow"])
+    assert result.exit_code == 2
+    assert "ISO 8601" in result.output
+
+
+def test_track_busy_prints_the_error() -> None:
+    with respx.mock:
+        respx.post(f"{BASE}/track").respond(409, json={"detail": "a track is already running"})
+        result = runner.invoke(app, ["track", "25544"])
+    assert result.exit_code == 1
+    assert "error: a track is already running" in result.output
+
+
+def test_track_without_rotator_names_none() -> None:
+    status = make_status(rotator=None)
+    with respx.mock:
+        respx.post(f"{BASE}/track").respond(201, json=status)
+        result = runner.invoke(app, ["track", "25544"])
+    assert result.stdout.strip() == state_line(status, rotator="none")
+
+
+def test_track_json_passthrough() -> None:
+    status = make_status()
+    with respx.mock:
+        respx.post(f"{BASE}/track").respond(201, json=status)
+        result = runner.invoke(app, ["--json", "track", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == status
+
+
+def test_stop_deletes_a_running_track() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=make_status("tracking"))
+        route = respx.delete(f"{BASE}/track").respond(204)
+        result = runner.invoke(app, ["stop"])
+        quiet = runner.invoke(app, ["--json", "stop"])
+    assert result.exit_code == 0, result.output
+    assert route.call_count == 2
+    assert result.stdout.strip() == "Track stopped."
+    assert quiet.exit_code == 0
+    assert quiet.stdout == ""
+
+
+@pytest.mark.parametrize("state", ["idle", "done", "aborted"])
+def test_stop_without_a_running_track_sends_nothing(state: str) -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=make_status(state))
+        route = respx.delete(f"{BASE}/track").respond(204)
+        result = runner.invoke(app, ["stop"])
+    assert result.exit_code == 0, result.output
+    assert not route.called
+    assert result.stdout.strip() == "No track running."
+
+
+def test_status_prints_the_state_line() -> None:
+    status = make_status("tracking")
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=status)
+        result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == state_line(status)
+
+
+def test_status_when_idle_says_no_track_is_running() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=make_status("idle"))
+        result = runner.invoke(app, ["status"])
+        raw = runner.invoke(app, ["--json", "status"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == "No track running."
+    assert json.loads(raw.stdout) == make_status("idle")
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"), [("aborted", "stopped by operator"), ("done", "parked")]
+)
+def test_status_after_a_track_names_the_last_track(state: str, reason: str) -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=make_status(state, reason=reason))
+        result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout.strip() == f"Last track ISS: {state}, {reason}"
+
+
+def make_record(outcome: str | None, reason: str | None) -> dict[str, Any]:
+    p = make_pass()
+    return {
+        "id": 1,
+        "norad_id": 25544,
+        "name": "ISS",
+        "transponder_uuid": None,
+        "devices": {"rotator": "rot"},
+        "aos": p["aos"],
+        "los": p["los"],
+        "max_elevation_deg": 62.4,
+        "outcome": outcome,
+        "outcome_reason": reason,
+        "command_count": 12,
+        "retune_count": None,
+    }
+
+
+def test_history_table_renders() -> None:
+    records = [make_record("aborted", "stopped by operator"), make_record(None, None)]
+    with respx.mock:
+        route = respx.get(f"{BASE}/history").respond(json=records)
+        result = runner.invoke(app, ["history", "--limit", "5"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    assert route.calls.last.request.url.params["limit"] == "5"
+    for text in ("Satellite", "AOS", "LOS", "Max el", "Outcome", "Reason"):
+        assert text in result.stdout
+    assert local(records[0]["aos"]) in result.stdout
+    assert local(records[0]["los"]) in result.stdout
+    assert "62.4" in result.stdout
+    assert "stopped by operator" in result.stdout
+    assert "running" in result.stdout
+
+
+def test_history_defaults_to_50_and_reports_an_empty_history() -> None:
+    with respx.mock:
+        route = respx.get(f"{BASE}/history").respond(json=[])
+        result = runner.invoke(app, ["history"])
+    assert route.calls.last.request.url.params["limit"] == "50"
+    assert result.stdout.strip() == "No passes recorded."
+
+
+def test_history_json_passthrough() -> None:
+    records = [make_record("completed", "parked")]
+    with respx.mock:
+        respx.get(f"{BASE}/history").respond(json=records)
+        result = runner.invoke(app, ["--json", "history"])
+    assert json.loads(result.stdout) == records
+
+
 def test_help_lists_every_command() -> None:
     result = runner.invoke(app, ["--help"])
-    for name in ("serve", "demo", "passes", "sats", "sources", "devices", "rotor", "radio"):
+    for name in (
+        "serve",
+        "demo",
+        "passes",
+        "sats",
+        "sources",
+        "devices",
+        "rotor",
+        "radio",
+        "track",
+        "stop",
+        "status",
+        "history",
+    ):
         assert name in result.stdout
 
 
@@ -482,3 +692,18 @@ def test_passes_without_location_prints_the_field_error() -> None:
         result = runner.invoke(app, ["passes"])
     assert result.exit_code == 1
     assert result.stderr == "error: location: location is not set\n"
+
+
+def test_history_limit_outside_1_to_500_is_refused() -> None:
+    result = runner.invoke(app, ["history", "--limit", "0"])
+    assert result.exit_code == 2
+
+
+def test_track_accepts_the_aos_as_printed_by_passes() -> None:
+    printed = "2026-12-03 19:01:38"
+    expected = datetime.fromisoformat(printed).astimezone().astimezone(UTC).isoformat()
+    with respx.mock:
+        route = respx.post(f"{BASE}/track").respond(201, json=make_status())
+        result = runner.invoke(app, ["track", "25544", "--aos", printed])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content)["aos"] == expected

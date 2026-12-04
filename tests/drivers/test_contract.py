@@ -5,6 +5,8 @@ import socket
 
 import pytest
 
+from stams.drivers.gs232 import Gs232Rotator, Gs232Settings
+from stams.drivers.hamlib_rot import HamlibRotator, HamlibRotSettings
 from stams.drivers.radio import Radio
 from stams.drivers.rotator import Rotator
 from stams.drivers.sim_radio import SimRadio, SimRadioSettings
@@ -26,6 +28,14 @@ def test_sim_radio_constructor_does_no_io(forbid_io):
 
 def test_sim_rotator_constructor_does_no_io(forbid_io):
     SimRotator("rotator", SimRotatorSettings())
+
+
+def test_hamlib_rotator_constructor_does_no_io(forbid_io):
+    HamlibRotator("rotator", HamlibRotSettings())
+
+
+def test_gs232_rotator_constructor_does_no_io(forbid_io):
+    Gs232Rotator("rotator", Gs232Settings(port="/dev/ttyUSB0"))
 
 
 @pytest.mark.parametrize("protocol", [Radio, Rotator])

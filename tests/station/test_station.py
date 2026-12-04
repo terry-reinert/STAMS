@@ -125,6 +125,18 @@ def test_device_override_naming_unknown_device_rejected():
     assert "'gone'" in info.value.message
 
 
+@pytest.mark.parametrize(
+    ("role", "device"), [(Role.ROTATOR, "ic9100"), (Role.UPLINK, "g5500"), (Role.DOWNLINK, "g5500")]
+)
+def test_device_override_naming_device_without_the_role_rejected(role: Role, device: str):
+    satellites = [SatelliteConfig(norad_id=25544, device_overrides={role: device})]
+    settings = make_settings().model_copy(update={"satellites": satellites})
+    with pytest.raises(ConfigError) as info:
+        validate_drivers(settings, RADIOS, ROTATORS)
+    assert info.value.field == f"satellites[0].device_overrides.{role.value}"
+    assert info.value.message == f"override for {role.value} names {device}, which lacks that role"
+
+
 def test_references_to_configured_devices_accepted():
     settings = make_settings().model_copy(
         update={
@@ -225,6 +237,36 @@ async def test_station_manual_rotor_accepts_targets_on_the_limits():
     await station.stop()
 
 
+def with_offsets(az: float, el: float) -> Settings:
+    settings = make_settings()
+    rotator = settings.devices[1].model_copy(update={"az_offset_deg": az, "el_offset_deg": el})
+    return settings.model_copy(update={"devices": [settings.devices[0], rotator]})
+
+
+async def test_station_manual_rotor_adds_the_offsets():
+    station = await started(with_offsets(10, -5))
+    await station.manual_rotor("g5500", AzEl(azimuth_deg=100, elevation_deg=20))
+    assert driver(station, "g5500")._target == AzEl(azimuth_deg=110, elevation_deg=15)
+    await station.stop()
+
+
+async def test_station_manual_rotor_checks_limits_after_the_offsets():
+    station = await started(with_offsets(10, -5))
+    await station.manual_rotor("g5500", AzEl(azimuth_deg=-10, elevation_deg=5))
+    assert driver(station, "g5500")._target == AzEl(azimuth_deg=0, elevation_deg=0)
+    with pytest.raises(CommandRejected, match=r"g5500: azimuth 445.0 is outside -10.0 to 440.0"):
+        await station.manual_rotor("g5500", AzEl(azimuth_deg=445, elevation_deg=10))
+    with pytest.raises(CommandRejected, match=r"g5500: elevation 0.0 is outside 5.0 to 185.0"):
+        await station.manual_rotor("g5500", AzEl(azimuth_deg=90, elevation_deg=0))
+    await station.stop()
+
+
+async def test_station_rotor_position_subtracts_the_offsets():
+    station = await started(with_offsets(10, -5))
+    assert await station.rotor_position("g5500") == AzEl(azimuth_deg=-10, elevation_deg=5)
+    await station.stop()
+
+
 async def test_station_rotor_position_reads_a_rotator_and_refuses_a_radio():
     station = await started(make_settings())
     assert await station.rotor_position("g5500") == AzEl(azimuth_deg=0, elevation_deg=0)
@@ -283,3 +325,29 @@ async def test_health_callback_reaches_kept_and_added_devices_once() -> None:
     seen.clear()
     await station.stop()
     assert sorted(seen) == sorted((d.name, "disconnected") for d in grown.devices)
+
+
+def _satellite(overrides: dict[Role, str]) -> Satellite:
+    return Satellite(
+        norad_id=1,
+        name="X",
+        elements=None,
+        transponders=[],
+        config=SatelliteConfig(norad_id=1, device_overrides=overrides),
+    )
+
+
+async def test_station_rotator_for_uses_override_then_preference():
+    settings = make_settings()
+    settings.devices.append(DeviceConfig(name="az2", driver="sim_rotator", roles=[Role.ROTATOR]))
+    settings.roles = RolesConfig(preference={Role.ROTATOR: ["az2"]})
+    station = Station(lambda: settings, RADIOS, ROTATORS)
+    assert station.rotator_for(_satellite({})) == "az2"
+    assert station.rotator_for(_satellite({Role.ROTATOR: "g5500"})) == "g5500"
+
+
+async def test_station_rotator_for_is_none_without_a_rotator():
+    settings = make_settings()
+    settings.devices = settings.devices[:1]
+    station = Station(lambda: settings, RADIOS, ROTATORS)
+    assert station.rotator_for(_satellite({})) is None

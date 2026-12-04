@@ -12,13 +12,22 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import stams
-from stams.api import routes_catalog, routes_events, routes_settings, routes_sources, routes_station
+from stams.api import (
+    routes_catalog,
+    routes_events,
+    routes_settings,
+    routes_sources,
+    routes_station,
+    routes_track,
+)
 from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
-from stams.service import LocationUnset, Service
+from stams.predict.observer import LocationUnset
+from stams.service import PassNotFound, Service
 from stams.station.station import PttForbidden
 from stams.station.supervisor import DeviceUnavailable
+from stams.tracker.status import TrackBusy
 
 _LOG = logging.getLogger("stams.api")
 
@@ -62,7 +71,11 @@ async def _ptt_forbidden(request: Request, exc: Exception) -> JSONResponse:
     return _error(403, "ptt_policy is never")
 
 
-async def _unavailable(request: Request, exc: Exception) -> JSONResponse:
+async def _not_found(request: Request, exc: Exception) -> JSONResponse:
+    return _error(404, str(exc))
+
+
+async def _conflict(request: Request, exc: Exception) -> JSONResponse:
     return _error(409, str(exc))
 
 
@@ -105,11 +118,21 @@ def create_app(service: Service) -> FastAPI:
     app.state.service = service
     app.add_exception_handler(ConfigError, _config_error)
     app.add_exception_handler(PttForbidden, _ptt_forbidden)
-    app.add_exception_handler(DeviceUnavailable, _unavailable)
+    app.add_exception_handler(DeviceUnavailable, _conflict)
     app.add_exception_handler(LocationUnset, _location_unset)
+    app.add_exception_handler(TrackBusy, _conflict)
+    app.add_exception_handler(PassNotFound, _not_found)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(CommandRejected, _rejected)
-    for module in (routes_catalog, routes_station, routes_sources, routes_settings, routes_events):
+    modules = (
+        routes_catalog,
+        routes_station,
+        routes_track,
+        routes_sources,
+        routes_settings,
+        routes_events,
+    )
+    for module in modules:
         app.include_router(module.router, prefix=API_PREFIX, responses=error_responses(422))
     _mount_root(app)
     return app

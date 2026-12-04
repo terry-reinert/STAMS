@@ -39,31 +39,44 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
 - `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source with content-derived ids, weekly downloads
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
-- `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator
+- `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator, and `select_rotator` for a satellite
+- `src/stams/station/frame.py` conversion between the antenna frame and a rotator's device frame using its calibration offsets
 - `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
-- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator limit check, and `replace_devices` restarting only changed devices
+- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator commands and readback in the antenna frame with their limit check, `rotator_for` a satellite, and `replace_devices` restarting only changed devices
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
 - `src/stams/drivers/health.py` device connection state and health snapshot
 - `src/stams/drivers/errors.py` `CommandRejected`, raised for refused input; the supervisor does not fault the device
+- `src/stams/drivers/hamlib_client.py` line client for a Hamlib daemon's `+` extended protocol, with `RPRT` code mapping
+- `src/stams/drivers/gs232.py` `gs232` rotator driver for GS-232A/B serial controllers
+- `src/stams/drivers/hamlib_rot.py` `hamlib_rot` rotator driver over that client
 - `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
 - `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
-- `src/stams/predict/observer.py` ground observer built from a configured location
+- `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`
 - `src/stams/predict/propagate.py` skyfield propagation, look angles with range rate, and the Doppler sign convention
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
+- `src/stams/tracker/__init__.py` rotator tracking package
+- `src/stams/tracker/path.py` `plan_path` choosing normal, overlap, or flip pointing for a pass
+- `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
+- `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband
+- `src/stams/tracker/history.py` `PassHistory` recording each tracked pass and its outcome in the `passes` table
+- `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan
+- `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` snapshot, and `TrackBusy`
+- `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues
 - `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, static web mount
 - `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
 - `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
 - `src/stams/api/routes_catalog.py` satellite and pass routes
 - `src/stams/api/routes_station.py` device CRUD, manual control, rotator position, PTT, and role routes
+- `src/stams/api/routes_track.py` track start, stop, status, and preposition routes, and pass history
 - `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
 - `src/stams/api/routes_settings.py` settings get and patch routes
 - `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
 - `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits, taken from the written bytes after a save
-- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections, `passes` and `LocationUnset`
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, the tracker and pass history on their own database connection, `start_track`, `stop_track`, `preposition`, and `track_status`, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections (a running track is stopped when its rotator is replaced), and `passes`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
-- `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
+- `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands, `track`, `stop`, `status`, and `history` among them
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
 - `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads
@@ -75,13 +88,14 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `deploy/stams.service` systemd unit running `stams serve --data-dir /var/lib/stams` as the `stams` user
 - `docs/configuration.md` every `stams.toml` setting and its default
 - `docs/data-sources.md` source URLs, intervals, cache files, attribution, and halt handling
+- `docs/hardware-checklist.md` bench procedure for a G-5500 with a GS-232B
 - `docs/drivers.md` driver contract for plugin authors: entry points, timeouts, error classes, testing
 
 ## Plugins
 
 Drivers and sources load through entry points declared in `pyproject.toml`. The
 groups are `stams.radios`, `stams.rotators`, `stams.element_sources`,
-`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators
+`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators, `hamlib_rot` and `gs232` for rotators,
 and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
 `satnogs_transmitters` for transponders.
 

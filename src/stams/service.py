@@ -1,8 +1,9 @@
-"""Composition root: loads settings and wires the catalog, sources, station, and events."""
+"""Composition root: loads settings and wires the catalog, sources, station, tracker, and events."""
 
 import asyncio
 import logging
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,7 +16,7 @@ from pydantic import BaseModel, ValidationError
 from stams import __version__
 from stams.api.events import EventHub
 from stams.catalog.catalog import Catalog
-from stams.catalog.models import SourceStatus
+from stams.catalog.models import Satellite, SourceStatus
 from stams.catalog.store import CatalogStore
 from stams.config import (
     DEFAULT_SOURCES,
@@ -28,8 +29,9 @@ from stams.config import (
 )
 from stams.db import open_db
 from stams.drivers.health import DeviceHealth
+from stams.drivers.rotator import AzEl
 from stams.errors import ConfigError
-from stams.predict.observer import Observer
+from stams.predict.observer import LocationUnset, Observer
 from stams.predict.passes import Pass, find_passes
 from stams.settings_watch import UNREADABLE, FileStamp, same_content, stamp_file, stamp_written
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
@@ -45,20 +47,20 @@ from stams.sources.registry import (
     plugin_names,
 )
 from stams.station.station import Station
+from stams.tracker.history import PassHistory
+from stams.tracker.status import ACTIVE_STATES, TrackStatus
+from stams.tracker.tracker import Tracker
 
 _LOG = logging.getLogger("stams.service")
 
 USER_AGENT = f"stams/{__version__} (+https://github.com/terry-reinert/stams)"
 HTTP_TIMEOUT_S = 30.0
 SETTINGS_POLL_S = 2.0
+_AOS_TOLERANCE = timedelta(seconds=1)
 
 
-class LocationUnset(RuntimeError):  # noqa: N818 - names the condition, like SourceHalted
-    """Pass prediction was requested before the station location was set."""
-
-    def __init__(self) -> None:
-        """Create the error."""
-        super().__init__("location is not set")
+class PassNotFound(LookupError):  # noqa: N818 - names the condition, like LocationUnset
+    """The requested satellite, its elements, or the requested pass do not exist."""
 
 
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
@@ -157,7 +159,7 @@ def observer_for(location: Location | None) -> Observer | None:
 
 
 class Service:
-    """Owns the database, catalog, sources, station, and event hub for one data directory.
+    """Owns the database, catalog, sources, station, tracker, and event hub for one data directory.
 
     Attributes:
         settings: Current validated settings; replaced on every update.
@@ -185,6 +187,7 @@ class Service:
         settings_path: Path | None = None,
         http_client: httpx.AsyncClient | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        tracker_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """Create a stopped service.
 
@@ -194,14 +197,19 @@ class Service:
             http_client: Client shared by sources. When omitted the service builds one
                 and closes it on ``stop``; an injected client is never closed.
             now: Clock returning the current UTC time.
+            tracker_sleep: Awaitable sleep the tracker waits on between ticks.
         """
         self._data_dir = data_dir
         self._settings_path = settings_path or data_dir / "stams.toml"
         self._injected_client = http_client
         self._now = now
+        self._tracker_sleep = tracker_sleep
         self.events = EventHub()
         self._db: aiosqlite.Connection | None = None
         self._station: Station | None = None
+        self._history_db: aiosqlite.Connection | None = None
+        self._history: PassHistory | None = None
+        self._tracker: Tracker | None = None
         self._refresh_task: asyncio.Task[None] | None = None
         self._watch_task: asyncio.Task[None] | None = None
         self._owns_client = False
@@ -220,7 +228,7 @@ class Service:
             raise RuntimeError("service not started")
 
     async def start(self) -> None:
-        """Load settings, open the database, and start the station, refresh loop, and watcher.
+        """Load settings, open the databases, and start the station, tracker, refresh, and watcher.
 
         A WARNING is logged when the station location is not set.
 
@@ -245,6 +253,7 @@ class Service:
             self._start_refresh(sources)
             self._station = self._build_station()
             await self._station.start()
+            await self._start_tracker(self._station)
             self._watch_task = asyncio.create_task(self._watch_forever())
             self._started = True
         except BaseException:
@@ -252,6 +261,27 @@ class Service:
             raise
         if self.settings.location is None:
             _LOG.warning("station location is not set; pass predictions are refused until it is")
+
+    async def _start_tracker(self, station: Station) -> None:
+        """Open the pass history on its own connection and build the idle tracker.
+
+        Records left without an outcome by an earlier run are closed as aborted.
+        """
+        self._history_db = await open_db(self._data_dir / "stams.db")
+        self._history = PassHistory(self._history_db)
+        closed = await self._history.close_open("service restarted")
+        if closed:
+            _LOG.info("closed pass records left open by a previous run: %d", closed)
+        self._tracker = Tracker(
+            observer=lambda: self.observer,
+            station=station,
+            events=self.events,
+            history=self._history,
+            settings=lambda: self.settings,
+            now=self._now,
+            monotonic=time.monotonic,
+            sleep=self._tracker_sleep,
+        )
 
     def _load_settings(self) -> None:
         if self._settings_path.exists():
@@ -301,6 +331,28 @@ class Service:
         return self._station
 
     @property
+    def tracker(self) -> Tracker:
+        """The pass tracker.
+
+        Raises:
+            RuntimeError: The service has not been started.
+        """
+        if self._tracker is None:
+            raise RuntimeError("service is not started; call start() first")
+        return self._tracker
+
+    @property
+    def history(self) -> PassHistory:
+        """The record of tracked passes.
+
+        Raises:
+            RuntimeError: The service has not been started.
+        """
+        if self._history is None:
+            raise RuntimeError("service is not started; call start() first")
+        return self._history
+
+    @property
     def started(self) -> bool:
         """True between a successful ``start`` and the next ``stop``."""
         return self._started
@@ -322,20 +374,34 @@ class Service:
             )
 
     async def stop(self) -> None:
-        """Stop the refresh loop and station, then close the database and an owned client.
+        """Stop the tracker, refresh loop, and station, then close the databases and client.
 
-        Safe to call more than once. Waits for a settings update in progress to finish.
+        A running track is aborted with the reason ``service stopping``. Safe to call more
+        than once. Waits for a settings update in progress to finish. An injected HTTP
+        client is left open.
         """
         async with self._update_lock:
             self._started = False
             try:
-                await self._stop_watch()
-                await self._stop_refresh()
-                station, self._station = self._station, None
-                if station is not None:
-                    await station.stop()
+                await self._stop_tracker()
             finally:
-                await self._close_resources()
+                await self._stop_loops_and_station()
+
+    async def _stop_tracker(self) -> None:
+        tracker, self._tracker = self._tracker, None
+        if tracker is not None:
+            await tracker.stop("service stopping")
+
+    async def _stop_loops_and_station(self) -> None:
+        """Stop the watcher, refresh loop, and station, then close resources."""
+        try:
+            await self._stop_watch()
+            await self._stop_refresh()
+            station, self._station = self._station, None
+            if station is not None:
+                await station.stop()
+        finally:
+            await self._close_resources()
 
     async def _stop_refresh(self) -> None:
         task, self._refresh_task = self._refresh_task, None
@@ -354,10 +420,13 @@ class Service:
         await asyncio.gather(task, return_exceptions=True)
 
     async def _close_resources(self) -> None:
-        db, self._db = self._db, None
+        self._history = None
+        connections = (self._history_db, self._db)
+        self._history_db = self._db = None
         try:
-            if db is not None:
-                await db.close()
+            for db in connections:
+                if db is not None:
+                    await db.close()
         finally:
             if self._owns_client:
                 self._owns_client = False
@@ -484,8 +553,9 @@ class Service:
         """Switch to ``prepared`` settings, restarting only the parts whose section changed.
 
         ``location`` rebuilds the observer, ``sources`` rebuilds the refresh loop, and
-        ``devices`` restarts only devices whose configuration differs. Every other
-        section, ``roles`` included, is read live and needs no restart.
+        ``devices`` restarts only devices whose configuration differs, first stopping a
+        running track whose rotator is among them. Every other section, ``roles``
+        included, is read live and needs no restart.
         """
         new = prepared.settings
         changed = changed_keys(self.settings, new)
@@ -496,9 +566,23 @@ class Service:
             await self._stop_refresh()
             self._start_refresh(prepared.sources)
         if "devices" in changed:
+            await self._release_replaced_rotator(prepared.station)
             await self.station.replace_devices(prepared.station)
         if changed:
             self.events.publish({"type": "settings.changed", "data": {"changed": changed}})
+
+    async def _release_replaced_rotator(self, candidate: Station) -> None:
+        """Stop a running track whose rotator ``candidate`` removes or reconfigures."""
+        tracker = self._tracker
+        if tracker is None:
+            return
+        status = tracker.status
+        if status.state not in ACTIVE_STATES or status.rotator is None:
+            return
+        current = self.station.supervisor(status.rotator).config
+        kept = any(s.name == status.rotator and s.config == current for s in candidate.devices)
+        if not kept:
+            await tracker.stop("rotator configuration changed")
 
     async def retest_device(self, name: str) -> DeviceHealth:
         """Disconnect and reconnect one device, serialized with settings updates.
@@ -548,3 +632,95 @@ class Service:
                 continue
             found += await asyncio.to_thread(find_passes, observer, satellite, start, window, 0.0)
         return sorted(found, key=lambda p: p.aos)
+
+    async def _find_pass(self, norad_id: int, aos: datetime | None) -> tuple[Satellite, Pass]:
+        """Resolve a satellite and choose one of its passes over the scheduler horizon.
+
+        Raises:
+            LocationUnset: The station location is not set.
+            PassNotFound: The satellite is unknown, has no elements, or has no matching pass.
+        """
+        observer = self.observer
+        if observer is None:
+            raise LocationUnset
+        satellite = await self.catalog.satellite(norad_id)
+        if satellite is None:
+            raise PassNotFound(f"unknown satellite {norad_id}")
+        if satellite.elements is None:
+            raise PassNotFound(f"no elements for satellite {norad_id}")
+        now = self._now()
+        hours = self.settings.scheduler.horizon_hours
+        found = await asyncio.to_thread(
+            find_passes, observer, satellite, now, timedelta(hours=hours), 0.0
+        )
+        if aos is None:
+            chosen = next((p for p in found if p.los > now), None)
+            missing = f"no pass of {norad_id} in the next {hours} hours"
+        else:
+            chosen = next((p for p in found if abs(p.aos - aos) <= _AOS_TOLERANCE), None)
+            missing = f"no pass of {norad_id} at {aos}"
+        if chosen is None:
+            raise PassNotFound(missing)
+        return satellite, chosen
+
+    async def start_track(self, norad_id: int, aos: datetime | None) -> TrackStatus:
+        """Track one pass of a satellite with its rotator.
+
+        Args:
+            norad_id: Satellite catalog number.
+            aos: Acquisition of signal of the pass, matched within one second; None
+                tracks the first pass that has not ended yet.
+
+        Returns:
+            The tracker status after arming.
+
+        Raises:
+            PassNotFound: The satellite is unknown, has no elements, or has no such pass
+                within the scheduler horizon.
+            LocationUnset: The station location is not set.
+            TrackBusy: A track is already running.
+            RuntimeError: The service is not started.
+        """
+        async with self._update_lock:
+            self._require_started()
+            satellite, p = await self._find_pass(norad_id, aos)
+            return await self.tracker.start(satellite, p)
+
+    async def stop_track(self) -> None:
+        """Abort the running track, if any, and halt its rotator.
+
+        Does nothing while the service is stopped or stopping.
+        """
+        async with self._update_lock:
+            if self._tracker is not None:
+                await self._tracker.stop()
+
+    async def preposition(self, norad_id: int, aos: datetime | None) -> AzEl:
+        """Point a satellite's rotator where one of its passes will rise, without tracking.
+
+        Args:
+            norad_id: Satellite catalog number.
+            aos: Acquisition of signal of the pass, as for ``start_track``.
+
+        Returns:
+            The commanded position in the antenna frame.
+
+        Raises:
+            PassNotFound: The satellite is unknown, has no elements, or has no such pass.
+            LocationUnset: The station location is not set.
+            TrackBusy: A track is running.
+            CommandRejected: No rotator serves the satellite.
+            RuntimeError: The service is not started.
+        """
+        async with self._update_lock:
+            self._require_started()
+            satellite, p = await self._find_pass(norad_id, aos)
+            return await self.tracker.preposition(satellite, p)
+
+    def track_status(self) -> TrackStatus:
+        """Return what the tracker is doing; ``idle`` before the first track.
+
+        Raises:
+            RuntimeError: The service is not started.
+        """
+        return self.tracker.status

@@ -26,9 +26,11 @@ from stams.cli.server import (
 from stams.config import default_data_dir, save_settings
 from stams.drivers.radio import Mode, Vfo
 from stams.service import Service
+from stams.tracker.status import ACTIVE_STATES, TrackState
 
 DEFAULT_URL = "http://127.0.0.1:8730"
 STALE_FOOTNOTE = "* elements older than 30 days"
+NO_TRACK = "No track running."
 
 app = typer.Typer(no_args_is_help=True, help="Control a STAMS satellite ground station.")
 sats = typer.Typer(no_args_is_help=True, help="List satellites and choose which are tracked.")
@@ -124,6 +126,10 @@ def _yes_no(flag: bool) -> str:
     return "yes" if flag else "no"
 
 
+def _local(value: str) -> str:
+    return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
 @app.command()
 @_handled
 def passes(
@@ -147,7 +153,7 @@ def _render_passes(data: list[dict[str, Any]], hours: float, min_el: float) -> N
         rows.append(
             [
                 p["name"] + ("*" if p["stale"] else ""),
-                aos.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+                _local(p["aos"]),
                 aos.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
                 _duration(p["duration_s"]),
                 f"{p['max_elevation_deg']:.1f}",
@@ -158,6 +164,107 @@ def _render_passes(data: list[dict[str, Any]], hours: float, min_el: float) -> N
     _print_table("Upcoming passes", columns, rows)
     if any(p["stale"] for p in data):
         typer.echo(STALE_FOOTNOTE)
+
+
+def _aos_body(norad_id: int, aos: str | None) -> dict[str, Any]:
+    body: dict[str, Any] = {"norad_id": norad_id}
+    if aos is None:
+        return body
+    try:
+        when = datetime.fromisoformat(aos)
+    except ValueError as err:
+        raise typer.BadParameter(f"{aos!r} is not an ISO 8601 time", param_hint="--aos") from err
+    body["aos"] = when.astimezone(UTC).isoformat()
+    return body
+
+
+def _running(status: dict[str, Any]) -> bool:
+    return TrackState(status["state"]) in ACTIVE_STATES
+
+
+def _render_track(status: dict[str, Any]) -> None:
+    if status["state"] == TrackState.IDLE:
+        typer.echo(NO_TRACK)
+        return
+    if not _running(status):
+        typer.echo(f"Last track {status['name']}: {status['state']}, {status['reason']}")
+        return
+    typer.echo(
+        f"Tracking {status['name']}: {status['state']}, AOS {_local(status['aos'])}, "
+        f"LOS {_local(status['los'])}, rotator {status['rotator'] or 'none'}"
+    )
+
+
+@app.command()
+@_handled
+def track(
+    ctx: typer.Context,
+    norad_id: Norad,
+    aos: Annotated[
+        str | None,
+        typer.Option(
+            help="AOS of the pass to track, ISO 8601; local time when it has no offset. "
+            "Defaults to the next pass."
+        ),
+    ] = None,
+) -> None:
+    """Track a pass of a satellite with its rotator."""
+    body = _aos_body(norad_id, aos)
+    with _api(ctx) as api:
+        data = api.post("/track", body)
+    _emit(ctx, data, _render_track)
+
+
+@app.command()
+@_handled
+def stop(ctx: typer.Context) -> None:
+    """Abort the running track and halt its rotator."""
+    with _api(ctx) as api:
+        if not _running(api.get("/track")):
+            _confirm(ctx, NO_TRACK)
+            return
+        api.delete("/track")
+    _confirm(ctx, "Track stopped.")
+
+
+@app.command()
+@_handled
+def status(ctx: typer.Context) -> None:
+    """Show the current track."""
+    with _api(ctx) as api:
+        data = api.get("/track")
+    _emit(ctx, data, _render_track)
+
+
+def _render_history(data: list[dict[str, Any]]) -> None:
+    if not data:
+        typer.echo("No passes recorded.")
+        return
+    rows = [
+        [
+            r["name"],
+            _local(r["aos"]),
+            _local(r["los"]),
+            f"{r['max_elevation_deg']:.1f}",
+            r["outcome"] or "running",
+            r["outcome_reason"] or "",
+        ]
+        for r in data
+    ]
+    columns = ["Satellite", "AOS", "LOS", "Max el", "Outcome", "Reason"]
+    _print_table("Pass history", columns, rows)
+
+
+@app.command()
+@_handled
+def history(
+    ctx: typer.Context,
+    limit: Annotated[int, typer.Option(min=1, max=500, help="Most passes to show.")] = 50,
+) -> None:
+    """List tracked passes, newest first, with how each one ended."""
+    with _api(ctx) as api:
+        data = api.get("/history", limit=limit)
+    _emit(ctx, data, _render_history)
 
 
 @sats.command("list")
@@ -273,7 +380,7 @@ def devices_test(ctx: typer.Context, name: DeviceName) -> None:
 @rotor.command("pos")
 @_handled
 def rotor_pos(ctx: typer.Context, name: DeviceName) -> None:
-    """Read the rotator's current position."""
+    """Read the rotator's current position in the antenna frame."""
     with _api(ctx) as api:
         data = api.get(f"/devices/{name}/position")
     _emit(
@@ -291,7 +398,7 @@ def rotor_goto(
     az: Annotated[float, typer.Argument(help="Azimuth in degrees.")],
     el: Annotated[float, typer.Argument(help="Elevation in degrees.")],
 ) -> None:
-    """Point the rotator at an azimuth and elevation."""
+    """Point the rotator at an azimuth and elevation in the antenna frame."""
     with _api(ctx) as api:
         api.post(f"/devices/{name}/rotor", {"azimuth_deg": az, "elevation_deg": el})
     _confirm(ctx, f"{name}: pointing at az {az:g} el {el:g}")

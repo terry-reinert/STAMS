@@ -70,6 +70,11 @@ class SimRotator:
         self._jammed = False
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
+    @property
+    def target(self) -> AzEl:
+        """The last commanded position, after clamping to the rotator limits."""
+        return self._target
+
     def _require_connected(self) -> None:
         if self._health.state is not DeviceState.CONNECTED:
             raise RuntimeError("not connected")

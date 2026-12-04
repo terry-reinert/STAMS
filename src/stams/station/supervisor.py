@@ -149,6 +149,21 @@ class DeviceSupervisor:
                 self._schedule_reconnect()
                 raise
 
+    async def fault(self, reason: str) -> None:
+        """Mark a connected device faulted, close it, and start reconnecting.
+
+        Uses the same path as a failed call. Does nothing when the device is not connected.
+
+        Args:
+            reason: Message recorded in the device health.
+        """
+        async with self._lock:
+            if self._health.state is not DeviceState.CONNECTED:
+                return
+            self._set_state(DeviceState.FAULTED, reason)
+            await self._close_after_fault()
+            self._schedule_reconnect()
+
     async def _close_after_fault(self) -> None:
         try:
             await self.device.close()

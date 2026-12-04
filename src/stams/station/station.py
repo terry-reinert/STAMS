@@ -7,9 +7,10 @@ from collections.abc import Callable, Mapping
 from stams.catalog.models import Satellite, Transponder
 from stams.config import PttPolicy, Settings, driver_registry_for, validate_drivers
 from stams.drivers.errors import CommandRejected
-from stams.drivers.radio import Mode, RadioCapabilities, Vfo
+from stams.drivers.radio import Mode, RadioCapabilities, Role, Vfo
 from stams.drivers.rotator import AzEl, RotatorCapabilities
-from stams.station.roles import DeviceSummary, Selection, select_devices
+from stams.station.frame import to_antenna_frame, to_device_frame
+from stams.station.roles import DeviceSummary, Selection, select_devices, select_rotator
 from stams.station.supervisor import DeviceSupervisor, HealthCallback
 
 _log = logging.getLogger("stams.station")
@@ -36,16 +37,28 @@ def _rotator_capabilities(name: str, caps: object) -> RotatorCapabilities:
     return caps
 
 
-def _check_rotor_target(name: str, caps: object, target: AzEl) -> None:
-    caps = _rotator_capabilities(name, caps)
+def _check_rotor_target(supervisor: DeviceSupervisor, target: AzEl) -> AzEl:
+    """Return ``target`` in the device frame, refusing it outside the rotator's limits.
+
+    The refusal names the target and the limits in the antenna frame the operator uses.
+    """
+    name, config = supervisor.name, supervisor.config
+    caps = _rotator_capabilities(name, supervisor.device.capabilities)
+    sent = to_device_frame(target, config)
     axes = (
-        ("azimuth", target.azimuth_deg, caps.az_min_deg, caps.az_max_deg),
-        ("elevation", target.elevation_deg, caps.el_min_deg, caps.el_max_deg),
+        ("azimuth", target.azimuth_deg, sent.azimuth_deg, caps.az_min_deg, caps.az_max_deg),
+        ("elevation", target.elevation_deg, sent.elevation_deg, caps.el_min_deg, caps.el_max_deg),
     )
-    for axis, value, low, high in axes:
-        if not low <= value <= high:
-            msg = f"{name}: {axis} {float(value)} is outside {float(low)} to {float(high)}"
+    offsets = {"azimuth": config.az_offset_deg, "elevation": config.el_offset_deg}
+    for axis, value, device_value, low, high in axes:
+        if not low <= device_value <= high:
+            shift = offsets[axis]
+            msg = (
+                f"{name}: {axis} {float(value)} is outside "
+                f"{float(low - shift)} to {float(high - shift)}"
+            )
             raise CommandRejected(msg, field=f"body.{axis}_deg")
+    return sent
 
 
 class Station:
@@ -161,6 +174,14 @@ class Station:
             satellite.config.device_overrides,
         )
 
+    def rotator_for(self, satellite: Satellite) -> str | None:
+        """Name the rotator for a satellite: its override, else the preference order."""
+        return select_rotator(
+            self.summaries(),
+            self._settings().roles.preference,
+            satellite.config.device_overrides.get(Role.ROTATOR),
+        )
+
     async def set_ptt(self, device: str, on: bool) -> None:
         """Key or unkey a transmitter; unkeying is always allowed.
 
@@ -174,25 +195,29 @@ class Station:
         await self.supervisor(device).call(lambda d: d.set_ptt(on))
 
     async def manual_rotor(self, name: str, target: AzEl) -> None:
-        """Point a rotator at ``target`` within its azimuth and elevation limits.
+        """Point a rotator at an antenna-frame ``target`` within its limits.
+
+        The device's calibration offsets are added before the limit check and the
+        driver call.
 
         Raises:
-            CommandRejected: The target is outside the rotator's capabilities, or the
-                device is not a rotator; the driver is not called.
+            CommandRejected: The target with the offsets is outside the rotator's
+                capabilities, or the device is not a rotator; the driver is not called.
         """
         supervisor = self.supervisor(name)
-        _check_rotor_target(name, supervisor.device.capabilities, target)
-        await supervisor.call(lambda d: d.set_position(target))
+        sent = _check_rotor_target(supervisor, target)
+        await supervisor.call(lambda d: d.set_position(sent))
 
     async def rotor_position(self, name: str) -> AzEl:
-        """Read a rotator's current pointing direction from the driver.
+        """Read a rotator's pointing direction in the antenna frame.
 
         Raises:
             CommandRejected: The device is not a rotator; the driver is not called.
         """
         supervisor = self.supervisor(name)
         _rotator_capabilities(name, supervisor.device.capabilities)
-        return await supervisor.call(lambda d: d.get_position())
+        position: AzEl = await supervisor.call(lambda d: d.get_position())
+        return to_antenna_frame(position, supervisor.config)
 
     async def manual_park(self, name: str) -> None:
         """Send a rotator to its home position."""

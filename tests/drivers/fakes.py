@@ -1,0 +1,132 @@
+"""Wire-level fakes of device protocols, listening on loopback only."""
+
+import asyncio
+
+
+class FakeRotctld:
+    """Fake rotctld speaking the ``+`` extended protocol on an ephemeral loopback port.
+
+    Attributes:
+        replies: Reply text keyed by command without the leading ``+``. A command with no
+            entry is answered ``RPRT -1``.
+        received: Every request line received, with its newline stripped.
+        silent: When true, requests are read but never answered.
+        close_without_rprt: When true, the connection is closed on the first request.
+        stream_junk: When true, endless non-RPRT lines are sent in answer to a request.
+        line_ending: Line terminator used in replies.
+    """
+
+    def __init__(self, replies: dict[str, str] | None = None) -> None:
+        self.replies = replies or {}
+        self.received: list[bytes] = []
+        self.silent = False
+        self.close_without_rprt = False
+        self.stream_junk = False
+        self.line_ending = "\n"
+        self._server: asyncio.Server | None = None
+        self._writers: list[asyncio.StreamWriter] = []
+
+    @property
+    def port(self) -> int:
+        assert self._server is not None
+        return self._server.sockets[0].getsockname()[1]
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+
+    async def stop(self) -> None:
+        for writer in self._writers:
+            writer.close()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writers.append(writer)
+        while line := await reader.readline():
+            self.received.append(line)
+            if self.close_without_rprt:
+                writer.close()
+                return
+            if self.silent:
+                continue
+            if self.stream_junk:
+                await self._stream_junk(writer)
+                return
+            command = line.decode().strip().removeprefix("+")
+            reply = self.replies.get(command, "RPRT -1\n")
+            writer.write(reply.replace("\n", self.line_ending).encode())
+            await writer.drain()
+
+    @staticmethod
+    async def _stream_junk(writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                writer.write(b"Junk: 1\n")
+                await writer.drain()
+                await asyncio.sleep(0)
+        except OSError:
+            return
+
+
+class FakeSerialPeer:
+    """Fake GS-232 controller on an ephemeral loopback port, reached as ``socket://`` URLs.
+
+    Commands are split on ``\\r``; each command including its ``\\r`` is recorded and answered
+    from ``replies``.
+
+    Attributes:
+        replies: Reply bytes keyed by the exact command bytes, for example ``b"C2\\r"``.
+        received: Every command received, in order.
+        move_reply: Bytes sent in answer to any ``W`` command; empty means silence.
+    """
+
+    def __init__(self, replies: dict[bytes, bytes] | None = None) -> None:
+        self.replies = replies or {}
+        self.received: list[bytes] = []
+        self.move_reply = b""
+        self._arrived = asyncio.Event()
+        self._server: asyncio.Server | None = None
+        self._writers: list[asyncio.StreamWriter] = []
+
+    @property
+    def port(self) -> int:
+        assert self._server is not None
+        return self._server.sockets[0].getsockname()[1]
+
+    @property
+    def url(self) -> str:
+        return f"socket://127.0.0.1:{self.port}"
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+
+    async def stop(self) -> None:
+        for writer in self._writers:
+            writer.close()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writers.append(writer)
+        try:
+            while True:
+                command = await reader.readuntil(b"\r")
+                self.received.append(command)
+                self._arrived.set()
+                reply = self.replies.get(command, b"")
+                if command.startswith(b"W"):
+                    reply = self.move_reply
+                if reply:
+                    writer.write(reply)
+                    await writer.drain()
+        except asyncio.IncompleteReadError, ConnectionError:
+            return
+
+    async def wait_for_commands(self, count: int) -> None:
+        """Wait until ``count`` commands have been received."""
+        async with asyncio.timeout(2):
+            while len(self.received) < count:
+                self._arrived.clear()
+                await self._arrived.wait()
