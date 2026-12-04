@@ -558,6 +558,24 @@ async def test_start_decision_waits_for_the_lock(env):
     assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
 
 
+async def test_pass_over_while_waiting_for_the_lock_is_skipped(env):
+    p = iss(T0 + timedelta(minutes=10))
+    can(env, p)
+    await env.scheduler.tick()
+    env.clock.set(p.aos - LEAD)
+    async with env.lock:
+        tick = asyncio.create_task(env.scheduler.tick())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not tick.done()
+        env.clock.set(p.los)
+    async with asyncio.timeout(5):
+        await tick
+    assert env.tracker.started == []
+    assert (env.row(p).status, env.row(p).reason) == (S.SKIPPED, "pass over")
+    assert await env.skipped() == [(ISS, p.aos, "pass over")]
+
+
 async def test_forced_pass_stays_forced_when_prediction_shifts(env):
     p = iss(T0 + timedelta(hours=1))
     can(env, p)

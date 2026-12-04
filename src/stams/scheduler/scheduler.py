@@ -54,6 +54,7 @@ _LOG = logging.getLogger("stams.scheduler")
 REPREDICT_SECONDS = 1800.0
 KEY_TOLERANCE = timedelta(seconds=1)
 MANUAL_HOLD_REASON = "manual track in progress"
+PASS_OVER_REASON = "pass over"
 _CONTENDERS = frozenset({ScheduleStatus.FORCED, ScheduleStatus.QUEUED})
 _STARTED = frozenset({ScheduleStatus.RUNNING, ScheduleStatus.DONE})
 
@@ -411,8 +412,14 @@ class Scheduler:
         )
 
     async def _dispatch(self, due: ScheduledPass) -> None:
-        """Start, hold, or preempt for the due pass, deciding on fresh tracker status."""
+        """Start, hold, or preempt for the due pass, deciding on fresh tracker status.
+
+        A pass whose LOS passed while waiting for the lock is skipped as over.
+        """
         async with self._lock:
+            if self._now() >= due.los:
+                await self._skip(due, PASS_OVER_REASON)
+                return
             status = self._tracker().status
             if status.state not in ACTIVE_STATES:
                 await self._start(due)
