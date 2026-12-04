@@ -34,9 +34,18 @@ _WIRE_MODES = {
     Mode.AM: "AM",
     Mode.DATA: "PKTUSB",
 }
-_MODES_FROM_WIRE = {name: mode for mode, name in _WIRE_MODES.items()} | {
+_MODES_FROM_WIRE: dict[str, Mode | None] = {name: mode for mode, name in _WIRE_MODES.items()} | {
     "PKTLSB": Mode.DATA,
     "PKTFM": Mode.DATA,
+}
+_SDRPP_MODES_FROM_WIRE = _MODES_FROM_WIRE | {"WFM": Mode.FM, "DSB": None, "RAW": None}
+_GQRX_MODES_FROM_WIRE = _MODES_FROM_WIRE | {
+    "WFM": Mode.FM,
+    "WFM_ST": Mode.FM,
+    "AMS": Mode.AM,
+    "CWL": Mode.CWR,
+    "CWU": Mode.CW,
+    "RAW": None,
 }
 _PASSBANDS_HZ = {
     Mode.LSB: 2400,
@@ -69,16 +78,10 @@ class _ProfileTraits:
     subtone: bool
     extended: bool
     modes: tuple[Mode, ...]
+    modes_from_wire: dict[str, Mode | None]
 
 
-_RECEIVER = _ProfileTraits(
-    roles=(Role.DOWNLINK,),
-    ptt=False,
-    sat_mode=False,
-    subtone=False,
-    extended=False,
-    modes=(Mode.FM, Mode.AM, Mode.USB, Mode.LSB, Mode.CW),
-)
+_RECEIVER_MODES = (Mode.FM, Mode.AM, Mode.USB, Mode.LSB, Mode.CW)
 _PROFILES = {
     HamlibProfile.HAMLIB: _ProfileTraits(
         roles=(Role.UPLINK, Role.DOWNLINK),
@@ -87,9 +90,26 @@ _PROFILES = {
         subtone=True,
         extended=True,
         modes=tuple(Mode),
+        modes_from_wire=_MODES_FROM_WIRE,
     ),
-    HamlibProfile.SDRPP: _RECEIVER,
-    HamlibProfile.GQRX: _RECEIVER,
+    HamlibProfile.SDRPP: _ProfileTraits(
+        roles=(Role.DOWNLINK,),
+        ptt=False,
+        sat_mode=False,
+        subtone=False,
+        extended=False,
+        modes=_RECEIVER_MODES,
+        modes_from_wire=_SDRPP_MODES_FROM_WIRE,
+    ),
+    HamlibProfile.GQRX: _ProfileTraits(
+        roles=(Role.DOWNLINK,),
+        ptt=False,
+        sat_mode=False,
+        subtone=False,
+        extended=False,
+        modes=_RECEIVER_MODES,
+        modes_from_wire=_GQRX_MODES_FROM_WIRE,
+    ),
     HamlibProfile.SDROXIDE: _ProfileTraits(
         roles=(Role.UPLINK, Role.DOWNLINK),
         ptt=True,
@@ -97,6 +117,7 @@ _PROFILES = {
         subtone=False,
         extended=True,
         modes=tuple(Mode),
+        modes_from_wire=_MODES_FROM_WIRE,
     ),
 }
 
@@ -317,11 +338,11 @@ class HamlibNetRadio:
         await self._guarded(lambda: self._set(vfo, "F", str(hz)))
         self._remember(vfo, hz)
 
-    async def get_mode(self, vfo: Vfo) -> Mode:
-        """Return the VFO operating mode.
+    async def get_mode(self, vfo: Vfo) -> Mode | None:
+        """Return the VFO operating mode, or ``None`` for a mode STAMS has no counterpart for.
 
         Raises:
-            CommandRejected: If the reported mode has no STAMS equivalent.
+            CommandRejected: If the reported mode name is not one the profile knows.
             OSError: If the reply carries no mode.
         """
 
@@ -332,9 +353,10 @@ class HamlibNetRadio:
             return values[0]
 
         name = await self._guarded(read)
-        if name not in _MODES_FROM_WIRE:
+        table = self._profile.modes_from_wire
+        if name not in table:
             raise CommandRejected(f"{self.name}: unknown mode {name!r} reported")
-        return _MODES_FROM_WIRE[name]
+        return table[name]
 
     async def set_mode(self, vfo: Vfo, mode: Mode) -> None:
         """Set the VFO mode with the mode's passband.
