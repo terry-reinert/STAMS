@@ -56,19 +56,40 @@ it("places a 422 under the field it names", async () => {
   );
 });
 
-it("sends nothing and shows the field error for a stored latitude that is not a number", async () => {
-  const stored = { name: "Home", latitude: "north", longitude: -1.9, elevation_m: 120 };
+const stored = { name: "Home", latitude: 52.5, longitude: -1.9, elevation_m: 120 };
+
+function mountStored(location: Record<string, unknown>) {
   const fetchMock = stubSnapshot({
-    settings: { location: stored, devices: [], roles: { preference: {} } } as unknown as Settings,
+    settings: { location, devices: [], roles: { preference: {} } } as unknown as Settings,
   });
   render(
     <StationProvider connect={fakeConnector().connect}>
       <LocationForm />
     </StationProvider>,
   );
+  return fetchMock;
+}
+
+it.each([
+  ["latitude", "Latitude"],
+  ["longitude", "Longitude"],
+  ["elevation_m", "Elevation (m)"],
+])("sends nothing and flags a stored %s that is not a number", async (key, label) => {
+  const fetchMock = mountStored({ ...stored, [key]: "north" });
   await userEvent.click(await screen.findByRole("button", { name: "Save" }));
   await waitFor(() =>
-    expect(screen.getByLabelText("Latitude")).toHaveAccessibleDescription("must be a number"),
+    expect(screen.getByLabelText(label)).toHaveAccessibleDescription("must be a number"),
   );
   expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([]);
+});
+
+it("clears a guard error when the next save is valid", async () => {
+  const fetchMock = mountStored({ ...stored, latitude: "north" });
+  await userEvent.click(await screen.findByRole("button", { name: "Save" }));
+  const latitude = screen.getByLabelText("Latitude");
+  await waitFor(() => expect(latitude).toHaveAccessibleDescription("must be a number"));
+  await userEvent.type(latitude, "10");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(bodiesPatched(fetchMock, "/api/v1/settings")).toHaveLength(1));
+  expect(latitude).not.toHaveAccessibleDescription("must be a number");
 });
