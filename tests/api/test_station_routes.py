@@ -53,6 +53,20 @@ async def test_patch_device_merges_settings(api: httpx.AsyncClient, service: Ser
     assert service.settings.devices[0].settings == {"full_duplex": False}
 
 
+async def test_patch_device_replaces_settings_when_the_driver_changes(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    await api.patch("/devices/radio", json={"settings": {"full_duplex": False}})
+    response = await api.patch(
+        "/devices/radio", json={"driver": "sim", "settings": {"coverage_mhz": [[144, 148]]}}
+    )
+    assert response.status_code == 200
+    assert "full_duplex" not in response.json()["config"]["settings"]
+    assert service.settings.devices[0].settings == {"coverage_mhz": [[144, 148]]}
+    assert service.settings.devices[0].roles == [Role.UPLINK, Role.DOWNLINK]
+    assert "full_duplex" not in load_settings(service.settings_path).devices[0].settings
+
+
 async def test_patch_unknown_device_is_404(api: httpx.AsyncClient) -> None:
     response = await api.patch("/devices/nope", json={"roles": []})
     assert response.status_code == 404
@@ -390,3 +404,17 @@ async def test_device_route_keeps_a_hand_edit_the_watcher_has_not_seen(
     saved = load_settings(service.settings_path)
     assert [d.name for d in saved.devices] == ["radio", "rot", "hand", "api"]
     assert [d.name for d in service.station.devices] == ["radio", "rot", "hand", "api"]
+
+
+async def test_selection_for_a_named_transponder(api: httpx.AsyncClient) -> None:
+    satellite = (await api.get("/satellites/25544")).json()
+    uuid = satellite["transponders"][0]["uuid"]
+    response = await api.get("/roles/selection/25544", params={"transponder": uuid})
+    assert response.status_code == 200
+    assert response.json()["downlink_primary"] == "radio"
+
+
+async def test_selection_for_an_unknown_transponder_is_404(api: httpx.AsyncClient) -> None:
+    response = await api.get("/roles/selection/25544", params={"transponder": "nope"})
+    assert response.status_code == 404
+    assert "nope" in response.json()["detail"]

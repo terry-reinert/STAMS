@@ -1,0 +1,102 @@
+{
+  "sim": {
+    "description": "Settings for :class:`SimRadio`.\n\nAttributes:\n    full_duplex: Whether the simulated radio transmits and receives at once.\n    coverage_mhz: Tunable ``(low, high)`` ranges in megahertz.",
+    "properties": {
+      "full_duplex": {
+        "default": true,
+        "title": "Full Duplex",
+        "type": "boolean"
+      },
+      "coverage_mhz": {
+        "default": [
+          [144, 148],
+          [430, 450]
+        ],
+        "items": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        "title": "Coverage Mhz",
+        "type": "array"
+      }
+    },
+    "title": "SimRadioSettings",
+    "type": "object"
+  },
+  "hamlib_net": {
+    "$defs": {
+      "HamlibProfile": {
+        "description": "Which program answers on the socket, and so which commands it understands.",
+        "enum": ["hamlib", "sdrpp", "gqrx", "sdroxide"],
+        "title": "HamlibProfile",
+        "type": "string"
+      }
+    },
+    "description": "Settings for :class:`HamlibNetRadio`.\n\nAttributes:\n    host: Host running the daemon or the application.\n    port: TCP port; unset means 7356 for the ``gqrx`` profile and 4532 otherwise.\n    timeout_s: Timeout for each connect and each request.\n    profile: Program answering on the socket, which sets the commands sent.\n    full_duplex: Whether the radio transmits and receives at once.\n    coverage_mhz: Tunable ``(low, high)`` ranges in megahertz.",
+    "properties": {
+      "host": {
+        "default": "127.0.0.1",
+        "title": "Host",
+        "type": "string"
+      },
+      "port": {
+        "anyOf": [
+          {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Port"
+      },
+      "timeout_s": {
+        "default": 2.0,
+        "exclusiveMinimum": 0,
+        "title": "Timeout S",
+        "type": "number"
+      },
+      "profile": {
+        "$ref": "#/$defs/HamlibProfile",
+        "default": "hamlib"
+      },
+      "full_duplex": {
+        "default": false,
+        "title": "Full Duplex",
+        "type": "boolean"
+      },
+      "coverage_mhz": {
+        "default": [[0.1, 6000.0]],
+        "items": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        "title": "Coverage Mhz",
+        "type": "array"
+      }
+    },
+    "title": "HamlibNetSettings",
+    "type": "object"
+  }
+}

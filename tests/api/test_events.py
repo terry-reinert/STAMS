@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -221,3 +222,25 @@ def test_ws_send_bug_is_logged_at_warning(
     exc_info = warnings[0].exc_info
     assert isinstance(exc_info, tuple)
     assert "boom" in str(exc_info[1])
+
+
+async def test_recent_keeps_the_last_events_oldest_first() -> None:
+    hub = EventHub(recent=3)
+    for i in range(5):
+        hub.publish({"type": "device.health", "data": {"i": i}})
+    assert [e["data"]["i"] for e in hub.recent()] == [2, 3, 4]
+
+
+async def test_recent_skips_track_ticks() -> None:
+    hub = EventHub()
+    hub.publish({"type": "track.tick", "data": {}})
+    hub.publish({"type": "track.state", "data": {}})
+    assert [e["type"] for e in hub.recent()] == ["track.state"]
+
+
+async def test_recent_route_limits_and_orders(api: httpx.AsyncClient, service: Service) -> None:
+    for i in range(3):
+        service.events.publish({"type": "source.status", "data": {"i": i}})
+    body = (await api.get("/events/recent", params={"limit": 2})).json()
+    assert [e["data"]["i"] for e in body] == [1, 2]
+    assert (await api.get("/events/recent", params={"limit": 0})).status_code == 422

@@ -1,5 +1,7 @@
 """Tests for satellite and pass routes."""
 
+import math
+
 import httpx
 import pytest
 
@@ -87,7 +89,7 @@ async def test_patch_satellite_unknown_key_422_names_field(api: httpx.AsyncClien
 
 async def test_root_points_at_api_docs_without_web_build(api: httpx.AsyncClient) -> None:
     response = await api.get("http://test/")
-    assert response.json() == {"api_docs": "/api/docs"}
+    assert response.json() == {"api_docs": "/api/docs", "web_ui": "not built"}
     assert (await api.get("http://test/api/docs")).status_code == 200
     assert (await api.get("http://test/api/openapi.json")).status_code == 200
 
@@ -99,3 +101,34 @@ async def test_passes_before_location_is_set_is_409_naming_location(
     response = await api.get("/passes")
     assert response.status_code == 409
     assert response.json() == {"detail": [{"field": "location", "message": "location is not set"}]}
+
+
+async def test_pass_path_samples_the_pass(api: httpx.AsyncClient) -> None:
+    first = (await api.get("/passes", params={"hours": 48})).json()[0]
+    response = await api.get(
+        f"/passes/{first['norad_id']}/path", params={"aos": first["aos"], "step_s": 30}
+    )
+    assert response.status_code == 200
+    looks = response.json()
+    assert looks[0]["time"] == first["aos"]
+    assert looks[-1]["time"] == first["los"]
+    assert all(look["elevation_deg"] >= -1 for look in looks)
+    assert len(looks) == 1 + math.ceil(first["duration_s"] / 30)
+
+
+async def test_pass_path_unknown_satellite_is_404(api: httpx.AsyncClient) -> None:
+    assert (await api.get("/passes/1/path")).status_code == 404
+
+
+async def test_pass_path_step_bounds(api: httpx.AsyncClient) -> None:
+    assert (await api.get("/passes/25544/path", params={"step_s": 0})).status_code == 422
+    assert (await api.get("/passes/25544/path", params={"step_s": 61})).status_code == 422
+
+
+@pytest.mark.parametrize("settings_toml", ['ptt_policy = "never"\n'])
+async def test_pass_path_without_location_is_409_naming_location(
+    api: httpx.AsyncClient,
+) -> None:
+    response = await api.get("/passes/25544/path")
+    assert response.status_code == 409
+    assert response.json()["detail"][0]["field"] == "location"

@@ -126,7 +126,10 @@ async def patch_device(
     name: str,
     patch: Annotated[dict[str, Any], Body(description="Partial DeviceConfig")],
 ) -> DeviceOut:
-    """Merge a partial ``DeviceConfig`` into the device and reconnect it.
+    """Patch the device with a partial ``DeviceConfig`` and reconnect it.
+
+    Top-level fields patch individually. A ``settings`` object replaces the stored
+    one, so settings of a previous driver do not carry over.
 
     A new ``name`` also renames the device in ``roles.preference`` and in every
     satellite's ``device_overrides``, in the same settings write.
@@ -137,7 +140,10 @@ async def patch_device(
     def build(current: Settings) -> dict[str, Any]:
         devices = _device_dicts(current)
         index = _device_index(devices, name)
-        devices[index] = deep_merge(devices[index], patch)
+        merged = deep_merge(devices[index], patch)
+        if "settings" in patch:
+            merged["settings"] = patch["settings"]
+        devices[index] = merged
         update: dict[str, Any] = {"devices": devices}
         if isinstance(new_name, str) and new_name != name:
             update |= _renamed_references(current, name, new_name)
@@ -256,14 +262,29 @@ async def put_roles(service: ServiceDep, roles: RolesConfig) -> RolesConfig:
 
 
 @router.get("/roles/selection/{norad_id}", responses=error_responses(404, 409))
-async def role_selection(service: ServiceDep, norad_id: int) -> Selection:
-    """Choose devices for the satellite's default transponder."""
+async def role_selection(
+    service: ServiceDep, norad_id: int, transponder: str | None = None
+) -> Selection:
+    """Choose devices for one of the satellite's transponders.
+
+    Args:
+        service: The running service.
+        norad_id: Satellite catalog number.
+        transponder: Uuid of the transponder; omitted for the default transponder.
+    """
     satellite = await service.catalog.satellite(norad_id)
     if satellite is None:
         raise HTTPException(status_code=404, detail=f"unknown satellite {norad_id}")
-    transponder = satellite.default_transponder
-    if transponder is None:
-        raise HTTPException(
-            status_code=409, detail=f"satellite {norad_id} has no default transponder"
-        )
-    return service.station.selection_for(satellite, transponder)
+    if transponder is not None:
+        chosen = next((t for t in satellite.transponders if t.uuid == transponder), None)
+        if chosen is None:
+            raise HTTPException(
+                status_code=404, detail=f"satellite {norad_id} has no transponder {transponder!r}"
+            )
+    else:
+        chosen = satellite.default_transponder
+        if chosen is None:
+            raise HTTPException(
+                status_code=409, detail=f"satellite {norad_id} has no default transponder"
+            )
+    return service.station.selection_for(satellite, chosen)

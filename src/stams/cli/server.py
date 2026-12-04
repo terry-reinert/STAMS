@@ -11,6 +11,7 @@ import typer
 import uvicorn
 from uvicorn.logging import DefaultFormatter
 
+from stams.api import app as api_app
 from stams.api.app import create_app
 from stams.catalog.models import Transponder
 from stams.catalog.omm import parse_omm_csv
@@ -39,6 +40,9 @@ def fail(message: str) -> typer.Exit:
     """Print ``error: <message>`` to stderr and return an exit with status 1 to raise."""
     typer.echo(f"error: {message}", err=True)
     return typer.Exit(1)
+
+
+WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
 
 
 def split_bind(bind: str) -> tuple[str, int]:
@@ -114,6 +118,13 @@ def run_server(service: Service, bind: str) -> None:
             "control of your station to the network.",
             err=True,
         )
+    wildcard = host in WILDCARD_HOSTS
+    shown = f"{'localhost' if wildcard else host}:{port}"
+    suffix = " (all interfaces)" if wildcard else ""
+    if api_app.web_built():
+        typer.echo(f"Web UI: http://{shown}/{suffix}", err=True)
+    else:
+        typer.echo(f"Web UI: not built; API docs at http://{shown}/api/docs{suffix}", err=True)
     uvicorn.run(create_app(service), host=host, port=port, log_level="info")
 
 

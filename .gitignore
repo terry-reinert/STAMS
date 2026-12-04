@@ -6,3 +6,5 @@ __pycache__/
 dist/
 mutants/
 .mutmut-cache
+web/node_modules/
+web/coverage/

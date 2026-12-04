@@ -1,0 +1,66 @@
+import type { FieldError } from "@/api/types";
+
+const BASE = "/api/v1";
+
+type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  readonly fields: FieldError[];
+
+  constructor(status: number, detail: string, fields: FieldError[] = []) {
+    super(fields.length > 0 ? fields.map((f) => `${f.field}: ${f.message}`).join("; ") : detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+    this.fields = fields;
+  }
+}
+
+async function errorFrom(response: Response): Promise<ApiError> {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return new ApiError(response.status, response.statusText);
+  }
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string") {
+    return new ApiError(response.status, detail);
+  }
+  if (Array.isArray(detail)) {
+    return new ApiError(response.status, response.statusText, detail as FieldError[]);
+  }
+  return new ApiError(response.status, response.statusText);
+}
+
+export async function api<T>(method: Method, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method };
+  if (body !== undefined) {
+    init.headers = { "Content-Type": "application/json" };
+    init.body = JSON.stringify(body);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}${path}`, init);
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new ApiError(0, "service unreachable");
+    }
+    throw error;
+  }
+  if (!response.ok) {
+    throw await errorFrom(response);
+  }
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
+}
+
+export const get = <T>(path: string): Promise<T> => api<T>("GET", path);
+export const post = <T>(path: string, body?: unknown): Promise<T> => api<T>("POST", path, body);
+export const patch = <T>(path: string, body?: unknown): Promise<T> => api<T>("PATCH", path, body);
+export const put = <T>(path: string, body?: unknown): Promise<T> => api<T>("PUT", path, body);
+export const del = <T>(path: string): Promise<T> => api<T>("DELETE", path);

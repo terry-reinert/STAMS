@@ -4,12 +4,14 @@ from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, HTTPException, Query
+from pydantic import AwareDatetime
 
 from stams.api.deps import ServiceDep
 from stams.api.schemas import SatelliteOut, error_responses
 from stams.config import SatelliteConfig, Settings
 from stams.errors import ConfigError
 from stams.predict.passes import Pass
+from stams.predict.propagate import Look
 from stams.service import Service, deep_merge
 
 router = APIRouter(tags=["catalog"])
@@ -82,3 +84,24 @@ async def list_passes(
     """
     found = await service.passes(timedelta(hours=hours))
     return [p for p in found if p.max_elevation_deg >= min_elevation]
+
+
+@router.get("/passes/{norad_id}/path", responses=error_responses(404, 409))
+async def pass_path(
+    service: ServiceDep,
+    norad_id: int,
+    aos: AwareDatetime | None = None,
+    step_s: Annotated[float, Query(ge=1, le=60)] = 10,
+) -> list[Look]:
+    """Sample look angles from AOS to LOS of one pass.
+
+    Answers 404 for an unknown satellite or pass and 409 with the field ``location``
+    while the station location is not set.
+
+    Args:
+        service: The running service.
+        norad_id: Satellite catalog number.
+        aos: Acquisition of signal of the pass; omitted for the first pass not yet over.
+        step_s: Seconds between samples.
+    """
+    return await service.pass_path(norad_id, aos, step_s)

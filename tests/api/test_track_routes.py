@@ -302,3 +302,19 @@ async def test_patch_tuning_at_the_limits_is_accepted(
     await api.post("/track", json={"norad_id": 25544, "transponder": "t-1"})
     response = await api.patch(path, json=body)
     assert response.status_code == 200
+
+
+async def test_track_status_carries_calibration(api: httpx.AsyncClient) -> None:
+    await api.post("/track", json={"norad_id": 25544})
+    body = (await api.get("/track")).json()
+    assert body["cal_down_hz"] == 0
+    assert body["cal_up_hz"] == 0
+    await api.patch("/track/calibration", json={"cal_down_hz": 150, "cal_up_hz": -40})
+    body = (await api.get("/track")).json()
+    assert (body["cal_down_hz"], body["cal_up_hz"]) == (150, -40)
+
+
+async def test_idle_status_has_no_calibration(api: httpx.AsyncClient) -> None:
+    body = (await api.get("/track")).json()
+    assert body["cal_down_hz"] is None
+    assert body["cal_up_hz"] is None

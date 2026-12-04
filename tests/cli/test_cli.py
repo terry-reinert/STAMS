@@ -608,6 +608,51 @@ def test_serve_warns_on_non_loopback_bind(tmp_path: Path, fake_uvicorn: _FakeUvi
     assert fake_uvicorn.calls[0]["port"] == 8730
 
 
+def test_serve_names_the_web_ui_when_it_is_built(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text('<div id="root"></div>')
+    monkeypatch.setattr("stams.api.app.WEB_DIST", dist)
+    result = runner.invoke(app, ["serve", "--data-dir", str(tmp_path / "data")])
+    assert result.exit_code == 0, result.output
+    assert "Web UI: http://127.0.0.1:8730/" in result.stderr
+
+
+def test_serve_reports_not_built_for_a_dist_without_index(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "dist").mkdir()
+    monkeypatch.setattr("stams.api.app.WEB_DIST", tmp_path / "dist")
+    result = runner.invoke(app, ["serve", "--data-dir", str(tmp_path / "data")])
+    assert result.exit_code == 0, result.output
+    assert "Web UI: not built" in result.stderr
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::"])
+def test_serve_wildcard_bind_names_localhost_in_the_url(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn, monkeypatch: pytest.MonkeyPatch, host: str
+) -> None:
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text('<div id="root"></div>')
+    monkeypatch.setattr("stams.api.app.WEB_DIST", dist)
+    bind = f"[{host}]:8730" if ":" in host else f"{host}:8730"
+    result = runner.invoke(app, ["serve", "--data-dir", str(tmp_path / "data"), "--bind", bind])
+    assert result.exit_code == 0, result.output
+    assert "Web UI: http://localhost:8730/ (all interfaces)" in result.stderr
+
+
+def test_serve_points_to_api_docs_when_the_web_ui_is_not_built(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("stams.api.app.WEB_DIST", tmp_path / "missing")
+    result = runner.invoke(app, ["serve", "--data-dir", str(tmp_path / "data")])
+    assert result.exit_code == 0, result.output
+    assert "Web UI: not built; API docs at http://127.0.0.1:8730/api/docs" in result.stderr
+
+
 def test_serve_loopback_has_no_warning_and_uses_saved_bind(
     tmp_path: Path, fake_uvicorn: _FakeUvicorn
 ) -> None:

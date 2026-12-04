@@ -33,7 +33,8 @@ from stams.drivers.health import DeviceHealth
 from stams.drivers.rotator import AzEl
 from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset, Observer
-from stams.predict.passes import Pass, find_passes
+from stams.predict.passes import Pass, find_passes, pass_points
+from stams.predict.propagate import Look, satellite_from_elements
 from stams.settings_watch import UNREADABLE, FileStamp, same_content, stamp_file, stamp_written
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
 from stams.sources.refresh import RefreshLoop
@@ -713,6 +714,32 @@ class Service:
         if chosen is None:
             raise PassNotFound(missing)
         return satellite, chosen
+
+    async def pass_path(self, norad_id: int, aos: datetime | None, step_s: float) -> list[Look]:
+        """Sample look angles across one pass.
+
+        Args:
+            norad_id: Satellite catalog number.
+            aos: Acquisition of signal of the pass, matched within one second; None
+                chooses the first pass that has not ended yet.
+            step_s: Seconds between samples.
+
+        Returns:
+            Looks from AOS to LOS inclusive.
+
+        Raises:
+            PassNotFound: The satellite is unknown, has no elements, or has no such pass
+                within the scheduler horizon.
+            LocationUnset: The station location is not set.
+        """
+        satellite, p = await self._find_pass(norad_id, aos)
+        observer = self.observer
+        elements = satellite.elements
+        if observer is None or elements is None:
+            raise PassNotFound(f"no pass path for satellite {norad_id}")
+        return await asyncio.to_thread(
+            pass_points, observer, satellite_from_elements(elements), p, step_s
+        )
 
     async def start_track(
         self, norad_id: int, aos: datetime | None, transponder: str | None = None

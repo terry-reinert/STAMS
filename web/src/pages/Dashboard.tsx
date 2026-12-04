@@ -1,0 +1,128 @@
+import { useState } from "react";
+
+import { ACTIVE_STATES } from "@/api/types";
+import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
+import { LivePanel } from "@/components/dashboard/LivePanel";
+import { PassList } from "@/components/dashboard/PassList";
+import { PassPanel } from "@/components/dashboard/PassPanel";
+import { StationPanel } from "@/components/dashboard/StationPanel";
+import { usePassPath } from "@/hooks/usePassPath";
+import { usePasses } from "@/hooks/usePasses";
+import { useSatellites } from "@/hooks/useSatellites";
+import { filterPasses, samePass } from "@/lib/passes";
+import { useStation } from "@/store";
+
+const MIN_ELEVATION_KEY = "stams.minElevation";
+const DEFAULT_MIN_ELEVATION = 10;
+
+function readMinElevation(): number {
+  try {
+    const stored = localStorage.getItem(MIN_ELEVATION_KEY);
+    const value = Number(stored);
+    if (stored !== null && stored.trim() !== "" && Number.isFinite(value)) {
+      return value;
+    }
+  } catch {
+    // Storage is blocked; the default applies.
+  }
+  return DEFAULT_MIN_ELEVATION;
+}
+
+function saveMinElevation(value: number): void {
+  try {
+    localStorage.setItem(MIN_ELEVATION_KEY, String(value));
+  } catch {
+    // The value still applies for this session.
+  }
+}
+
+function LiveTrack({
+  track,
+  satellites,
+  onDismiss,
+}: {
+  track: TrackStatus;
+  satellites: Record<number, SatelliteOut>;
+  onDismiss: () => void;
+}) {
+  const path = usePassPath(track.norad_id, track.aos);
+  const satellite = track.norad_id === null ? undefined : satellites[track.norad_id];
+  return <LivePanel track={track} satellite={satellite} path={path} onDismiss={onDismiss} />;
+}
+
+function CenterPanel({
+  track,
+  selected,
+  satellites,
+}: {
+  track: TrackStatus | null;
+  selected: Pass | null;
+  satellites: Record<number, SatelliteOut>;
+}) {
+  const [dismissed, setDismissed] = useState<{ passId: number | null } | undefined>();
+  if (track !== null && showsLive(track, dismissed)) {
+    return (
+      <LiveTrack
+        track={track}
+        satellites={satellites}
+        onDismiss={() => setDismissed({ passId: track.pass_id })}
+      />
+    );
+  }
+  if (selected === null) {
+    return null;
+  }
+  return (
+    <PassPanel
+      key={`${selected.norad_id}|${selected.aos}`}
+      pass={selected}
+      satellite={satellites[selected.norad_id]}
+    />
+  );
+}
+
+function showsLive(track: TrackStatus, dismissed: { passId: number | null } | undefined): boolean {
+  if (ACTIVE_STATES.has(track.state)) {
+    return true;
+  }
+  const ended = track.state === "done" || track.state === "aborted";
+  return ended && (dismissed === undefined || dismissed.passId !== track.pass_id);
+}
+
+export function Dashboard() {
+  const { state } = useStation();
+  const [minElevation, setMinElevation] = useState(readMinElevation);
+  const [query, setQuery] = useState("");
+  const [picked, setPicked] = useState<Pass | null>(null);
+  const { passes, error } = usePasses({ hours: 24, minElevation });
+  const satellites = useSatellites();
+
+  const shown = filterPasses(passes, { query, minElevation, now: new Date() });
+  const selected = shown.find((pass) => samePass(picked, pass)) ?? shown[0] ?? null;
+
+  const changeMinElevation = (value: number) => {
+    setMinElevation(value);
+    saveMinElevation(value);
+  };
+
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_minmax(0,1fr)] gap-4 p-4">
+      <div className="flex flex-col gap-2">
+        <PassList
+          passes={shown}
+          selected={selected}
+          track={state.track}
+          onSelect={setPicked}
+          minElevation={minElevation}
+          onMinElevation={changeMinElevation}
+          query={query}
+          onQuery={setQuery}
+          satellites={satellites}
+        />
+        {error !== null && <p className="text-sm text-fault">{error}</p>}
+      </div>
+      <CenterPanel track={state.track} selected={selected} satellites={satellites} />
+      <StationPanel />
+    </div>
+  );
+}

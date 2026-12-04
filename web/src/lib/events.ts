@@ -1,0 +1,81 @@
+import type { DeviceHealth, DeviceOut, SourceStatus, StationEvent, TrackStatus } from "@/api/types";
+
+export const LOG_LIMIT = 500;
+
+export interface StationState {
+  track: TrackStatus | null;
+  devices: Record<string, DeviceOut>;
+  sources: Record<string, SourceStatus>;
+  log: StationEvent[];
+  catalogVersion: number;
+  settingsVersion: number;
+  connected: boolean;
+}
+
+export const EMPTY_STATE: StationState = {
+  track: null,
+  devices: {},
+  sources: {},
+  log: [],
+  catalogVersion: 0,
+  settingsVersion: 0,
+  connected: false,
+};
+
+type Reducer = (state: StationState, data: unknown) => StationState;
+
+const NOT_LOGGED = new Set(["track.tick", "pong"]);
+
+const setTrack: Reducer = (state, data) => ({ ...state, track: data as TrackStatus });
+
+const REDUCERS: Record<string, Reducer> = {
+  "track.tick": setTrack,
+  "track.state": setTrack,
+  "device.health": (state, data) => {
+    const { name, ...health } = data as { name: string } & DeviceHealth;
+    const device = state.devices[name];
+    if (device === undefined) {
+      return state;
+    }
+    return { ...state, devices: { ...state.devices, [name]: { ...device, health } } };
+  },
+  "source.status": (state, data) => {
+    const status = data as SourceStatus;
+    return { ...state, sources: { ...state.sources, [status.name]: status } };
+  },
+  "catalog.updated": (state) => ({ ...state, catalogVersion: state.catalogVersion + 1 }),
+  "settings.changed": (state) => ({ ...state, settingsVersion: state.settingsVersion + 1 }),
+};
+
+export function applyEvent(state: StationState, event: StationEvent): StationState {
+  const reduce = REDUCERS[event.type];
+  const next = reduce === undefined ? state : reduce(state, event.data);
+  if (NOT_LOGGED.has(event.type)) {
+    return next;
+  }
+  return { ...next, log: [...next.log, event].slice(-LOG_LIMIT) };
+}
+
+interface AlertData {
+  reason: string;
+  device?: string;
+  rotator?: string | null;
+}
+
+const DESCRIBERS: Record<string, (data: never) => string> = {
+  "track.alert": (data: AlertData) =>
+    [data.reason, data.device ?? data.rotator].filter(Boolean).join(" "),
+  "device.health": (data: { name: string } & DeviceHealth) =>
+    `${data.name}: ${[data.state, data.message].filter(Boolean).join(" ")}`,
+  "source.status": (data: SourceStatus) => `${data.name}: ${data.message}`,
+  "catalog.updated": (data: { source: string; records: number }) =>
+    `${data.source}: ${data.records} records`,
+  "settings.changed": (data: { changed: string[] }) => `settings: ${data.changed.join(", ")}`,
+  "track.state": (data: TrackStatus) =>
+    [data.name ?? "track", data.state, data.reason].filter(Boolean).join(" "),
+};
+
+export function describeEvent(event: StationEvent): string {
+  const describe = DESCRIBERS[event.type] as ((data: unknown) => string) | undefined;
+  return describe === undefined ? event.type : describe(event.data);
+}
