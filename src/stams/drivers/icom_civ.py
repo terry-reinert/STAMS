@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -143,12 +144,19 @@ class IcomCivRadio:
 
     settings_model = IcomCivSettings
 
-    def __init__(self, name: str, settings: BaseModel) -> None:
+    def __init__(
+        self,
+        name: str,
+        settings: BaseModel,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         """Create the driver; the port is not opened until :meth:`connect`.
 
         Args:
             name: Device name from the station configuration.
             settings: An :class:`IcomCivSettings` instance.
+            clock: Monotonic time source in seconds, read for each reply deadline.
 
         Raises:
             TypeError: If ``settings`` is not an :class:`IcomCivSettings`.
@@ -157,6 +165,7 @@ class IcomCivRadio:
             raise TypeError(f"{name}: expected IcomCivSettings, got {type(settings).__name__}")
         self.name = name
         self._settings = settings
+        self._clock = clock
         self._address = settings.resolved_address
         self._model = settings.model
         self._profile = _PROFILES[settings.model]
@@ -223,16 +232,20 @@ class IcomCivRadio:
 
     async def _read_reply(self, request: bytes, cmd: int) -> Frame:
         buffer = b""
+        deadline = self._clock() + self._settings.timeout_s
         try:
-            async with asyncio.timeout(self._settings.timeout_s):
-                while True:
+            while True:
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    raise TimeoutError
+                async with asyncio.timeout(remaining):
                     chunk = await self._port().read(REPLY_CHUNK_BYTES)
-                    if not chunk:
-                        raise ConnectionError(f"{self.name}: radio closed the link")
-                    frames, buffer = parse_frames(buffer + chunk)
-                    reply = next((f for f in frames if self._is_reply(f, cmd)), None)
-                    if reply is not None:
-                        return reply
+                if not chunk:
+                    raise ConnectionError(f"{self.name}: radio closed the link")
+                frames, buffer = parse_frames(buffer + chunk)
+                reply = next((f for f in frames if self._is_reply(f, cmd)), None)
+                if reply is not None:
+                    return reply
         except TimeoutError as error:
             raise TimeoutError(
                 f"{self.name}: no reply to {_describe(request)} within "

@@ -32,11 +32,11 @@ class Timeouts:
 
     def __init__(self, generous: int = 0) -> None:
         self.delays: list[float] = []
-        self._generous = generous
+        self.generous = generous
 
     def __call__(self, delay: float) -> asyncio.Timeout:
         self.delays.append(delay)
-        return asyncio.timeout(5 if len(self.delays) <= self._generous else 0)
+        return asyncio.timeout(5 if len(self.delays) <= self.generous else 0)
 
 
 @pytest.fixture
@@ -47,6 +47,9 @@ async def peer():
     await fake.stop()
 
 
+SILENT_TIMEOUT_S = 0.05  # the delay a Timeouts stand-in is asked for; it never waits it
+
+
 @pytest.fixture
 def sleeps() -> Sleeps:
     return Sleeps()
@@ -55,7 +58,8 @@ def sleeps() -> Sleeps:
 def make_rotator(
     peer: FakeSerialPeer, sleeps: Sleeps, timeouts: Timeouts | None = None, **overrides
 ) -> Gs232Rotator:
-    settings = Gs232Settings(port=peer.url, timeout_s=0.05, **overrides)
+    timeout_s = SILENT_TIMEOUT_S if timeouts else 5.0
+    settings = Gs232Settings(port=peer.url, timeout_s=timeout_s, **overrides)
     if timeouts is None:
         return Gs232Rotator("rot", settings, sleep=sleeps)
     return Gs232Rotator("rot", settings, sleep=sleeps, timeout=timeouts)
@@ -103,7 +107,7 @@ async def test_connect_issues_one_c2_and_close_is_idempotent(peer, sleeps):
 
 
 async def test_connect_to_missing_port_raises_and_faults(sleeps):
-    settings = Gs232Settings(port="/nonexistent/ttyUSB9", timeout_s=0.05)
+    settings = Gs232Settings(port="/nonexistent/ttyUSB9", timeout_s=5.0)
     rotator = Gs232Rotator("rot", settings, sleep=sleeps)
     with pytest.raises(OSError):
         await rotator.connect()
@@ -298,7 +302,7 @@ async def test_set_position_rounds_exact_halves_like_python_round(peer, sleeps):
 
 @pytest.mark.parametrize("port", ["bogus://x", "socket://127.0.0.1:1"])
 async def test_connect_failures_are_oserror_and_fault(sleeps, port):
-    rotator = Gs232Rotator("rot", Gs232Settings(port=port, timeout_s=0.05), sleep=sleeps)
+    rotator = Gs232Rotator("rot", Gs232Settings(port=port, timeout_s=5.0), sleep=sleeps)
     with pytest.raises(OSError):
         await rotator.connect()
     assert rotator.health().state is DeviceState.FAULTED
@@ -316,11 +320,13 @@ async def test_late_reply_to_stop_does_not_answer_next_c2(peer, sleeps):
 
 
 async def test_reconnect_after_fault_opens_a_fresh_link(peer, sleeps):
-    rotator = await connected(peer, sleeps)
+    timeouts = Timeouts(generous=2)
+    rotator = await connected(peer, sleeps, timeouts)
     peer.replies.clear()
     with pytest.raises(TimeoutError):
         await rotator.get_position()
     await rotator.close()
+    timeouts.generous = len(timeouts.delays) + 2
     peer.replies[b"C2\r"] = B_REPLY
     peer.received.clear()
     await rotator.connect()
