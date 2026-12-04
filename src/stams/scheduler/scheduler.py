@@ -166,6 +166,7 @@ class Scheduler:
         self._forced: set[PassKey] = set()
         self._finished: set[PassKey] = set()
         self._failed: dict[PassKey, str] = {}
+        self._lost: dict[PassKey, str] = {}
         self._recorded: set[PassKey] = set()
         self._held: dict[PassKey, ScheduledPass] = {}
         self._started: dict[int, PassKey] = {}
@@ -209,6 +210,9 @@ class Scheduler:
         Raises:
             PassNotInTable: No row matches the satellite and AOS.
             ScheduleRejected: Forcing a pass that is not trackable or already started.
+
+        Forcing a pass whose start failed, or that waited out a manual track, clears that
+        skip so the pass is tried again; a later failure is recorded again.
         """
         row = _near(self._table, norad_id, aos)
         if row is None:
@@ -219,6 +223,8 @@ class Scheduler:
                 raise ScheduleRejected("pass is not trackable")
             if row.status in _STARTED:
                 raise ScheduleRejected("pass already started")
+            if self._failed.pop(key, None) is not None:
+                self._recorded.discard(key)
             self._forced.add(key)
         else:
             self._forced.discard(key)
@@ -270,18 +276,22 @@ class Scheduler:
         return (now - self._last_predicted).total_seconds() >= REPREDICT_SECONDS
 
     async def _maybe_predict(self, now: datetime) -> str | None:
-        """Predict when due; return the update reason, or None when nothing was predicted."""
+        """Predict when due; return the update reason, or None when nothing was predicted.
+
+        A failed prediction is logged and keeps the previous predictions; the next attempt
+        waits ``REPREDICT_SECONDS`` unless the predictions are marked dirty again.
+        """
         if not self._prediction_due(now):
             return None
         reason = self._dirty or "predicted"
         self._dirty = None
+        self._last_predicted = now
         try:
             found, satellites = await self._predict(now)
         except Exception:
-            self._dirty = self._dirty or reason
-            raise
+            _LOG.exception("pass prediction failed; keeping the previous predictions")
+            return None
         self._adopt([p for p in found if p.los > now], satellites)
-        self._last_predicted = now
         return reason
 
     async def _predict(self, now: datetime) -> tuple[list[Pass], dict[int, Satellite]]:
@@ -306,6 +316,7 @@ class Scheduler:
         self._finished = {moves[k] for k in self._finished if k in moves}
         self._recorded = {moves[k] for k in self._recorded if k in moves}
         self._failed = {moves[k]: r for k, r in self._failed.items() if k in moves}
+        self._lost = {moves[k]: r for k, r in self._lost.items() if k in moves}
         self._started = {i: moves[k] for i, k in self._started.items() if k in moves}
         self._passes = fresh
         self._satellites = satellites
@@ -332,7 +343,11 @@ class Scheduler:
             self._seen = status
 
     def _resolve(self) -> None:
-        """Resolve the table; a pass the scheduler skipped itself stays out of overlaps."""
+        """Resolve the table; a pass skipped for good stays out of overlaps.
+
+        Skipped for good are a pass whose start failed or that waited out a manual track,
+        and an overlap loser once its skip is recorded at its AOS.
+        """
         running = self._key_of(self._seen) if self._seen is not None else None
         inputs = ResolveInput(
             passes=[],
@@ -344,25 +359,21 @@ class Scheduler:
             finished=self._finished,
         )
         started = self._finished | {running}
-        failed = [p for p in self._passes if self._is_failed(pass_key(p), started)]
-        rest = [p for p in self._passes if not self._is_failed(pass_key(p), started)]
+        final = {**self._lost, **self._failed}
+        skipped = [p for p in self._passes if pass_key(p) in final.keys() - started]
+        rest = [p for p in self._passes if pass_key(p) not in final.keys() - started]
         rows = resolve(replace(inputs, passes=rest))
         rows += [
-            r.model_copy(
-                update={"status": ScheduleStatus.SKIPPED, "reason": self._failed[pass_key(r)]}
-            )
-            for r in resolve(replace(inputs, passes=failed))
+            r.model_copy(update={"status": ScheduleStatus.SKIPPED, "reason": final[pass_key(r)]})
+            for r in resolve(replace(inputs, passes=skipped))
         ]
         self._table = sorted(rows, key=lambda r: (r.aos, r.norad_id))
-
-    def _is_failed(self, key: PassKey, started: set[PassKey | None]) -> bool:
-        return key in self._failed and key not in started
 
     def _lead(self) -> timedelta:
         return timedelta(seconds=self._settings().scheduler.lead_seconds)
 
     async def _record_skips(self, now: datetime) -> None:
-        """Write each skipped pass whose AOS has arrived to the history, once."""
+        """Write each skipped pass whose AOS has arrived to the history, once; it stays skipped."""
         for row in self._table:
             key = pass_key(row)
             if (
@@ -370,8 +381,11 @@ class Scheduler:
                 and row.aos <= now
                 and key not in self._recorded
             ):
-                await self._history.skip(row, row.reason or "skipped")
+                reason = row.reason or "skipped"
+                await self._history.skip(row, reason)
                 self._recorded.add(key)
+                if key not in self._failed:
+                    self._lost[key] = reason
 
     async def _expire_held(self, now: datetime) -> None:
         """Skip each pass that waited for a manual track until its LOS.

@@ -409,6 +409,100 @@ async def test_start_failure_survives_a_new_prediction(env):
     assert len(await env.skipped()) == 1
 
 
+async def test_forcing_a_pass_whose_start_failed_retries_it(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = CommandRejected("rotator busy")
+    await env.tick_at(p.aos - LEAD)
+    assert env.row(p).status is S.SKIPPED
+    env.tracker.error = None
+    row = await env.scheduler.force(ISS, p.aos, True)
+    assert row.status is S.FORCED
+    await env.tick_at(p.aos - LEAD + SECOND)
+    assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
+
+
+async def test_forced_retry_that_fails_again_records_again(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = CommandRejected("rotator busy")
+    await env.tick_at(p.aos - LEAD)
+    await env.scheduler.force(ISS, p.aos, True)
+    env.tracker.error = CommandRejected("rotator jammed")
+    await env.tick_at(p.aos - LEAD + SECOND)
+    assert (env.row(p).status, env.row(p).reason) == (S.SKIPPED, "rotator jammed")
+    assert sorted(r for _, _, r in await env.skipped()) == ["rotator busy", "rotator jammed"]
+
+
+async def test_forced_retry_that_loses_an_overlap_records_again_at_its_aos(env):
+    p = iss(T0 + timedelta(hours=1))
+    rival = so50(p.aos - timedelta(seconds=60))
+    can(env, p, rival)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    await env.scheduler.force(ISS, p.aos, True)
+    env.tracker.error = CommandRejected("rotator busy")
+    await env.tick_at(p.aos - LEAD)
+    env.tracker.error = None
+    await env.scheduler.force(ISS, p.aos, True)
+    await env.scheduler.force(SO50, rival.aos, True)
+    assert env.row(p).reason == "overlaps SO-50 (forced, earlier)"
+    env.tracker.busy = 1000
+    await env.tick_at(p.aos)
+    assert env.tracker.started == []
+    assert sorted(r or "" for n, _, r in await env.skipped() if n == ISS) == [
+        "overlaps SO-50 (forced, earlier)",
+        "rotator busy",
+    ]
+
+
+async def test_recorded_overlap_loser_stays_skipped_after_the_winner_ends(env):
+    winner = so50(T0 + timedelta(hours=1))
+    loser = iss(winner.aos + timedelta(minutes=3))
+    can(env, winner, loser)
+    await env.tick_at(winner.aos - LEAD)
+    assert env.tracker.started == [(SO50, winner.aos, TrackOrigin.SCHEDULER)]
+    await env.tick_at(loser.aos)
+    reason = env.row(loser).reason
+    assert reason == "overlaps SO-50 (running)"
+    env.tracker.set_state(TrackState.DONE)
+    await env.tick_at(loser.aos + SECOND)
+    await env.tick_at(loser.aos + 2 * SECOND)
+    assert (env.row(loser).status, env.row(loser).reason) == (S.SKIPPED, reason)
+    assert len(env.tracker.started) == 1
+    assert await env.skipped() == [(ISS, loser.aos, reason)]
+
+
+async def test_recorded_overlap_loser_stays_skipped_across_a_new_prediction(env):
+    winner = so50(T0 + timedelta(hours=1))
+    loser = iss(winner.aos + timedelta(minutes=3))
+    can(env, winner, loser)
+    await env.tick_at(winner.aos - LEAD)
+    await env.tick_at(loser.aos)
+    env.tracker.set_state(TrackState.DONE)
+    shifted = iss(loser.aos + 3 * SECOND)
+    can(env, winner, shifted)
+    env.scheduler.invalidate("catalog")
+    await env.tick_at(loser.aos + SECOND)
+    assert env.row(shifted).status is S.SKIPPED
+    assert len(env.tracker.started) == 1
+
+
+async def test_loser_is_queued_when_the_winner_start_fails_before_its_aos(env):
+    winner = so50(T0 + timedelta(hours=1))
+    loser = iss(winner.aos + timedelta(minutes=3))
+    can(env, winner, loser)
+    env.tracker.error = CommandRejected("rotator busy")
+    await env.tick_at(winner.aos - LEAD)
+    assert env.row(winner).status is S.SKIPPED
+    assert env.row(loser).status is S.QUEUED
+    env.tracker.error = None
+    await env.tick_at(loser.aos - LEAD - SECOND)
+    assert env.tracker.started == []
+    await env.tick_at(loser.aos - LEAD)
+    assert env.tracker.started == [(ISS, loser.aos, TrackOrigin.SCHEDULER)]
+
+
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
@@ -605,16 +699,24 @@ async def test_invalidate_during_prediction_is_kept(env):
     assert env.predict.calls == 4
 
 
-async def test_failed_prediction_after_invalidate_is_retried(env):
-    can(env, iss(T0 + timedelta(hours=1)))
+async def test_failed_prediction_keeps_the_table_and_waits_to_retry(env, caplog):
+    p = iss(T0 + timedelta(minutes=10))
+    can(env, p)
     await env.scheduler.tick()
     env.scheduler.invalidate("settings")
     env.predict.fail = 1
-    with pytest.raises(RuntimeError, match="prediction failed"):
-        await env.scheduler.tick()
-    calls = env.predict.calls
-    await env.scheduler.tick()
-    assert env.predict.calls == calls + 2
+    failed_at = p.aos - LEAD
+    with caplog.at_level(logging.ERROR, logger="stams.scheduler"):
+        await env.tick_at(failed_at)
+        assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
+        calls = env.predict.calls
+        await env.tick_at(failed_at + timedelta(seconds=REPREDICT_SECONDS - 1))
+        assert env.predict.calls == calls
+        await env.tick_at(failed_at + timedelta(seconds=REPREDICT_SECONDS))
+        assert env.predict.calls == calls + 2
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].exc_info is not None
 
 
 async def test_periodic_repredict_after_interval(env):
@@ -628,9 +730,19 @@ async def test_periodic_repredict_after_interval(env):
     assert env.predict.calls == 4
 
 
-async def test_tick_exception_does_not_stop_run(env, caplog):
-    can(env, iss(T0 + timedelta(hours=1)))
-    env.predict.fail = 1
+async def test_tick_exception_does_not_stop_run(env, caplog, monkeypatch):
+    p = iss(T0 + timedelta(minutes=1))
+    can(env, p)
+    env.tracker.error = CommandRejected("rotator busy")
+    failures = [RuntimeError("history write failed")]
+    real_skip = env.history.skip
+
+    async def failing_skip(p: Pass, reason: str) -> int:
+        if failures:
+            raise failures.pop()
+        return await real_skip(p, reason)
+
+    monkeypatch.setattr(env.history, "skip", failing_skip)
     sleep = BoundedSleep(3)
     env.scheduler = env.make(sleep=sleep)
     with caplog.at_level(logging.ERROR, logger="stams.scheduler"):
@@ -638,10 +750,11 @@ async def test_tick_exception_does_not_stop_run(env, caplog):
         async with asyncio.timeout(5):
             while sleep.calls <= 3:
                 await asyncio.sleep(0)
-    assert env.scheduler.table
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert errors[0].exc_info is not None
+    assert env.predict.calls == 2
+    assert env.row(p).status is S.SKIPPED
     await env.scheduler.stop()
     await env.scheduler.stop()
 
