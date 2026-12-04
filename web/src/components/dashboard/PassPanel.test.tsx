@@ -3,10 +3,17 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 
-import type { Look, Pass, SatelliteOut, Selection, Transponder } from "@/api/types";
+import type { Look, Pass, SatelliteOut, ScheduledPass, Selection, Transponder } from "@/api/types";
 import { PassPanel } from "@/components/dashboard/PassPanel";
 import { StationProvider } from "@/store";
-import { bodiesPosted, callsTo, fakeConnector, stubSnapshot } from "@/test/fixtures";
+import {
+  bodiesPosted,
+  callsTo,
+  fakeConnector,
+  scheduledPass,
+  stubSnapshot,
+  track,
+} from "@/test/fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -55,6 +62,7 @@ function mount(
   extra: Parameters<typeof stubSnapshot>[0] = {},
   shown: Pass = pass,
   sat: SatelliteOut = satellite,
+  scheduled?: ScheduledPass,
 ) {
   const fetchMock = stubSnapshot({
     routes: {
@@ -67,7 +75,7 @@ function mount(
   const { connect } = fakeConnector();
   const view = render(
     <StationProvider connect={connect}>
-      <PassPanel pass={shown} satellite={sat} />
+      <PassPanel pass={shown} satellite={sat} scheduled={scheduled} />
     </StationProvider>,
   );
   const show = (next: Pass) =>
@@ -191,3 +199,107 @@ it("falls back to the new default when the chosen transponder is gone after a re
     ]),
   );
 }, 15_000);
+
+const scheduleRow = (overrides: Partial<ScheduledPass>) =>
+  scheduledPass({ aos: AOS, transponder_uuid: "t1", ...overrides });
+
+it("schedule button forces the pass", async () => {
+  const success = vi.spyOn(toast, "success").mockReturnValue("id");
+  const fetchMock = mount({}, pass, satellite, scheduleRow({ status: "queued" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Schedule" }));
+  await waitFor(() =>
+    expect(bodiesPosted(fetchMock, "/api/v1/schedule/force")).toEqual([
+      { norad_id: 25544, aos: AOS, forced: true },
+    ]),
+  );
+  expect(success).toHaveBeenCalledWith("Pass scheduled");
+});
+
+it("unschedule button unforces", async () => {
+  const success = vi.spyOn(toast, "success").mockReturnValue("id");
+  const fetchMock = mount({}, pass, satellite, scheduleRow({ status: "forced" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Unschedule" }));
+  await waitFor(() =>
+    expect(bodiesPosted(fetchMock, "/api/v1/schedule/force")).toEqual([
+      { norad_id: 25544, aos: AOS, forced: false },
+    ]),
+  );
+  expect(success).toHaveBeenCalledWith("Pass unscheduled");
+});
+
+it("schedule disabled for an untrackable pass", async () => {
+  mount({}, { ...pass, trackable: false });
+  expect(await screen.findByRole("button", { name: "Schedule" })).toBeDisabled();
+});
+
+it("schedule disabled for a running or done pass", async () => {
+  mount({}, pass, satellite, scheduleRow({ status: "running" }));
+  expect(await screen.findByRole("button", { name: "Schedule" })).toBeDisabled();
+});
+
+it.each([
+  [{ status: "queued" }, "Queued"],
+  [{ status: "forced" }, "Forced"],
+  [
+    { status: "skipped", reason: "below the minimum elevation" },
+    "Skipped: below the minimum elevation",
+  ],
+  [{ status: "candidate", reason: "no rotator" }, "Not queued: no rotator"],
+] as const)("status line shows %j", async (overrides, text) => {
+  mount({}, pass, satellite, scheduleRow(overrides));
+  expect(await screen.findByText(text)).toBeInTheDocument();
+});
+
+it("status line shows skipped reason", async () => {
+  mount({}, pass, satellite, scheduleRow({ status: "skipped", reason: "overlaps ISS" }));
+  expect(await screen.findByText("Skipped: overlaps ISS")).toBeInTheDocument();
+});
+
+it("shows nothing for a candidate without a reason", async () => {
+  mount({}, pass, satellite, scheduleRow({ status: "candidate" }));
+  await screen.findByRole("button", { name: "Schedule" });
+  expect(screen.queryByText(/Queued|Forced|Skipped|Not queued/)).not.toBeInTheDocument();
+});
+
+it("a forced pass waits for a running manual track", async () => {
+  mount(
+    { track: { ...track("tracking"), origin: "manual", name: "AO-91" } },
+    pass,
+    satellite,
+    scheduleRow({ status: "forced" }),
+  );
+  expect(await screen.findByText("Forced: waits for the manual track")).toBeInTheDocument();
+});
+
+it("start over an automatic track asks for confirmation then preempts", async () => {
+  const fetchMock = mount({ track: { ...track("tracking"), origin: "scheduler", name: "AO-91" } });
+  const start = await screen.findByRole("button", { name: "Start tracking" });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.click(start);
+  expect(await screen.findByText("Cut the running pass short?")).toBeInTheDocument();
+  expect(
+    screen.getByText("The automatic pass of AO-91 will be aborted and recorded as preempted."),
+  ).toBeInTheDocument();
+  expect(bodiesPosted(fetchMock, "/api/v1/track")).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Preempt" }));
+  await waitFor(() =>
+    expect(bodiesPosted(fetchMock, "/api/v1/track")).toEqual([
+      { norad_id: 25544, aos: AOS, transponder: "t1", preempt: true },
+    ]),
+  );
+});
+
+it("cancelling the preempt dialog posts nothing", async () => {
+  const fetchMock = mount({ track: { ...track("tracking"), origin: "scheduler", name: "AO-91" } });
+  const start = await screen.findByRole("button", { name: "Start tracking" });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.click(start);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(bodiesPosted(fetchMock, "/api/v1/track")).toEqual([]);
+});
+
+it("start over a manual track stays disabled", async () => {
+  mount({ track: { ...track("tracking"), origin: "manual" } });
+  const start = await screen.findByRole("button", { name: "Start tracking" });
+  await waitFor(() => expect(start).toBeDisabled());
+});

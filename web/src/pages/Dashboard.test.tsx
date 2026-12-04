@@ -5,7 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Pass } from "@/api/types";
 import { Dashboard } from "@/pages/Dashboard";
 import { StationProvider } from "@/store";
-import { callsTo, fakeConnector, stubSnapshot, track, type Snapshot } from "@/test/fixtures";
+import {
+  callsTo,
+  fakeConnector,
+  scheduledPass,
+  stubSnapshot,
+  track,
+  type Snapshot,
+} from "@/test/fixtures";
 
 function pass(norad: number, name: string, aos: string, los: string): Pass {
   return {
@@ -235,4 +242,20 @@ it("returns to the pass panel on Dismiss and reopens for a new pass", async () =
   expect(await screen.findByRole("button", { name: "Start tracking" })).toBeInTheDocument();
   await publish(connector, ended(8));
   expect(await screen.findByText("pass complete")).toBeInTheDocument();
+});
+
+it("pass list rows carry schedule badges", async () => {
+  mount({
+    routes: {
+      "/passes?hours=24&min_elevation=10": [iss, ao91],
+      "/satellites?enabled_only=true": [],
+      "/schedule": [
+        scheduledPass({ ...iss, status: "queued" }),
+        scheduledPass({ ...ao91, status: "forced" }),
+      ],
+    },
+  });
+  const rows = await screen.findAllByRole("option");
+  await waitFor(() => expect(rows[0]).toHaveTextContent("QUEUED"));
+  expect(rows[1]).toHaveTextContent("FORCED");
 });

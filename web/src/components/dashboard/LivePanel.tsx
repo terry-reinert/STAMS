@@ -170,8 +170,15 @@ function Header({
   return (
     <div className="flex items-center justify-between">
       <h2 className="text-base font-medium">{title}</h2>
-      <span className={`label rounded-full border px-2 py-0.5 ${pillClass(track.state)}`}>
-        {STATE_LABELS[track.state]}
+      <span className="flex items-center gap-2">
+        {track.origin === "scheduler" && (
+          <span className="label rounded-full border border-border px-2 py-0.5 text-muted">
+            AUTO
+          </span>
+        )}
+        <span className={`label rounded-full border px-2 py-0.5 ${pillClass(track.state)}`}>
+          {STATE_LABELS[track.state]}
+        </span>
       </span>
     </div>
   );

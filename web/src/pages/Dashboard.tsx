@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { ACTIVE_STATES } from "@/api/types";
-import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
+import type { Pass, SatelliteOut, ScheduledPass, TrackStatus } from "@/api/types";
 import { LivePanel } from "@/components/dashboard/LivePanel";
 import { PassList } from "@/components/dashboard/PassList";
 import { PassPanel } from "@/components/dashboard/PassPanel";
@@ -10,7 +10,7 @@ import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
 import { useSchedule } from "@/hooks/useSchedule";
-import { filterPasses, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
+import { filterPasses, passKey, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
 import { useTrack } from "@/store";
 
 const MIN_ELEVATION_KEY = "stams.minElevation";
@@ -58,10 +58,12 @@ function LiveTrack({
 function CenterPanel({
   track,
   selected,
+  scheduled,
   satellites,
 }: {
   track: TrackStatus | null;
   selected: Pass | null;
+  scheduled: ScheduledPass | undefined;
   satellites: Record<number, SatelliteOut>;
 }) {
   const [dismissed, setDismissed] = useState<{ passId: number | null } | undefined>();
@@ -82,6 +84,7 @@ function CenterPanel({
       key={`${selected.norad_id}|${selected.aos}`}
       pass={selected}
       satellite={satellites[selected.norad_id]}
+      scheduled={scheduled}
     />
   );
 }
@@ -138,7 +141,12 @@ export function Dashboard() {
         />
         {error !== null && <p className="text-sm text-fault">{error}</p>}
       </div>
-      <CenterPanel track={track} selected={selected} satellites={satellites} />
+      <CenterPanel
+        track={track}
+        selected={selected}
+        scheduled={selected === null ? undefined : schedule.get(passKey(selected))}
+        satellites={satellites}
+      />
       <StationPanel />
     </div>
   );

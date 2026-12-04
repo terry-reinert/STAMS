@@ -219,3 +219,14 @@ it("toasts the detail of a refused park and keeps the actions", async () => {
   expect(screen.getByRole("button", { name: "Park" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "Dismiss" })).toBeEnabled();
 });
+
+it("shows the AUTO tag for a scheduler track", async () => {
+  mount({ ...tracking, origin: "scheduler" });
+  expect(await screen.findByText("AUTO")).toBeInTheDocument();
+});
+
+it("shows no AUTO tag for a manual track", async () => {
+  mount({ ...tracking, origin: "manual" });
+  await screen.findByText("TRACKING");
+  expect(screen.queryByText("AUTO")).not.toBeInTheDocument();
+});
