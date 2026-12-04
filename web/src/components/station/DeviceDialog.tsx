@@ -160,7 +160,7 @@ function useSaveDevice(device: DeviceConfig | undefined, onClose: () => void) {
     setErrors(NO_ERRORS);
     try {
       if (await send(draft, fields)) {
-        refresh().catch(reportError);
+        void refresh();
       }
       onClose();
     } catch (err) {
