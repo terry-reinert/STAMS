@@ -53,7 +53,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/sources/satnogs.py` SatNOGS DB transmitter source and TLE element source, daily downloads
 - `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
 - `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source with content-derived ids, weekly downloads
-- `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status, and `statuses` adding each source's `interval_s` to the stored status
+- `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status, and `statuses` adding each source's `interval_s` to the stored status; the loop stops when cancelled even if a fetch replaced the cancellation with an error
 - `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator, and `select_rotator` for a satellite
 - `src/stams/station/frame.py` conversion between the antenna frame and a rotator's device frame using its calibration offsets
 - `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect, and a `connection` number that changes on every connect
