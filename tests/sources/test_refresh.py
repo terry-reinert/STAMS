@@ -5,7 +5,7 @@ import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -287,10 +287,23 @@ async def test_refresh_now_unknown_source_raises(
         await make_loop([], store, fetcher).refresh_now("nope")
 
 
-async def let_pending_tasks_run() -> None:
-    """Yield to the event loop enough times for queued tasks to reach their next wait."""
-    for _ in range(20):
-        await asyncio.sleep(0)
+class ContendedLock(asyncio.Lock):
+    """A lock that signals when a task starts waiting for it while it is held."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.contended = asyncio.Event()
+
+    async def acquire(self) -> Literal[True]:
+        if self.locked():
+            self.contended.set()
+        return await super().acquire()
+
+
+def watch_lock(loop: RefreshLoop, name: str) -> ContendedLock:
+    lock = ContendedLock()
+    loop._locks[name] = lock
+    return lock
 
 
 class BlockingSource(FakeElementSource):
@@ -317,10 +330,11 @@ async def test_concurrent_refreshes_of_one_source_are_serialised(
 ) -> None:
     source = BlockingSource("a")
     loop = make_loop([source], store, fetcher)
+    lock = watch_lock(loop, "a")
     first = asyncio.create_task(loop.refresh_now("a"))
     await source.entered.wait()
     second = asyncio.create_task(loop.refresh_now("a"))
-    await let_pending_tasks_run()
+    await lock.contended.wait()
     source.gate.set()
     await asyncio.gather(first, second)
     assert source.calls == 2
@@ -333,10 +347,11 @@ async def test_clear_halt_waits_for_running_fetch_and_is_not_clobbered(
     source = BlockingSource("a")
     source.error = SourceHalted(429, "stop")
     loop = make_loop([source], store, fetcher)
+    lock = watch_lock(loop, "a")
     running = asyncio.create_task(loop.refresh_now("a"))
     await source.entered.wait()
     clearing = asyncio.create_task(loop.clear_halt("a"))
-    await let_pending_tasks_run()
+    await lock.contended.wait()
     source.gate.set()
     await asyncio.gather(running, clearing)
     assert not (await status_of(store, "a")).halted
@@ -426,17 +441,24 @@ async def test_concurrent_first_refreshes_share_one_status_cache(
 async def test_failed_status_write_leaves_cache_unchanged(
     store: CatalogStore, fetcher: PoliteFetcher, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    real_save = store.set_source_status
+    writes = 0
+
+    async def fail_second_write(status: SourceStatus) -> None:
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise RuntimeError("disk full")
+        await real_save(status)
+
+    monkeypatch.setattr(store, "set_source_status", fail_second_write)
     loop = make_loop([FakeElementSource("a")], store, fetcher)
     await loop.refresh_now("a")
-    before = await loop._status("a")
-
-    async def failing(status: SourceStatus) -> None:
-        raise RuntimeError("disk full")
-
-    monkeypatch.setattr(store, "set_source_status", failing)
-    with pytest.raises(RuntimeError, match="disk full"):
-        await loop._save(before.model_copy(update={"message": "changed"}))
-    assert (await loop._status("a")).message == before.message
+    assert writes == 2
+    cached = await loop._status("a")
+    assert cached.last_attempt == T0
+    assert cached.last_ok is None
+    assert cached == await status_of(store, "a")
 
 
 async def test_empty_fetch_message_includes_skipped_count(

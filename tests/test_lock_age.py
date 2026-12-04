@@ -87,3 +87,43 @@ def test_registry_package_without_upload_time_is_an_error():
 
     with pytest.raises(ValueError, match="x 1 has no upload-time"):
         lock_age.young_packages(lock, NOW, 7)
+
+
+class FixedClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW
+
+
+def run_main(monkeypatch: pytest.MonkeyPatch, lock_text: str, tmp_path: Path, *extra: str) -> int:
+    lock = tmp_path / "uv.lock"
+    lock.write_text(lock_text, encoding="utf-8")
+    monkeypatch.setattr(lock_age, "datetime", FixedClock)
+    monkeypatch.setattr(sys, "argv", ["lock_age.py", "--lock", str(lock), *extra])
+    return lock_age.main()
+
+
+def test_main_exits_one_and_names_each_young_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_main(monkeypatch, LOCK, tmp_path, "--min-days", "7") == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(" uploaded")[0] for line in lines] == ["fresh==2.0.0", "mixed==3.0.0"]
+    assert all("under 7 days" in line for line in lines)
+
+
+def test_main_exits_zero_and_prints_nothing_when_all_are_old_enough(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old_only = LOCK[
+        LOCK.index('[[package]]\nname = "old"') : LOCK.index('[[package]]\nname = "mixed"')
+    ]
+    assert run_main(monkeypatch, old_only, tmp_path, "--min-days", "7") == 0
+    assert capsys.readouterr().out == ""
+
+
+def test_main_defaults_to_a_seven_day_cooldown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_main(monkeypatch, LOCK, tmp_path) == 1
+    assert "under 7 days" in capsys.readouterr().out
