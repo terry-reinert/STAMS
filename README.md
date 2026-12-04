@@ -63,9 +63,17 @@ uv tool install git+https://github.com/terry-reinert/stams
 stams demo     # simulated radios and rotator, bundled elements, no network
 ```
 
-`stams demo` listens on `http://127.0.0.1:8730`. Open `http://127.0.0.1:8730/` in a
-browser for the web UI, `/api/docs` for the interactive API reference, or run `stams passes` in another terminal to list upcoming
-passes.
+That install gives the API and the command line only; it has no web build. To get the web
+UI, build a wheel that includes it and install that instead (needs Node 24 and pnpm):
+
+```sh
+pnpm --dir web install --frozen-lockfile && pnpm --dir web run build && uv build
+uv tool install --force dist/stams-*.whl
+```
+
+`stams demo` listens on `http://127.0.0.1:8730`. With the web build installed, open
+`http://127.0.0.1:8730/` in a browser for the web UI. `/api/docs` is the interactive API
+reference, and `stams passes` in another terminal lists upcoming passes.
 
 To run against your own station:
 
