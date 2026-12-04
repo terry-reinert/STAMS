@@ -977,6 +977,25 @@ async def test_failed_skip_write_is_retried_once_a_minute(env, monkeypatch):
     assert attempts == [loser.aos, loser.aos + timedelta(seconds=PREDICT_RETRY_SECONDS)]
 
 
+async def test_unwritten_skip_dropped_by_a_prediction_is_logged(env, caplog, monkeypatch):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = CommandRejected("rotator busy")
+
+    async def failing_skip(q: Pass, reason: str) -> int:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(env.history, "skip", failing_skip)
+    await env.tick_at(p.aos - LEAD)
+    can(env)
+    env.scheduler.invalidate("catalog")
+    with caplog.at_level(logging.INFO, logger="stams.scheduler"):
+        await env.tick_at(p.los)
+    given_up = [r for r in caplog.records if "giving up" in r.getMessage()]
+    assert [r.levelno for r in given_up] == [logging.INFO]
+    assert env.scheduler.table == []
+
+
 async def test_failed_start_skip_write_is_written_at_its_aos(env, monkeypatch):
     p = iss(T0 + timedelta(hours=1))
     can(env, p)

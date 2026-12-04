@@ -492,8 +492,8 @@ Only one runs. The stronger pass is chosen by, in order: forced before queued, h
 `skipped` with a reason naming the winner, and is never partly run. Its history row is
 written when its AOS arrives. A skipped pass whose history row cannot be written is logged
 once, tried again every 60 seconds, and never delays the start of another pass. A row
-still unwritten when a new prediction drops its pass, after its LOS, is given up with a
-warning.
+still unwritten when a new prediction drops its pass, after its LOS, is given up and
+logged.
 
 The scheduler starts a pass `lead_seconds` before its AOS. A queued pass waits for a
 running manual track and for a rotator that is still parking. A forced pass stops an

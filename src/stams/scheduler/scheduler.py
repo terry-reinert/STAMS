@@ -405,7 +405,7 @@ class Scheduler:
         self._finished = {moves[k] for k in self._finished if k in moves}
         self._recorded = {moves[k] for k in self._recorded if k in moves}
         for key in self._unwritten.keys() - moves.keys():
-            _LOG.warning(
+            _LOG.info(
                 "giving up recording skipped pass %d at %s: no longer predicted",
                 key[0],
                 key[1].isoformat(),
