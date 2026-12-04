@@ -38,15 +38,6 @@ dev = [
     "ty==0.0.112",
 ]
 
-[tool.uv]
-# Transitive pins that keep every locked release at least seven days old;
-# scripts/lock_age.py enforces the window in CI.
-constraint-dependencies = [
-    "coverage==7.17.5",
-    "opentelemetry-api==1.45.2",
-    "platformdirs==4.14.8",
-]
-
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
