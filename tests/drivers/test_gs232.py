@@ -107,7 +107,7 @@ async def test_set_position_writes_rounded_zero_padded_command(peer, sleeps):
     assert peer.received == [b"W123 045\r"]
 
 
-async def test_set_position_rounds_half_up_to_even_like_round(peer, sleeps):
+async def test_set_position_rounds_to_nearest_whole_degree(peer, sleeps):
     peer.move_reply = b"\r"
     rotator = await connected(peer, sleeps)
     await rotator.set_position(AzEl(azimuth_deg=359.6, elevation_deg=0.4))
@@ -254,3 +254,52 @@ async def test_operations_before_connect_raise_connection_error(peer, sleeps):
     rotator = make_rotator(peer, sleeps)
     with pytest.raises(ConnectionError):
         await rotator.stop()
+
+
+async def test_set_position_rounds_exact_halves_like_python_round(peer, sleeps):
+    peer.move_reply = b"\r"
+    rotator = await connected(peer, sleeps)
+    await rotator.set_position(AzEl(azimuth_deg=10.5, elevation_deg=11.5))
+    await rotator.close()
+    assert peer.received == [b"W010 012\r"]
+
+
+@pytest.mark.parametrize("port", ["bogus://x", "socket://127.0.0.1:1"])
+async def test_connect_failures_are_oserror_and_fault(sleeps, port):
+    rotator = Gs232Rotator("rot", Gs232Settings(port=port, timeout_s=0.05), sleep=sleeps)
+    with pytest.raises(OSError):
+        await rotator.connect()
+    assert rotator.health().state is DeviceState.FAULTED
+
+
+async def test_late_reply_to_stop_does_not_answer_next_c2(peer, sleeps):
+    peer.replies[b"S\r"] = b"\r"
+    rotator = await connected(peer, sleeps)
+    await rotator.stop()
+    await peer.wait_for_commands(1)
+    peer.replies[b"C2\r"] = b"AZ=200 EL=010\r\n"
+    position = await rotator.get_position()
+    await rotator.close()
+    assert (position.azimuth_deg, position.elevation_deg) == (200, 10)
+
+
+async def test_reconnect_after_fault_opens_a_fresh_link(peer, sleeps):
+    rotator = await connected(peer, sleeps)
+    peer.replies.clear()
+    with pytest.raises(TimeoutError):
+        await rotator.get_position()
+    await rotator.close()
+    peer.replies[b"C2\r"] = B_REPLY
+    peer.received.clear()
+    await rotator.connect()
+    await rotator.close()
+    assert peer.received == [b"C2\r"]
+    assert rotator.health().state is DeviceState.DISCONNECTED
+
+
+async def test_connect_twice_closes_the_first_handle(peer, sleeps):
+    rotator = make_rotator(peer, sleeps)
+    await rotator.connect()
+    await rotator.connect()
+    await rotator.close()
+    assert peer.received == [b"C2\r", b"C2\r"]

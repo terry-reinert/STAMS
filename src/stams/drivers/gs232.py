@@ -14,6 +14,7 @@ from stams.drivers.rotator import AzEl, RotatorCapabilities
 
 WRITE_SETTLE_S = 0.05
 REPLY_CHUNK_BYTES = 64
+DRAIN_TIMEOUT_S = 0.005
 VARIANT_B_REPLY = re.compile(rb"AZ=(\d+)\s+EL=(\d+)")
 VARIANT_A_REPLY = re.compile(rb"\+0?(\d{3})\+0?(\d{3})")
 
@@ -89,13 +90,28 @@ class Gs232Rotator:
         except OSError as error:
             self._fault(error)
             raise
+        except serialx.SerialException as error:
+            link_error = OSError(f"{self.name}: serial error: {error}")
+            self._fault(link_error)
+            raise link_error from error
 
     def _port(self) -> serialx.AsyncSerial:
         if self._serial is None:
             raise ConnectionError(f"{self.name}: serial port is not open")
         return self._serial
 
+    async def _discard_pending_input(self) -> None:
+        """Drop unread bytes so a late reply is not taken as the next command's answer."""
+        serial = self._port()
+        try:
+            async with asyncio.timeout(DRAIN_TIMEOUT_S):
+                while await serial.read(REPLY_CHUNK_BYTES):
+                    pass
+        except TimeoutError:
+            return
+
     async def _write(self, command: bytes) -> None:
+        await self._discard_pending_input()
         await self._port().write(command)
         await self._sleep(WRITE_SETTLE_S)
 
@@ -120,17 +136,27 @@ class Gs232Rotator:
 
     async def connect(self) -> None:
         """Open the serial port and issue one ``C2`` to confirm the controller answers."""
+        await self.close()
         self._health = DeviceHealth(state=DeviceState.CONNECTING)
-        serial = serialx.async_serial_for_url(self._settings.port, baudrate=self._settings.baudrate)
+        serial: serialx.AsyncSerial | None = None
         try:
+            serial = serialx.async_serial_for_url(
+                self._settings.port, baudrate=self._settings.baudrate
+            )
             async with asyncio.timeout(self._settings.timeout_s):
                 await serial.open()
             self._serial = serial
             await self._read_position()
-        except OSError as error:
+        except BaseException as error:
             await self.close()
-            await serial.close()
-            self._fault(error)
+            if serial is not None:
+                await serial.close()
+            if isinstance(error, serialx.SerialException):
+                link_error = OSError(f"{self.name}: serial error: {error}")
+                self._fault(link_error)
+                raise link_error from error
+            if isinstance(error, OSError):
+                self._fault(error)
             raise
         self._health = DeviceHealth(state=DeviceState.CONNECTED, last_value=self._health.last_value)
 

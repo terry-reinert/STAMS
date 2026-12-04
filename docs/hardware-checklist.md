@@ -49,20 +49,24 @@ If they do not, stop here and recheck the calibration and the `variant`.
 
 ## 4. Confirm direction and offsets
 
-Make two small moves, each a few degrees, and compare the antennas with the readback.
+Use the position from step 3 as the start, azimuth `A` and elevation `E`. Make two
+moves of 10 degrees each, one per axis, and compare the antennas with the readback.
+Pick `A` and `E` so both targets stay inside the limits, for example by moving the
+other way when `E` is above 170.
 
 ```sh
-stams rotor goto g5500 90 10
+stams rotor goto g5500 <A+10> <E>
 stams rotor pos g5500
-stams rotor goto g5500 120 30
+stams rotor goto g5500 <A+10> <E+10>
 stams rotor pos g5500
 ```
 
 Check each of these:
 
-- The antennas turn toward the commanded bearing, not away from it.
-- Azimuth 90 points east and elevation 10 is just above the horizon.
-- The readback settles within 1 degree of each target.
+- The first move turns the antennas clockwise seen from above, toward higher compass
+  bearings, by 10 degrees.
+- The second move raises the antennas by 10 degrees.
+- Each readback settles within 1 degree of its target.
 
 If the pointing is consistently off by a fixed amount, set `az_offset_deg` or
 `el_offset_deg` on the device and repeat this step.
