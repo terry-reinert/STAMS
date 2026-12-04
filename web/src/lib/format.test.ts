@@ -7,6 +7,7 @@ import {
   formatDuration,
   formatHzOffset,
   formatMhz,
+  formatUtcDate,
   formatUtcTime,
   parseMhz,
 } from "@/lib/format";
@@ -47,6 +48,13 @@ describe("formatUtcTime", () => {
   it("shows the UTC clock time", () => {
     expect(formatUtcTime("2026-12-03T17:40:10Z")).toBe("17:40:10");
     expect(formatUtcTime("2026-12-03T19:40:10+02:00")).toBe("17:40:10");
+  });
+});
+
+describe("formatUtcDate", () => {
+  it("shows the UTC calendar date", () => {
+    expect(formatUtcDate("2026-12-03T17:40:10Z")).toBe("2026-12-03");
+    expect(formatUtcDate("2026-12-04T01:40:10+02:00")).toBe("2026-12-03");
   });
 });
 

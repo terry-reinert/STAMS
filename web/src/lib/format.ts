@@ -33,6 +33,10 @@ export function formatUtcTime(iso: string): string {
   return new Date(iso).toISOString().slice(11, 19);
 }
 
+export function formatUtcDate(iso: string): string {
+  return new Date(iso).toISOString().slice(0, 10);
+}
+
 export function formatCountdown(seconds: number): string {
   if (seconds < 0) {
     return "now";
