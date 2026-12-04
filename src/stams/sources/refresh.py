@@ -76,7 +76,18 @@ class RefreshLoop:
             ),
         )
 
+    def _with_interval(self, status: SourceStatus) -> SourceStatus:
+        source = next((s for s in self._sources if s.name == status.name), None)
+        seconds = 0 if source is None else int(source.interval.total_seconds())
+        return status.model_copy(update={"interval_s": seconds})
+
+    async def statuses(self) -> list[SourceStatus]:
+        """Return every recorded status, ordered by name, with each source's interval."""
+        recorded = await self._store.source_statuses()
+        return [self._with_interval(status) for status in recorded]
+
     async def _save(self, status: SourceStatus, stored: int = 0) -> None:
+        status = self._with_interval(status)
         statuses = await self._load()
         await self._store.set_source_status(status)
         statuses[status.name] = status

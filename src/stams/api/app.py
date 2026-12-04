@@ -32,6 +32,8 @@ _LOG = logging.getLogger("stams.api")
 
 WEB_DIST = Path(stams.__file__).parent / "web" / "dist"
 API_PREFIX = "/api/v1"
+_ALL_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+_READ_METHODS = {"GET", "HEAD"}
 
 
 def _error(status: int, detail: object) -> JSONResponse:
@@ -164,9 +166,7 @@ def web_built() -> bool:
 
 def _mount_root(app: FastAPI) -> None:
     if web_built():
-        app.add_api_route(
-            "/{path:path}", _serve_web, methods=["GET", "HEAD"], include_in_schema=False
-        )
+        app.add_api_route("/{path:path}", _serve_web, methods=_ALL_METHODS, include_in_schema=False)
         return
 
     @app.get("/", include_in_schema=False)
@@ -174,18 +174,21 @@ def _mount_root(app: FastAPI) -> None:
         return {"api_docs": "/api/docs", "web_ui": "not built"}
 
 
-async def _serve_web(path: str) -> FileResponse:
+async def _serve_web(request: Request, path: str) -> FileResponse:
     """Answer a file of the web build, else ``index.html`` so client-side routes load.
 
     Only extensionless paths fall back to ``index.html``; a missing file with an
     extension is a 404, so a stale page never loads HTML as a script.
 
     Raises:
-        HTTPException: 404 for a path under ``api/`` that matches no route, and for a
-            missing or out-of-build file.
+        HTTPException: 404 for a path under ``api/`` that matches no route, whatever the
+            method, and for a missing or out-of-build file; 405 for any other method than
+            GET or HEAD on a client route.
     """
     if path == "api" or path.startswith("api/"):
         raise HTTPException(status_code=404)
+    if request.method not in _READ_METHODS:
+        raise HTTPException(status_code=405, headers={"Allow": "GET, HEAD"})
     root = WEB_DIST.resolve()
     candidate = (root / path).resolve()
     if candidate.is_file() and candidate.is_relative_to(root):

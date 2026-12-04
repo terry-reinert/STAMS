@@ -447,3 +447,29 @@ async def test_empty_fetch_message_includes_skipped_count(
     loop = make_loop([source], store, fetcher)
     await loop.refresh_now("a")
     assert (await status_of(store, "a")).message == "empty: fetch returned no records; 1 skipped"
+
+
+async def test_status_carries_the_source_interval_in_seconds(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    seen: list[SourceStatus] = []
+    source = FakeElementSource("el", interval=timedelta(hours=2))
+    loop = RefreshLoop(
+        [source],  # ty: ignore[invalid-argument-type]  # fake source
+        store,
+        fetcher,
+        now=lambda: T0,
+        on_status=lambda status, _: seen.append(status),
+    )
+    await loop.run_once(T0)
+    assert {status.interval_s for status in seen} == {7200}
+    assert [(s.name, s.interval_s) for s in await loop.statuses()] == [("el", 7200)]
+
+
+async def test_statuses_report_zero_interval_for_a_source_no_longer_configured(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    await make_loop([FakeElementSource("old")], store, fetcher).run_once(T0)
+    assert [(s.name, s.interval_s) for s in await make_loop([], store, fetcher).statuses()] == [
+        ("old", 0)
+    ]

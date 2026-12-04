@@ -4,7 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 
 from stams.api.app import _serve_web, create_app
 from stams.service import Service
@@ -59,16 +59,37 @@ async def test_unmatched_api_path_is_404_not_index(service: Service, web_dist: P
         assert missing.json()["detail"] == "Not Found"
 
 
+def _get_request() -> Request:
+    return Request({"type": "http", "method": "GET", "headers": []})
+
+
+async def test_unmatched_api_path_is_404_for_every_method(service: Service, web_dist: Path) -> None:
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            missing = await client.request(method, "/api/v1/nope")
+            assert (method, missing.status_code) == (method, 404)
+
+
+async def test_write_to_a_client_route_is_405_with_allow(service: Service, web_dist: Path) -> None:
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            refused = await client.request(method, "/station")
+            assert (method, refused.status_code) == (method, 405)
+            assert refused.headers["allow"] == "GET, HEAD"
+
+
 async def test_path_escaping_the_dist_is_404(web_dist: Path) -> None:
     with pytest.raises(HTTPException) as raised:
-        await _serve_web("../secret.txt")
+        await _serve_web(_get_request(), "../secret.txt")
     assert raised.value.status_code == 404
 
 
 async def test_symlink_out_of_the_dist_is_not_served(web_dist: Path) -> None:
     (web_dist / "assets" / "leak.txt").symlink_to(web_dist.parent / "secret.txt")
     with pytest.raises(HTTPException) as raised:
-        await _serve_web("assets/leak.txt")
+        await _serve_web(_get_request(), "assets/leak.txt")
     assert raised.value.status_code == 404
 
 

@@ -19,12 +19,14 @@ async def test_sources_lists_statuses(api: httpx.AsyncClient) -> None:
     await api.post("/sources/celestrak/refresh")
     statuses = (await api.get("/sources")).json()
     assert [s["name"] for s in statuses] == ["celestrak"]
+    assert statuses[0]["interval_s"] == 7200
 
 
 async def test_source_refresh_runs_now_and_reports_halt(api: httpx.AsyncClient) -> None:
     response = await api.post("/sources/celestrak/refresh")
     assert response.status_code == 200
     assert response.json()["halted"] is True
+    assert response.json()["interval_s"] == 7200
 
 
 async def test_source_clear_resets_halt(api: httpx.AsyncClient) -> None:
