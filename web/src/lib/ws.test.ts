@@ -79,6 +79,57 @@ describe("connectEvents", () => {
     expect(onEvent).not.toHaveBeenCalled();
   });
 
+  it("reports disconnected on error", () => {
+    const { onStatus } = connect();
+    latest().onerror?.();
+    expect(onStatus).toHaveBeenLastCalledWith("disconnected");
+  });
+
+  it("sends a ping every interval once open", () => {
+    connect();
+    latest().onopen?.();
+    vi.advanceTimersByTime(19999);
+    expect(latest().sent).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(latest().sent).toEqual(['{"type":"ping"}']);
+    latest().onmessage?.({ data: JSON.stringify({ type: "pong", time: "t" }) });
+    vi.advanceTimersByTime(20000);
+    expect(latest().sent).toHaveLength(2);
+  });
+
+  it("stops pinging after the socket closes", () => {
+    connect();
+    const first = latest();
+    first.onopen?.();
+    first.onclose?.();
+    vi.advanceTimersByTime(60000);
+    expect(first.sent).toEqual([]);
+  });
+
+  it("stops reconnecting and closes the socket when the returned function runs", () => {
+    const { stop, onStatus } = connect();
+    const socket = latest();
+    socket.onopen?.();
+    stop();
+    expect(socket.closed).toBe(true);
+    expect(socket.onclose).toBeNull();
+    onStatus.mockClear();
+    vi.advanceTimersByTime(120000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(socket.sent).toEqual([]);
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+  it("cancels a pending reconnect when stopped", () => {
+    const { stop } = connect();
+    latest().onclose?.();
+    stop();
+    vi.advanceTimersByTime(60000);
+    expect(FakeSocket.instances).toHaveLength(1);
+  });
+});
+
+describe("reconnect backoff", () => {
   it("reconnects with doubling backoff capped at the maximum", () => {
     const { onStatus } = connect();
     latest().onclose?.();
@@ -117,53 +168,46 @@ describe("connectEvents", () => {
     vi.advanceTimersByTime(1000);
     expect(FakeSocket.instances).toHaveLength(4);
   });
+});
 
-  it("reports disconnected on error", () => {
+describe("liveness watchdog", () => {
+  it("closes a socket that stays silent for two ping intervals and reconnects", () => {
     const { onStatus } = connect();
-    latest().onerror?.();
-    expect(onStatus).toHaveBeenLastCalledWith("disconnected");
-  });
-
-  it("sends a ping every interval once open", () => {
-    connect();
-    latest().onopen?.();
-    vi.advanceTimersByTime(19999);
-    expect(latest().sent).toEqual([]);
-    vi.advanceTimersByTime(1);
-    expect(latest().sent).toEqual(['{"type":"ping"}']);
-    vi.advanceTimersByTime(20000);
-    expect(latest().sent).toHaveLength(2);
-  });
-
-  it("stops pinging after the socket closes", () => {
-    connect();
-    const first = latest();
-    first.onopen?.();
-    first.onclose?.();
-    vi.advanceTimersByTime(60000);
-    expect(first.sent).toEqual([]);
-  });
-
-  it("stops reconnecting and closes the socket when the returned function runs", () => {
-    const { stop, onStatus } = connect();
-    const socket = latest();
-    socket.onopen?.();
-    stop();
-    expect(socket.closed).toBe(true);
-    expect(socket.onclose).toBeNull();
+    const silent = latest();
+    silent.onopen?.();
     onStatus.mockClear();
-    vi.advanceTimersByTime(120000);
-    expect(FakeSocket.instances).toHaveLength(1);
-    expect(socket.sent).toEqual([]);
-    expect(onStatus).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(39999);
+    expect(silent.closed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(silent.closed).toBe(true);
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenLastCalledWith("disconnected");
+    vi.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    vi.advanceTimersByTime(60000);
+    expect(silent.sent).toEqual(['{"type":"ping"}']);
   });
 
-  it("cancels a pending reconnect when stopped", () => {
-    const { stop } = connect();
-    latest().onclose?.();
-    stop();
-    vi.advanceTimersByTime(60000);
+  it("keeps a socket open while messages keep arriving", () => {
+    connect();
+    const live = latest();
+    live.onopen?.();
+    for (let i = 0; i < 10; i += 1) {
+      vi.advanceTimersByTime(30000);
+      live.onmessage?.({ data: JSON.stringify({ type: "pong", time: "t" }) });
+    }
+    expect(live.closed).toBe(false);
     expect(FakeSocket.instances).toHaveLength(1);
+  });
+
+  it("counts an unparseable frame as proof of life", () => {
+    connect();
+    const live = latest();
+    live.onopen?.();
+    vi.advanceTimersByTime(30000);
+    live.onmessage?.({ data: "{not json" });
+    vi.advanceTimersByTime(30000);
+    expect(live.closed).toBe(false);
   });
 });
 

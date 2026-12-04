@@ -45,35 +45,52 @@ export function connectEvents(options: ConnectOptions): () => void {
   let socket: WebSocket | null = null;
   let pingTimer: ReturnType<typeof setInterval> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let silenceTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const open = (): void => {
+  const dropped = (): void => {
+    clearInterval(pingTimer);
+    clearTimeout(silenceTimer);
+    onStatus("disconnected");
+    retryTimer = setTimeout(open, backoff);
+    backoff = Math.min(backoff * 2, maxBackoffMs);
+  };
+
+  const watchSilence = (current: WebSocket): void => {
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(() => {
+      current.onclose = null;
+      current.onerror = null;
+      current.close();
+      dropped();
+    }, 2 * pingMs);
+  };
+
+  function open(): void {
     const current = new WebSocketImpl(url);
     socket = current;
     current.onopen = () => {
       backoff = minBackoffMs;
       onStatus("connected");
+      watchSilence(current);
       pingTimer = setInterval(() => current.send(JSON.stringify({ type: "ping" })), pingMs);
     };
     current.onmessage = (message) => {
+      watchSilence(current);
       const event = parseEvent(message.data);
       if (event !== null) {
         onEvent(event);
       }
     };
     current.onerror = () => onStatus("disconnected");
-    current.onclose = () => {
-      clearInterval(pingTimer);
-      onStatus("disconnected");
-      retryTimer = setTimeout(open, backoff);
-      backoff = Math.min(backoff * 2, maxBackoffMs);
-    };
-  };
+    current.onclose = dropped;
+  }
 
   open();
 
   return () => {
     clearInterval(pingTimer);
     clearTimeout(retryTimer);
+    clearTimeout(silenceTimer);
     if (socket !== null) {
       socket.onclose = null;
       socket.onerror = null;
