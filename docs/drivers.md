@@ -103,7 +103,7 @@ lines ending in `RPRT <code>`.
 | `set_frequency` | `+F [vfo] <hz>` | `RPRT` only |
 | `get_frequency` | `+f [vfo]` | `Frequency` |
 | `set_mode` | `+M [vfo] <mode> <passband>` | `RPRT` only |
-| `get_mode` | `+m [vfo]` | `Mode` |
+| `get_mode` | `+m [vfo]` | `Mode` name |
 | `set_ptt` | `+T [vfo] 0` or `+T [vfo] 1` | `RPRT` only |
 | `set_subtone` | `+C [vfo] <tenths of Hz>`, such as `+C 670` for 67.0 Hz; `+C 0` clears it | `RPRT` only |
 | `configure` | `+U [vfo] SATMODE 1` when the radio holds both roles, `+U [vfo] SATMODE 0` for one | `RPRT` only |
@@ -368,6 +368,8 @@ downlink role.
      supports, such as switching satellite mode, and skips the rest: a radio without
      satellite mode sends nothing. A refusal or link fault from `configure` keeps
      STAMS from tuning that radio until a retry succeeds.
+   - `get_mode` returns `None` when the radio reports a mode STAMS has no name for.
+     Raise `CommandRejected` only for a mode name the driver does not recognise at all.
    - List in `capabilities.modes` only the modes `set_mode` accepts. STAMS sends a pass's
      mode only when the radio lists it; otherwise it logs a warning, leaves the mode as
      it is, and tunes the radio anyway.
