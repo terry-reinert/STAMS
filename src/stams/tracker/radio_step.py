@@ -126,12 +126,21 @@ class RadioStep:
         self._unconfigured -= due - failed
 
     def _unconfigure_reconnected(self) -> None:
-        """Count a configured radio as unconfigured once its connection has changed."""
+        """Count a radio whose connection changed as unconfigured, with its dial unknown.
+
+        A reconnected radio may come back on another frequency, so its next readback
+        is not taken as a dial turn and its side is sent again once it is configured.
+        """
         for device, connection in list(self._connections.items()):
-            if self.radios.connection(device) != connection:
-                _log.info("%s: connection changed; configuring it again", device)
-                del self._connections[device]
-                self._unconfigured.add(device)
+            if self.radios.connection(device) == connection:
+                continue
+            _log.info("%s: connection changed; configuring it again", device)
+            del self._connections[device]
+            self._unconfigured.add(device)
+            if device == self.radios.downlink:
+                self.doppler.reset_readback(Side.DOWNLINK)
+            if device == self.radios.uplink:
+                self.doppler.reset_readback(Side.UPLINK)
 
     async def _read(self, side: Side) -> int | None:
         """Read a side's dial; None when it has no readable radio or the radio is unavailable."""

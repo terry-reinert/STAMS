@@ -417,7 +417,9 @@ A radio that refuses or fails a command during a pass is logged, reported once p
 pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
 goes on with the other radios. A radio that reconnects during a pass, for example
 after a power cycle, gets its role, mode, and tone commands again before it is next
-tuned. A failed reconfigure is handled like any other radio failure.
+tuned. Whatever frequency it comes back on is not taken as a dial turn: it is set
+back to the Doppler-corrected frequency. A failed reconfigure is handled like any
+other radio failure.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
