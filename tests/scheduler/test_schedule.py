@@ -312,5 +312,7 @@ def test_full_tie_goes_to_lower_norad_id_whatever_the_input_order() -> None:
     for passes in ([low, high], [high, low]):
         got = run(passes)
         assert got["Low"].status == S.QUEUED
-        assert got["High"].status == S.SKIPPED
-        assert (got["High"].reason or "").startswith("overlaps Low (")
+        assert (got["High"].status, got["High"].reason) == (
+            S.SKIPPED,
+            "overlaps Low (lower catalog number)",
+        )

@@ -113,7 +113,9 @@ def _why_wins(winner: ScheduledPass, loser: ScheduledPass) -> str:
         return f"priority {winner.priority} > {loser.priority}"
     if winner.max_elevation_deg != loser.max_elevation_deg:
         return f"max elevation {winner.max_elevation_deg:.1f}° > {loser.max_elevation_deg:.1f}°"
-    return "earlier"
+    if winner.aos != loser.aos:
+        return "earlier"
+    return "lower catalog number"
 
 
 def _skipped(p: ScheduledPass, winner: str, why: str) -> ScheduledPass:
