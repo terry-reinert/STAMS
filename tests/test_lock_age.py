@@ -183,3 +183,20 @@ def test_main_passes_with_flag_when_there_are_no_pins(tmp_path, monkeypatch, cap
 
     assert code == 0
     assert "constraint" not in out
+
+
+@pytest.mark.parametrize("flags", [(), ("--fail-on-stale-constraints",)])
+def test_main_fails_on_young_package_with_or_without_flag(tmp_path, monkeypatch, capsys, flags):
+    young_lock = LOCK[: LOCK.index('[[package]]\nname = "old"')]
+
+    code, out = _run_main(tmp_path, monkeypatch, capsys, young_lock, "", *flags)
+
+    assert code == 1
+    assert "fresh==2.0.0" in out
+
+
+def test_main_reports_a_bad_pin_and_fails(tmp_path, monkeypatch, capsys):
+    code, out = _run_main(tmp_path, monkeypatch, capsys, OLD_ONLY_LOCK, _pyproject("old>=1.0"))
+
+    assert code == 1
+    assert "not an exact name==version pin" in out

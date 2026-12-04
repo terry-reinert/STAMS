@@ -110,8 +110,9 @@ def main() -> int:
     """Check uv.lock against the cooldown and report young packages and stale pins.
 
     Returns:
-        Process exit code: 1 when any package is too young, or when a constraint pin
-        is stale and ``--fail-on-stale-constraints`` is given, otherwise 0.
+        Process exit code: 1 when any package is too young, a constraint pin is
+        malformed or missing from the lock, or a pin is stale and
+        ``--fail-on-stale-constraints`` is given, otherwise 0.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--min-days", type=int, default=7, help="required age in days")
@@ -130,9 +131,13 @@ def main() -> int:
     young = young_packages(lock_text, now, args.min_days)
     for name, version, newest in young:
         print(f"{name}=={version} uploaded {newest:%Y-%m-%d %H:%M} UTC, under {args.min_days} days")
-    stale = stale_constraints(
-        args.pyproject.read_text(encoding="utf-8"), lock_text, now, args.min_days
-    )
+    try:
+        stale = stale_constraints(
+            args.pyproject.read_text(encoding="utf-8"), lock_text, now, args.min_days
+        )
+    except ValueError as error:
+        print(error)
+        return 1
     for name, version, newest in stale:
         print(
             f"constraint {name}=={version} uploaded {newest:%Y-%m-%d %H:%M} UTC is past "
