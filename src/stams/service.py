@@ -156,7 +156,8 @@ def build_sources(
     """Construct every enabled source, defaulting to the standard set when none is configured.
 
     Raises:
-        ConfigError: A source name is unknown or its settings fail validation.
+        ConfigError: A source name is unknown, is registered in both source groups, or its
+            settings fail validation.
     """
     configs = settings.sources or [SourceConfig(name=name) for name in DEFAULT_SOURCES]
     sources: list[ElementSource | TransponderSource] = []
