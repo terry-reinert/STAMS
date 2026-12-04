@@ -699,6 +699,30 @@ async def test_force_started_pass_is_rejected(env):
         await env.scheduler.force(ISS, p.aos, True)
 
 
+async def test_force_recorded_overlap_loser_is_rejected(env):
+    loser = iss(T0 + timedelta(hours=1))
+    winner = so50(loser.aos + timedelta(minutes=3))
+    can(env, loser, winner)
+    await env.tick_at(loser.aos)
+    assert await env.skipped() != []
+    with pytest.raises(ScheduleRejected, match="pass already skipped"):
+        await env.scheduler.force(ISS, loser.aos, True)
+    row = await env.scheduler.force(ISS, loser.aos, False)
+    assert (row.status, row.reason) == (S.SKIPPED, "overlaps SO-50 (priority 2 > 0)")
+
+
+async def test_force_pass_past_its_los_is_rejected(env):
+    p = iss(T0 + timedelta(minutes=5))
+    can(env, p)
+    env.set_auto(False)
+    await env.scheduler.tick()
+    env.clock.set(p.los)
+    with pytest.raises(ScheduleRejected, match="pass over"):
+        await env.scheduler.force(ISS, p.aos, True)
+    row = await env.scheduler.force(ISS, p.aos, False)
+    assert (row.status, row.reason) == (S.CANDIDATE, "auto off")
+
+
 async def test_unforce_restores_resolution(env):
     p = iss(T0 + timedelta(hours=1))
     can(env, p)

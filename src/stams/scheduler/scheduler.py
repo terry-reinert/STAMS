@@ -210,7 +210,8 @@ class Scheduler:
 
         Raises:
             PassNotInTable: No row matches the satellite and AOS.
-            ScheduleRejected: Forcing a pass that is not trackable or already started.
+            ScheduleRejected: Forcing a pass that is not trackable, already started, over,
+                or skipped for good after losing an overlap.
 
         Forcing a pass whose start failed, or that waited out a manual track, clears that
         skip so the pass is tried again; a later failure is recorded again.
@@ -224,6 +225,10 @@ class Scheduler:
                 raise ScheduleRejected("pass is not trackable")
             if row.status in _STARTED:
                 raise ScheduleRejected("pass already started")
+            if row.los <= self._now():
+                raise ScheduleRejected(PASS_OVER_REASON)
+            if key in self._lost:
+                raise ScheduleRejected("pass already skipped")
             if self._failed.pop(key, None) is not None:
                 self._recorded.discard(key)
             self._forced.add(key)
@@ -361,8 +366,9 @@ class Scheduler:
         )
         started = self._finished | {running}
         final = {**self._lost, **self._failed}
-        skipped = [p for p in self._passes if pass_key(p) in final.keys() - started]
-        rest = [p for p in self._passes if pass_key(p) not in final.keys() - started]
+        skipped_keys = final.keys() - started
+        skipped = [p for p in self._passes if pass_key(p) in skipped_keys]
+        rest = [p for p in self._passes if pass_key(p) not in skipped_keys]
         rows = resolve(replace(inputs, passes=rest))
         rows += [
             r.model_copy(update={"status": ScheduleStatus.SKIPPED, "reason": final[pass_key(r)]})
