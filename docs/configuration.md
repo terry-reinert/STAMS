@@ -17,7 +17,8 @@ STAMS keeps everything in one data directory:
 
 If `stams.toml` does not exist, the server writes one with defaults and no
 `[location]` table. The server logs a warning at every start while the location is
-not set, and `GET /api/v1/passes` answers 409 until it is:
+not set, and `GET /api/v1/passes`, `POST /api/v1/track`, and
+`POST /api/v1/track/preposition` answer 409 until it is:
 
 ```json
 {"detail": [{"field": "location", "message": "location is not set"}]}
@@ -256,7 +257,7 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `horizon_hours` | `48` | Default length of the window searched for passes; greater than 0 and at most 168 |
+| `horizon_hours` | `48` | Default length of the window searched for passes, and the window `stams track` picks its pass from; greater than 0 and at most 168 |
 | `auto` | `false` | Accepted and saved; nothing uses it yet |
 | `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator |
 | `park_at_los` | `true` | Whether the tracker parks the rotator at loss of signal |

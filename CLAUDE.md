@@ -67,13 +67,14 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
 - `src/stams/api/routes_catalog.py` satellite and pass routes
 - `src/stams/api/routes_station.py` device CRUD, manual control, rotator position, PTT, and role routes
+- `src/stams/api/routes_track.py` track start, stop, status, and preposition routes, and pass history
 - `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
 - `src/stams/api/routes_settings.py` settings get and patch routes
 - `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
 - `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits, taken from the written bytes after a save
-- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections, and `passes`
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, the tracker and pass history on their own database connection, `start_track`, `stop_track`, `preposition`, and `track_status`, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections (a running track is stopped when its rotator is replaced), and `passes`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
-- `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
+- `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands, `track`, `stop`, `status`, and `history` among them
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding
 - `src/stams/demo_elements.csv` packaged Celestrak element sets that `stams demo` loads
 - `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads

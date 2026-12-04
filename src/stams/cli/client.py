@@ -99,3 +99,7 @@ class ApiClient:
     def patch(self, path: str, json: Any) -> Any:
         """PATCH a JSON body."""
         return self._send("PATCH", path, json=json)
+
+    def delete(self, path: str) -> Any:
+        """DELETE ``path``."""
+        return self._send("DELETE", path)

@@ -21,3 +21,13 @@ def test_openapi_documents_422_as_error_out_everywhere(service: Service) -> None
     for method, path in ROUTES_WITHOUT_EXPLICIT_422:
         ref = schema["paths"][path][method]["responses"]["422"]["content"]["application/json"]
         assert ref["schema"]["$ref"].endswith("/ErrorOut")
+
+
+def test_openapi_documents_the_track_and_history_routes(service: Service) -> None:
+    paths = create_app(service).openapi()["paths"]
+    assert set(paths["/api/v1/track"]) == {"get", "post", "delete"}
+    assert set(paths["/api/v1/track/preposition"]) == {"post"}
+    assert set(paths["/api/v1/history"]) == {"get"}
+    assert paths["/api/v1/track"]["post"]["tags"] == ["track"]
+    assert {"201", "404", "409", "422"} <= set(paths["/api/v1/track"]["post"]["responses"])
+    assert "204" in paths["/api/v1/track"]["delete"]["responses"]

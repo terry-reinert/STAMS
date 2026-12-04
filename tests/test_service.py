@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import logging
+import re
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
@@ -16,11 +17,16 @@ from stams import __version__
 from stams import service as service_module
 from stams.catalog.omm import parse_omm_csv
 from stams.config import PttPolicy, Settings, default_settings, load_settings
+from stams.db import open_db
+from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset
+from stams.predict.passes import Pass
 from stams.service import Service
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES
+from stams.tracker.history import PassHistory, PassRecord
+from stams.tracker.status import TrackBusy, TrackState
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -698,3 +704,217 @@ async def test_external_write_right_after_a_save_is_not_recorded_as_the_services
     monkeypatch.undo()
     await service.check_settings_file()
     assert service.settings.ptt_policy is PttPolicy.MANUAL
+
+
+async def load_elements(service: Service) -> None:
+    elements, _ = parse_omm_csv(CSV.read_text(), "fixture", FETCHED)
+    await service.store.upsert_elements(elements, source="fixture")
+
+
+async def iss_passes(service: Service) -> list[Pass]:
+    return [p for p in await service.passes() if p.norad_id == 25544]
+
+
+async def recorded(data_dir: Path) -> list[PassRecord]:
+    db = await open_db(data_dir / "stams.db")
+    try:
+        return await PassHistory(db).recent()
+    finally:
+        await db.close()
+
+
+async def test_track_status_is_idle_before_any_track(two_devices: Service) -> None:
+    status = two_devices.track_status()
+    assert status.state is TrackState.IDLE
+    assert status.norad_id is None
+
+
+async def test_start_track_arms_the_first_pass_with_the_rotator(two_devices: Service) -> None:
+    service = two_devices
+    await load_elements(service)
+    first = (await iss_passes(service))[0]
+
+    status = await service.start_track(25544, None)
+
+    assert status.state is TrackState.ARMED
+    assert (status.norad_id, status.aos, status.rotator) == (25544, first.aos, "b")
+    assert service.track_status().state is TrackState.ARMED
+    await service.stop_track()
+    stopped = service.track_status()
+    assert (stopped.state, stopped.reason) == (TrackState.ABORTED, "stopped by operator")
+    [record] = await service.history.recent()
+    assert (record.norad_id, record.outcome, record.devices) == (25544, "aborted", {"rotator": "b"})
+
+
+async def test_stop_track_without_a_track_does_nothing(two_devices: Service) -> None:
+    await two_devices.stop_track()
+    assert two_devices.track_status().state is TrackState.IDLE
+
+
+async def test_start_track_chooses_the_pass_within_a_second_of_the_requested_aos(
+    two_devices: Service,
+) -> None:
+    service = two_devices
+    await load_elements(service)
+    second = (await iss_passes(service))[1]
+
+    status = await service.start_track(25544, second.aos + timedelta(milliseconds=900))
+
+    assert status.aos == second.aos
+
+
+async def test_start_track_refuses_an_aos_without_a_pass(two_devices: Service) -> None:
+    service = two_devices
+    await load_elements(service)
+    first = (await iss_passes(service))[0]
+    aos = first.aos + timedelta(seconds=2)
+    with pytest.raises(KeyError, match=re.escape(f"no pass of 25544 at {aos}")):
+        await service.start_track(25544, aos)
+    assert service.track_status().state is TrackState.IDLE
+
+
+async def test_start_track_refuses_an_unknown_satellite(two_devices: Service) -> None:
+    with pytest.raises(KeyError, match="unknown satellite 99999"):
+        await two_devices.start_track(99999, None)
+
+
+async def test_start_track_refuses_a_satellite_without_elements(two_devices: Service) -> None:
+    with pytest.raises(KeyError, match="no elements for satellite 25544"):
+        await two_devices.start_track(25544, None)
+
+
+async def test_start_track_refuses_a_second_track(two_devices: Service) -> None:
+    await load_elements(two_devices)
+    await two_devices.start_track(25544, None)
+    with pytest.raises(TrackBusy):
+        await two_devices.start_track(7530, None)
+
+
+async def test_start_track_without_location_raises(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        with pytest.raises(LocationUnset):
+            await service.start_track(25544, None)
+    finally:
+        await service.stop()
+
+
+async def test_preposition_points_the_rotator_at_the_aos_azimuth(two_devices: Service) -> None:
+    service = two_devices
+    await load_elements(service)
+    first = (await iss_passes(service))[0]
+
+    target = await service.preposition(25544, None)
+
+    assert target.elevation_deg == 0
+    assert target.azimuth_deg == pytest.approx(first.aos_azimuth_deg % 360, abs=0.5)
+    assert service.track_status().state is TrackState.IDLE
+
+
+async def test_preposition_without_a_rotator_is_refused(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(LOCATED)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        await load_elements(service)
+        with pytest.raises(CommandRejected, match="no rotator for satellite"):
+            await service.preposition(25544, None)
+    finally:
+        await service.stop()
+
+
+async def test_stopping_the_service_aborts_a_running_track(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(TWO_DEVICES)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        await load_elements(service)
+        await service.start_track(25544, None)
+    finally:
+        await service.stop()
+    [record] = await recorded(tmp_path)
+    assert (record.outcome, record.outcome_reason) == ("aborted", "service stopping")
+
+
+async def test_changing_the_tracks_rotator_stops_the_track(two_devices: Service) -> None:
+    service = two_devices
+    await load_elements(service)
+    await service.start_track(25544, None)
+    devices = [d.model_dump(mode="json") for d in service.settings.devices]
+    devices[1]["az_offset_deg"] = 5.0
+
+    await service.update_settings({"devices": devices})
+
+    status = service.track_status()
+    assert (status.state, status.reason) == (TrackState.ABORTED, "rotator configuration changed")
+
+
+async def test_removing_the_tracks_rotator_stops_the_track(two_devices: Service) -> None:
+    service = two_devices
+    await load_elements(service)
+    await service.start_track(25544, None)
+    devices = [d.model_dump(mode="json") for d in service.settings.devices]
+
+    await service.update_settings({"devices": devices[:1]})
+
+    assert service.track_status().reason == "rotator configuration changed"
+
+
+async def test_changing_another_device_keeps_the_track(two_devices: Service) -> None:
+    service = two_devices
+    await load_elements(service)
+    await service.start_track(25544, None)
+    devices = [d.model_dump(mode="json") for d in service.settings.devices]
+    devices[0]["settings"] = {"full_duplex": False}
+
+    await service.update_settings({"devices": devices})
+
+    assert service.track_status().state is TrackState.ARMED
+
+
+async def started_at(
+    data_dir: Path, client: httpx.AsyncClient, now: datetime, toml: str
+) -> Service:
+    data_dir.mkdir(exist_ok=True)
+    (data_dir / "stams.toml").write_text(toml)
+    service = Service(data_dir, http_client=client, now=lambda: now)
+    await service.start()
+    await load_elements(service)
+    return service
+
+
+async def test_start_track_takes_a_pass_already_in_progress(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service = await started_at(tmp_path, client, NOW, TWO_DEVICES)
+    try:
+        first = (await iss_passes(service))[0]
+    finally:
+        await service.stop()
+    during = first.aos + timedelta(minutes=2)
+    service = await started_at(tmp_path / "during", client, during, TWO_DEVICES)
+    try:
+        status = await service.start_track(25544, None)
+        assert status.aos is not None
+        assert abs(status.aos - first.aos) < timedelta(seconds=1)
+    finally:
+        await service.stop()
+
+
+async def test_start_track_without_a_pass_in_the_horizon_names_the_horizon(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    toml = TWO_DEVICES + "\n[scheduler]\nhorizon_hours = 1\n"
+    service = await started_at(tmp_path, client, NOW + timedelta(minutes=53), toml)
+    try:
+        with pytest.raises(KeyError, match="no pass of 25544 in the next 1 hours"):
+            await service.start_track(25544, None)
+    finally:
+        await service.stop()

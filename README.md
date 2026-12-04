@@ -1,9 +1,10 @@
 # STAMS
 
 Satellite Tracking and Monitoring Station, a service for amateur radio satellite
-ground stations: pass prediction, the satellite catalog, device selection, and the HTTP
-API and command line. Rotators can be driven through a Hamlib `rotctld` daemon; radios
-are simulated so far, and control of real radios comes later.
+ground stations: pass prediction, rotator tracking of a pass, the satellite catalog,
+device selection, and the HTTP API and command line. Rotators can be driven through a
+Hamlib `rotctld` daemon or a GS-232 serial interface; radios are simulated so far, and
+control of real radios comes later.
 
 ## What it does today
 
@@ -14,6 +15,10 @@ are simulated so far, and control of real radios comes later.
   such as a corrected frequency or a chosen default transponder.
 - Drives a simulated radio and a simulated rotator, so the API, command line, and
   device handling can be used without hardware.
+- Tracks a pass with the satellite's rotator: `stams track` pre-positions the rotator
+  before AOS, follows the satellite, parks or holds at LOS, and stops on a stall.
+  `stams status` shows the track and `stams history` lists past passes and how each
+  one ended.
 - Chooses which radio takes the uplink and which takes the downlink for a transponder,
   from each device's frequency coverage and your preference order.
 - Serves an HTTP API with a WebSocket stream of live events, and a `stams` command
@@ -32,7 +37,7 @@ are simulated so far, and control of real radios comes later.
 ## Planned
 
 - Doppler control of radios and SDR applications on uplink and downlink
-- Rotator tracking during a pass and unattended, scheduled passes
+- Unattended, scheduled passes
 - Telemetry ingest from external decoders
 - Icom radios over CI-V
 - Hamlib-compatible rigs through `rigctld`
@@ -61,7 +66,7 @@ stams serve    # uses the default data directory and its stams.toml
 The first run writes a default `stams.toml` without a station location, and pass
 prediction is refused until you set one. Set your location and devices as described in
 [docs/configuration.md](docs/configuration.md); the running server picks up edits to
-the file within a few seconds. Run `stams --help` for the satellite, source, device, rotator, and radio
+the file within a few seconds. Run `stams --help` for the satellite, source, device, rotator, radio, and tracking
 commands.
 
 `stams demo` uses a small file bundled with the package that holds Celestrak element

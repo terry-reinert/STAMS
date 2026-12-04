@@ -93,9 +93,17 @@ these:
 
 ## 6. Run a simulated pass
 
-Start a pass with `stams track` on a satellite that is currently visible or about to
-rise, or one the tracker accepts for a test pass. See `stams track --help` for the
-arguments.
+List upcoming passes with `stams passes`, then start the next pass of a satellite that
+is currently visible or about to rise:
+
+```sh
+stams track <NORAD>
+stams status
+```
+
+To choose a later pass, give its AOS from `stams passes` with
+`--aos <YYYY-MM-DDTHH:MM:SS>`, read as local time. `stams stop` aborts the track and
+halts the rotator, and `stams history` shows how the pass ended.
 
 Confirm all of these:
 
