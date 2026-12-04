@@ -274,7 +274,7 @@ export function DeviceDialog({ device, onClose }: DeviceDialogProps) {
   const schemas = useSchemas();
   const { draft, update, chooseDriver, formValid, setFormValid } = useDraft(device);
   const { errors, busy, save } = useSaveDevice(device, onClose);
-  const schema = schemaFor(schemas?.drivers, draft);
+  const schema = schemaFor(schemas.drivers, draft);
   const fields = schema === undefined ? [] : fieldsOf(schema);
   const creating = device === undefined;
 
@@ -293,7 +293,7 @@ export function DeviceDialog({ device, onClose }: DeviceDialogProps) {
             onChange={(name) => update({ name })}
           />
           <DriverSelect
-            drivers={schemas?.drivers}
+            drivers={schemas.drivers}
             draft={draft}
             error={errors.fields["driver"]}
             onChange={chooseDriver}

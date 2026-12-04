@@ -15,22 +15,21 @@ export interface SourceSchemas {
 }
 
 export interface Schemas {
-  drivers: DriverSchemas;
-  sources: SourceSchemas;
+  drivers?: DriverSchemas;
+  sources?: SourceSchemas;
 }
 
-/** Load the driver and source settings schemas once per mount; null until both arrive. */
-export function useSchemas(): Schemas | null {
-  const [schemas, setSchemas] = useState<Schemas | null>(null);
+/** Load the driver and source settings schemas once per mount; each is absent until it arrives. */
+export function useSchemas(): Schemas {
+  const [schemas, setSchemas] = useState<Schemas>({});
 
   useEffect(() => {
     let current = true;
-    Promise.all([get<DriverSchemas>("/schema/drivers"), get<SourceSchemas>("/schema/sources")])
-      .then(([drivers, sources]) => {
-        if (current) {
-          setSchemas({ drivers, sources });
-        }
-      })
+    get<DriverSchemas>("/schema/drivers")
+      .then((drivers) => current && setSchemas((previous) => ({ ...previous, drivers })))
+      .catch(reportError);
+    get<SourceSchemas>("/schema/sources")
+      .then((sources) => current && setSchemas((previous) => ({ ...previous, sources })))
       .catch(reportError);
     return () => {
       current = false;
