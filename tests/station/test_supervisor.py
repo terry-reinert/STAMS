@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from stams.config import DeviceConfig
 from stams.drivers.errors import CommandRejected
+from stams.drivers.gs232 import Gs232Rotator
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.sim_radio import SimRadio
 from stams.errors import ConfigError
@@ -198,6 +199,19 @@ def test_supervisor_rejects_invalid_settings():
     with pytest.raises(ConfigError) as info:
         DeviceSupervisor(config, FakeDriver, index=3)
     assert info.value.field == "devices[3].settings.failures"
+
+
+def test_supervisor_names_the_home_field_outside_rotator_limits():
+    config = DeviceConfig(
+        name="rot",
+        driver="gs232",
+        roles=["rotator"],
+        settings={"port": "/dev/null", "az_max_deg": 360, "home_az_deg": 400},
+    )
+    with pytest.raises(ConfigError) as info:
+        DeviceSupervisor(config, Gs232Rotator, index=2)
+    assert info.value.field == "devices[2].settings.home_az_deg"
+    assert "360" in info.value.message
 
 
 async def test_supervisor_builds_real_driver():
