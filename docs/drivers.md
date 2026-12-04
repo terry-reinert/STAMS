@@ -29,6 +29,7 @@ readback the health `last_value` reads `az=<A> el=<E>`.
 | `el_max_deg` | `180` | Highest elevation accepted |
 | `home_az_deg` | `0` | Azimuth `park()` moves to when the daemon has no park command, from `az_min_deg` to `az_max_deg` |
 | `home_el_deg` | `0` | Elevation `park()` moves to when the daemon has no park command, from `el_min_deg` to `el_max_deg` |
+| `park_to_home` | `false` | Whether `park()` skips `+K` and always moves to `home_az_deg` and `home_el_deg` |
 
 `park()` sends `+K`. Some Hamlib backends, the GS-232 ones among them, have no park
 function and answer `RPRT -11` or `RPRT -4`. The driver then sends `+P` to
@@ -39,7 +40,8 @@ the device is configured, at startup or when settings change, with a field error
 home setting. `park()` returns the home after the fallback and None after `+K`, whose
 home the daemon does not report, so a park by `+K` is verified by motion only and cannot
 tell a rotator already at home from a jammed one. A park that falls back to the
-configured home is followed to it, which is preferred.
+configured home is followed to it, which is preferred. With `park_to_home` set,
+`park()` sends `+P` to the home without trying `+K` and returns the home.
 
 Set the four limit settings to match the rotator and the daemon's model. The tracker
 plans each pass from them: it chooses an overlap path past north from `az_max_deg` and

@@ -25,6 +25,8 @@ class HamlibRotSettings(BaseModel):
             within the azimuth limits. It is in the device frame, without calibration offsets.
         home_el_deg: Elevation driven to by ``park`` when the daemon has no park command,
             within the elevation limits. It is in the device frame, without calibration offsets.
+        park_to_home: Whether ``park`` skips the daemon's park command and always drives to
+            ``home_az_deg``/``home_el_deg``, so the tracker follows the park to that home.
     """
 
     host: str = "127.0.0.1"
@@ -36,6 +38,7 @@ class HamlibRotSettings(BaseModel):
     el_max_deg: float = 180
     home_az_deg: float = 0
     home_el_deg: float = 0
+    park_to_home: bool = False
 
     @field_validator("home_az_deg", "home_el_deg")
     @classmethod
@@ -77,6 +80,7 @@ class HamlibRotator:
             resolution_deg=0.1,
             has_park=True,
         )
+        self._park_to_home = settings.park_to_home
         self._home = AzEl(azimuth_deg=settings.home_az_deg, elevation_deg=settings.home_el_deg)
         self._client = HamlibClient(name, settings.host, settings.port, settings.timeout_s)
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
@@ -151,13 +155,17 @@ class HamlibRotator:
     async def park(self) -> AzEl | None:
         """Send the daemon's park command, or move to the home position without one.
 
-        A backend with no park function answers ``K`` as unsupported; the rotator is then
-        sent to ``home_az_deg``/``home_el_deg``.
+        With ``park_to_home`` set, the daemon's park command is not sent and the rotator is
+        sent to ``home_az_deg``/``home_el_deg``. Otherwise a backend with no park function
+        answers ``K`` as unsupported and the rotator is sent there instead.
 
         Returns:
             The home position after a move, or None after the daemon's park command,
             whose home the daemon does not report.
         """
+        if self._park_to_home:
+            await self.set_position(self._home)
+            return self._home
         try:
             await self._guarded(lambda: self._client.request("K"))
         except NotImplementedError:
