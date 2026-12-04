@@ -166,6 +166,7 @@ class HamlibNetRadio:
         self._use_tokens = False
         self._frequencies: dict[str, int] = {}
         self._selected = "main"
+        self._uplink_vfo = Vfo.CURRENT
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
     def _fault(self, error: Exception) -> None:
@@ -179,13 +180,31 @@ class HamlibNetRadio:
             raise
 
     async def _request(self, vfo: Vfo, command: str, args: str = "") -> dict[str, str]:
-        token = _VFO_TOKENS[vfo]
+        """Send one command on ``vfo``, naming it or selecting it first.
+
+        Without VFO names, a command on SUB is followed by ``V Main``, even when the
+        command is refused, so the radio's dial keeps tuning MAIN between commands.
+        """
         if self._use_tokens:
+            token = _VFO_TOKENS[vfo]
             return await self._client.request(" ".join(filter(None, (command, token, args))))
-        if self._profile.extended and vfo is not Vfo.CURRENT:
-            await self._client.request(f"V {token}")
-            self._selected = self._side(vfo)
-        return await self._client.request(" ".join(filter(None, (command, args))))
+        line = " ".join(filter(None, (command, args)))
+        if not self._profile.extended or vfo is Vfo.CURRENT:
+            return await self._client.request(line)
+        await self._select(vfo)
+        if vfo is not Vfo.SUB:
+            return await self._client.request(line)
+        try:
+            reply = await self._client.request(line)
+        except CommandRejected, NotImplementedError:
+            await self._select(Vfo.MAIN)
+            raise
+        await self._select(Vfo.MAIN)
+        return reply
+
+    async def _select(self, vfo: Vfo) -> None:
+        await self._client.request(f"V {_VFO_TOKENS[vfo]}")
+        self._selected = self._side(vfo)
 
     def _side(self, vfo: Vfo) -> str:
         if not self._profile.extended:
@@ -342,7 +361,10 @@ class HamlibNetRadio:
         await self._guarded(lambda: self._request(Vfo.CURRENT, "T", "1" if on else "0"))
 
     async def set_subtone(self, hz: float | None) -> None:
-        """Set the CTCSS tone in hertz, or clear it with ``None``.
+        """Set the CTCSS tone in hertz on the uplink VFO, or clear it with ``None``.
+
+        The uplink VFO is the one :meth:`configure` was last given, SUB when the radio
+        holds both roles, and the current VFO before any assignment.
 
         Raises:
             NotImplementedError: If the profile has no subtone command.
@@ -350,14 +372,16 @@ class HamlibNetRadio:
         if not self._profile.subtone:
             raise NotImplementedError(f"{self.name}: subtone not supported")
         tenths = 0 if hz is None else round(hz * 10)
-        await self._guarded(lambda: self._request(Vfo.CURRENT, "C", str(tenths)))
+        await self._guarded(lambda: self._request(self._uplink_vfo, "C", str(tenths)))
 
     async def configure(self, assignment: RoleAssignment) -> None:
-        """Turn satellite mode on for both roles and off for one.
+        """Turn satellite mode on for both roles and off for one, and record the uplink VFO.
 
         A rig that answers the satellite mode command as unsupported is left as it is. A
-        profile without satellite mode sends nothing.
+        profile without satellite mode sends nothing. :meth:`set_subtone` uses the
+        assignment's uplink VFO, or the current VFO when the radio does not transmit.
         """
+        self._uplink_vfo = assignment.vfos.get(Role.UPLINK, Vfo.CURRENT)
         if not self._profile.sat_mode:
             return
         both = {Role.UPLINK, Role.DOWNLINK} <= set(assignment.roles)

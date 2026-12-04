@@ -109,10 +109,17 @@ lines ending in `RPRT <code>`.
 | `configure` | `+U [vfo] SATMODE 1` when the radio holds both roles, `+U [vfo] SATMODE 0` for one | `RPRT` only |
 
 `[vfo]` is present only when `\chk_vfo` answered `1`. It is `Main`, `Sub`, `VFOA`,
-`VFOB`, or `currVFO` for the `main`, `sub`, `a`, `b`, and `current` VFOs; PTT,
-subtone, and satellite mode use `currVFO`. Without VFO names, a request for a named
-VFO is preceded by `+V Main`, `+V Sub`, `+V VFOA`, or `+V VFOB`, and `current` sends
-nothing extra. `configure` ignores a satellite mode command answered as unsupported.
+`VFOB`, or `currVFO` for the `main`, `sub`, `a`, `b`, and `current` VFOs; PTT and
+satellite mode use `currVFO`. Without VFO names, a request for a named VFO is preceded
+by `+V Main`, `+V Sub`, `+V VFOA`, or `+V VFOB`, and `current` sends nothing extra.
+Every request on `sub` is then followed by `+V Main`, even when it is refused, so the
+radio's dial keeps tuning Main between commands. `configure` ignores a satellite mode
+command answered as unsupported.
+
+The subtone goes on the uplink VFO from the last `configure`: `sub` when the radio
+holds both roles, else the VFO of its uplink role, and `current` before any
+`configure`. With both roles and no VFO names, a 67.0 Hz tone is
+`+V Sub`, `+C 670`, `+V Main`; with VFO names it is `+C Sub 670`.
 
 #### Receiver profiles: `sdrpp` and `gqrx`
 

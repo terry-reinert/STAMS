@@ -235,7 +235,7 @@ async def test_set_frequency_sends_vfo_token_when_chk_vfo_on(make_server, make_r
 
 @pytest.mark.parametrize(
     ("vfo", "selection"),
-    [(Vfo.MAIN, "V Main"), (Vfo.SUB, "V Sub"), (Vfo.A, "V VFOA"), (Vfo.B, "V VFOB")],
+    [(Vfo.MAIN, "V Main"), (Vfo.A, "V VFOA"), (Vfo.B, "V VFOB")],
 )
 async def test_set_frequency_selects_vfo_first_when_chk_vfo_off(server, make_radio, vfo, selection):
     server.replies[selection] = OK
@@ -243,6 +243,42 @@ async def test_set_frequency_selects_vfo_first_when_chk_vfo_off(server, make_rad
     radio = await make_radio(server)
     await radio.set_frequency(vfo, 145_800_000)
     assert server.received == [f"+{selection}\n".encode(), b"+F 145800000\n"]
+
+
+async def test_every_sub_command_selects_main_again_when_chk_vfo_off(server, make_radio):
+    server.replies.update({"V Sub": OK, "V Main": OK, "F 435000000": OK, "M USB 2400": OK})
+    server.replies["f"] = "get_freq:\nFrequency: 435000000\nRPRT 0\n"
+    radio = await make_radio(server)
+    await radio.set_frequency(Vfo.SUB, 435_000_000)
+    await radio.get_frequency(Vfo.SUB)
+    await radio.set_mode(Vfo.SUB, Mode.USB)
+    assert server.received == [
+        b"+V Sub\n",
+        b"+F 435000000\n",
+        b"+V Main\n",
+        b"+V Sub\n",
+        b"+f\n",
+        b"+V Main\n",
+        b"+V Sub\n",
+        b"+M USB 2400\n",
+        b"+V Main\n",
+    ]
+
+
+async def test_refused_sub_command_still_selects_main_again(server, make_radio):
+    server.replies.update({"V Sub": OK, "V Main": OK, "F 435000000": "RPRT -1\n"})
+    radio = await make_radio(server)
+    with pytest.raises(CommandRejected):
+        await radio.set_frequency(Vfo.SUB, 435_000_000)
+    assert server.received == [b"+V Sub\n", b"+F 435000000\n", b"+V Main\n"]
+
+
+async def test_sub_commands_never_select_with_vfo_names(make_server, make_radio):
+    server = await make_server(chk_vfo=1)
+    server.replies["F Sub 435000000"] = OK
+    radio = await make_radio(server)
+    await radio.set_frequency(Vfo.SUB, 435_000_000)
+    assert server.received == [b"+F Sub 435000000\n"]
 
 
 async def test_current_vfo_sends_nothing_extra_when_chk_vfo_off(server, make_radio):
@@ -399,13 +435,22 @@ async def test_health_reports_main_then_sub_frequency(server, make_radio):
 
 
 async def test_health_labels_current_readback_with_selected_vfo(server, make_radio):
-    server.replies["V Sub"] = OK
+    server.replies["V VFOB"] = OK
     server.replies["F 435000000"] = OK
     server.replies["f"] = "get_freq:\nFrequency: 435001000\nRPRT 0\n"
     radio = await make_radio(server)
-    await radio.set_frequency(Vfo.SUB, 435_000_000)
+    await radio.set_frequency(Vfo.B, 435_000_000)
     assert await radio.get_frequency(Vfo.CURRENT) == 435_001_000
     assert radio.health().last_value == "sub=435001000"
+
+
+async def test_health_labels_current_readback_main_after_sub_work(server, make_radio):
+    server.replies.update({"V Sub": OK, "V Main": OK, "F 435000000": OK})
+    server.replies["f"] = "get_freq:\nFrequency: 145800000\nRPRT 0\n"
+    radio = await make_radio(server)
+    await radio.set_frequency(Vfo.SUB, 435_000_000)
+    assert await radio.get_frequency(Vfo.CURRENT) == 145_800_000
+    assert radio.health().last_value == "main=145800000 sub=435000000"
 
 
 @pytest.mark.parametrize(
@@ -584,6 +629,49 @@ async def test_set_subtone_with_vfo_token(make_server, make_radio):
 def assignment(*roles: Role) -> RoleAssignment:
     vfos = {Role.UPLINK: Vfo.MAIN, Role.DOWNLINK: Vfo.SUB}
     return RoleAssignment(roles=list(roles), vfos={role: vfos[role] for role in roles})
+
+
+BOTH = RoleAssignment(
+    roles=[Role.UPLINK, Role.DOWNLINK], vfos={Role.DOWNLINK: Vfo.MAIN, Role.UPLINK: Vfo.SUB}
+)
+UPLINK_ONLY = RoleAssignment(roles=[Role.UPLINK], vfos={Role.UPLINK: Vfo.CURRENT})
+
+
+async def test_both_roles_tone_goes_on_the_uplink_vfo_by_selection(server, make_radio):
+    server.replies.update({"U SATMODE 1": OK, "V Sub": OK, "V Main": OK, "C 670": OK, "C 0": OK})
+    radio = await make_radio(server)
+    await radio.configure(BOTH)
+    await radio.set_subtone(67.0)
+    await radio.set_subtone(None)
+    assert server.received == [
+        b"+U SATMODE 1\n",
+        b"+V Sub\n",
+        b"+C 670\n",
+        b"+V Main\n",
+        b"+V Sub\n",
+        b"+C 0\n",
+        b"+V Main\n",
+    ]
+
+
+async def test_both_roles_tone_names_the_uplink_vfo(make_server, make_radio):
+    server = await make_server(chk_vfo=1)
+    server.replies.update({"U currVFO SATMODE 1": OK, "C Sub 670": OK})
+    radio = await make_radio(server)
+    await radio.configure(BOTH)
+    await radio.set_subtone(67.0)
+    assert server.received == [b"+U currVFO SATMODE 1\n", b"+C Sub 670\n"]
+
+
+@pytest.mark.parametrize(("chk_vfo", "wire"), [(0, b"+C 885\n"), (1, b"+C currVFO 885\n")])
+async def test_single_role_tone_goes_on_its_vfo(make_server, make_radio, chk_vfo, wire):
+    server = await make_server(chk_vfo=chk_vfo)
+    server.replies.update({"U SATMODE 0": OK, "U currVFO SATMODE 0": OK})
+    server.replies[wire.decode().strip().removeprefix("+")] = OK
+    radio = await make_radio(server)
+    await radio.configure(UPLINK_ONLY)
+    await radio.set_subtone(88.5)
+    assert server.received[1:] == [wire]
 
 
 @pytest.mark.parametrize(
