@@ -56,25 +56,45 @@ export interface Snapshot {
   devices?: DeviceOut[];
   sources?: SourceStatus[];
   settings?: Settings;
+  /** Extra GET bodies keyed by full path under `/api/v1`; a path without its query is the fallback. */
+  routes?: Record<string, unknown>;
+  /** POST replies keyed by path; unlisted POSTs answer 204. */
+  posts?: Record<string, { status: number; body: unknown }>;
 }
 
-export function stubSnapshot(snapshot: Snapshot = {}): ReturnType<typeof vi.fn> {
+function respond(status: number, body: unknown): Promise<Response> {
+  return Promise.resolve(
+    new Response(body === undefined ? null : JSON.stringify(body), { status }),
+  );
+}
+
+function getRoutes(snapshot: Snapshot): Record<string, unknown> {
   const routes: Record<string, unknown> = {
     "/api/v1/track": snapshot.track ?? track("idle"),
     "/api/v1/devices": snapshot.devices ?? [],
     "/api/v1/sources": snapshot.sources ?? [],
     "/api/v1/settings": snapshot.settings ?? settings(null),
   };
+  for (const [path, body] of Object.entries(snapshot.routes ?? {})) {
+    routes[`/api/v1${path}`] = body;
+  }
+  return routes;
+}
+
+function lookup(routes: Record<string, unknown>, path: string): unknown {
+  return path in routes ? routes[path] : routes[path.split("?")[0] ?? path];
+}
+
+export function stubSnapshot(snapshot: Snapshot = {}): ReturnType<typeof vi.fn> {
+  const routes = getRoutes(snapshot);
+  const posts = snapshot.posts ?? {};
   const fetchMock = vi.fn((path: string, init?: RequestInit) => {
-    if (init?.method === "DELETE" || init?.method === "POST") {
-      return Promise.resolve(new Response(null, { status: 204 }));
+    if (init?.method === "POST" || init?.method === "DELETE") {
+      const reply = posts[path.replace("/api/v1", "")];
+      return reply === undefined ? respond(204, undefined) : respond(reply.status, reply.body);
     }
-    const body = routes[path];
-    return Promise.resolve(
-      body === undefined
-        ? new Response("{}", { status: 404 })
-        : new Response(JSON.stringify(body), { status: 200 }),
-    );
+    const body = lookup(routes, path);
+    return body === undefined ? respond(404, {}) : respond(200, body);
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
@@ -103,4 +123,10 @@ export function fakeConnector(): FakeConnector {
 
 export function callsTo(fetchMock: ReturnType<typeof vi.fn>, path: string): number {
   return fetchMock.mock.calls.filter((call) => call[0] === path).length;
+}
+
+export function bodiesPosted(fetchMock: ReturnType<typeof vi.fn>, path: string): unknown[] {
+  return fetchMock.mock.calls
+    .filter((call) => call[0] === path && (call[1] as RequestInit | undefined)?.method === "POST")
+    .map((call) => JSON.parse(String((call[1] as RequestInit).body)));
 }

@@ -1,0 +1,116 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { Pass } from "@/api/types";
+import { Dashboard } from "@/pages/Dashboard";
+import { StationProvider } from "@/store";
+import { callsTo, fakeConnector, stubSnapshot, track, type Snapshot } from "@/test/fixtures";
+
+function pass(norad: number, name: string, aos: string, los: string): Pass {
+  return {
+    norad_id: norad,
+    name,
+    aos,
+    los,
+    max_time: aos,
+    duration_s: 600,
+    max_elevation_deg: 50,
+    aos_azimuth_deg: 0,
+    los_azimuth_deg: 0,
+    stale: false,
+    trackable: true,
+    transponder_uuid: null,
+  } as Pass;
+}
+
+const FUTURE = new Date(Date.now() + 3600_000);
+const iso = (offsetMs: number): string => new Date(FUTURE.getTime() + offsetMs).toISOString();
+const iss = pass(25544, "ISS", iso(0), iso(600_000));
+const ao91 = pass(43770, "AO-91", iso(1200_000), iso(1800_000));
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+function mount(snapshot: Snapshot = {}) {
+  const fetchMock = stubSnapshot({
+    routes: {
+      "/passes?hours=24&min_elevation=10": [iss, ao91],
+      "/satellites?enabled_only=true": [],
+    },
+    ...snapshot,
+  });
+  const connector = fakeConnector();
+  render(
+    <StationProvider connect={connector.connect}>
+      <Dashboard />
+    </StationProvider>,
+  );
+  return { fetchMock, connector };
+}
+
+it("selects the first pass by default and follows a click", async () => {
+  mount();
+  const rows = await screen.findAllByRole("option");
+  expect(rows[0]).toHaveAttribute("aria-selected", "true");
+  await userEvent.click(rows[1] as HTMLElement);
+  expect(screen.getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
+});
+
+it("filters the list by the search box", async () => {
+  mount();
+  await screen.findAllByRole("option");
+  await userEvent.type(screen.getByLabelText("Search passes"), "ao-");
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  expect(screen.getByRole("option")).toHaveTextContent("AO-91");
+});
+
+it("starts from the stored minimum elevation and saves changes", async () => {
+  localStorage.setItem("stams.minElevation", "20");
+  const { fetchMock } = mount({ routes: { "/passes?hours=24&min_elevation=20": [iss] } });
+  await screen.findAllByRole("option");
+  expect(callsTo(fetchMock, "/api/v1/passes?hours=24&min_elevation=20")).toBe(1);
+  expect(screen.getByLabelText("Minimum elevation")).toHaveValue(20);
+  await userEvent.type(screen.getByLabelText("Minimum elevation"), "5");
+  expect(localStorage.getItem("stams.minElevation")).toBe("205");
+});
+
+it("falls back to 10 for an unusable stored minimum", async () => {
+  localStorage.setItem("stams.minElevation", "high");
+  mount();
+  await screen.findAllByRole("option");
+  expect(screen.getByLabelText("Minimum elevation")).toHaveValue(10);
+});
+
+it("shows the live panel while a track is active", async () => {
+  const active = { ...track("tracking"), name: "ISS" };
+  mount({ track: active });
+  expect(await screen.findByText("tracking")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start tracking" })).not.toBeInTheDocument();
+});
+
+it("reloads the passes when the track finishes", async () => {
+  const { fetchMock, connector } = mount();
+  await screen.findAllByRole("option");
+  await act(async () =>
+    connector.options().onEvent({ type: "track.state", time: iso(0), data: track("done") }),
+  );
+  await waitFor(() =>
+    expect(callsTo(fetchMock, "/api/v1/passes?hours=24&min_elevation=10")).toBe(2),
+  );
+});
+
+it("reloads and drops a pass when its LOS passes", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { fetchMock } = mount();
+  await screen.findAllByRole("option");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4300_000);
+  });
+  expect(callsTo(fetchMock, "/api/v1/passes?hours=24&min_elevation=10")).toBeGreaterThan(1);
+  expect(screen.queryByRole("option", { name: /ISS/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /AO-91/ })).toBeInTheDocument();
+});
