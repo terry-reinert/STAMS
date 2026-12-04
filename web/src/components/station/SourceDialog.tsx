@@ -1,6 +1,5 @@
 import { useState } from "react";
 
-import { ApiError } from "@/api/client";
 import type { SourceConfig } from "@/api/types";
 import { SchemaForm } from "@/components/station/SchemaForm";
 import { Button } from "@/components/ui/button";
@@ -13,12 +12,11 @@ import {
 } from "@/components/ui/dialog";
 import { useSchemas } from "@/hooks/useSchemas";
 import { useSettingsPatch } from "@/hooks/useSettingsPatch";
-import { fieldErrorsByPath } from "@/lib/schema";
-import type { JsonSchema } from "@/lib/schema";
-import { reportError } from "@/lib/toast";
+import { fieldsOf, settingKey } from "@/lib/schema";
+import { reportUnplaced } from "@/lib/toast";
 import { useStation } from "@/store";
 
-function useSaveSource(source: SourceConfig, onClose: () => void) {
+function useSaveSource(source: SourceConfig, names: readonly string[], onClose: () => void) {
   const { settings } = useStation();
   const patchSettings = useSettingsPatch();
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -36,19 +34,18 @@ function useSaveSource(source: SourceConfig, onClose: () => void) {
       await patchSettings({ sources: next });
       onClose();
     } catch (err) {
-      const placed =
-        err instanceof ApiError ? fieldErrorsByPath(err, `sources[${index}].settings`) : {};
-      if (Object.keys(placed).length > 0) {
-        setErrors(placed);
-      } else {
-        reportError(err);
-      }
+      const prefix = `sources[${index}].settings`;
+      setErrors(reportUnplaced(err, (field) => settingKey(field, prefix, names)));
     } finally {
       setBusy(false);
     }
   };
 
   return { errors, busy, ready: index >= 0, save };
+}
+
+function sourceSchema(schemas: ReturnType<typeof useSchemas>, name: string) {
+  return schemas?.sources.element_sources[name] ?? schemas?.sources.transponder_sources[name];
 }
 
 interface SourceDialogProps {
@@ -61,10 +58,9 @@ export function SourceDialog({ source, onClose }: SourceDialogProps) {
   const schemas = useSchemas();
   const [values, setValues] = useState(source.settings);
   const [valid, setValid] = useState(true);
-  const { errors, busy, ready, save } = useSaveSource(source, onClose);
-  const schema: JsonSchema | undefined =
-    schemas?.sources.element_sources[source.name] ??
-    schemas?.sources.transponder_sources[source.name];
+  const schema = sourceSchema(schemas, source.name);
+  const names = schema === undefined ? [] : fieldsOf(schema).map((field) => field.name);
+  const { errors, busy, ready, save } = useSaveSource(source, names, onClose);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

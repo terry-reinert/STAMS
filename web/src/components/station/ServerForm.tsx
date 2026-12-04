@@ -1,13 +1,12 @@
 import { useState } from "react";
 
-import { ApiError } from "@/api/client";
 import type { MasterDial, Settings, TuningMode } from "@/api/types";
 import { Choice } from "@/components/station/Choice";
 import { FieldError, TextField } from "@/components/station/TextField";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useSettingsPatch } from "@/hooks/useSettingsPatch";
-import { reportError } from "@/lib/toast";
+import { reportUnplaced } from "@/lib/toast";
 import { useStation } from "@/store";
 
 const TUNING_MODES: readonly TuningMode[] = ["full", "downlink_only", "uplink_only", "off"];
@@ -57,12 +56,16 @@ function changesOf(settings: Settings, draft: Draft): Record<string, unknown> {
   return changes;
 }
 
-function errorsOf(err: ApiError): Record<string, string> {
-  const errors: Record<string, string> = {};
-  for (const { field, message } of err.fields) {
-    errors[field.replace(/^body\./, "")] ??= message;
-  }
-  return errors;
+const RENDERED_FIELDS = new Set([
+  "server.bind",
+  "tick_rate_hz",
+  "doppler.tuning",
+  "doppler.master_dial",
+  "scheduler.horizon_hours",
+]);
+
+function renderedKey(field: string): string | undefined {
+  return RENDERED_FIELDS.has(field) ? field : undefined;
 }
 
 function blank(draft: Draft): boolean {
@@ -83,12 +86,7 @@ function ServerFields({ settings }: { settings: Settings }) {
     try {
       await patchSettings(changes);
     } catch (err) {
-      const placed = err instanceof ApiError && err.status === 422 ? errorsOf(err) : {};
-      if (Object.keys(placed).length > 0) {
-        setErrors(placed);
-      } else {
-        reportError(err);
-      }
+      setErrors(reportUnplaced(err, renderedKey));
     } finally {
       setBusy(false);
     }

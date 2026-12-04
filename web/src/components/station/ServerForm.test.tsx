@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { Settings } from "@/api/types";
@@ -55,4 +56,27 @@ it("warns that a non-loopback bind needs a restart and has no authentication", a
   mount();
   const bind = await screen.findByLabelText("Bind address");
   expect(bind).toHaveAccessibleDescription(/restart.*no authentication/);
+});
+
+it("shows a field error next to its field and toasts one that matches none", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("id");
+  const detail = [
+    { field: "tick_rate_hz", message: "must be at most 10" },
+    { field: "body.nonsense", message: "unknown setting" },
+  ];
+  stubSnapshot({
+    settings: stationSettings,
+    posts: { "/settings": { status: 422, body: { detail } } },
+  });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <ServerForm />
+    </StationProvider>,
+  );
+  const rate = await screen.findByLabelText("Tick rate (Hz)");
+  await userEvent.clear(rate);
+  await userEvent.type(rate, "50");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("must be at most 10")).toBeInTheDocument();
+  await waitFor(() => expect(error).toHaveBeenCalledWith("body.nonsense: unknown setting"));
 });

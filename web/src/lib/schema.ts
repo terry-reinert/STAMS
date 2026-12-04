@@ -106,3 +106,40 @@ export function fieldErrorsByPath(err: ApiError, prefix: string): Record<string,
   }
   return errors;
 }
+
+export interface PlacedFieldErrors {
+  /** Messages by rendered field key; several messages for one key are joined. */
+  errors: Record<string, string>;
+  /** `path: message` for every error that matched no rendered field. */
+  unplaced: string[];
+}
+
+/** The rendered field an error path under `prefix` belongs to: `groups[1]` is `groups`. */
+export function settingKey(field: string, prefix: string, names: readonly string[]) {
+  if (!field.startsWith(`${prefix}.`)) {
+    return undefined;
+  }
+  const base = field.slice(prefix.length + 1).split(/[.[]/, 1)[0] ?? "";
+  return names.includes(base) ? base : undefined;
+}
+
+/** Sort an error's fields into those `keyOf` maps to a rendered field and the rest. */
+export function placeFieldErrors(
+  err: ApiError,
+  keyOf: (field: string) => string | undefined,
+): PlacedFieldErrors {
+  const messages: Record<string, string[]> = {};
+  const unplaced: string[] = [];
+  for (const { field, message } of err.fields) {
+    const key = keyOf(field);
+    if (key === undefined) {
+      unplaced.push(`${field}: ${message}`);
+    } else {
+      (messages[key] ??= []).push(message);
+    }
+  }
+  const errors = Object.fromEntries(
+    Object.entries(messages).map(([key, list]) => [key, list.join("; ")]),
+  );
+  return { errors, unplaced };
+}

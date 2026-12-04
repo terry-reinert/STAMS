@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { Settings, SourceConfig } from "@/api/types";
@@ -60,4 +61,49 @@ it("places a settings error under its field and keeps the dialog open", async ()
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("must be a list")).toBeInTheDocument();
   expect(onClose).not.toHaveBeenCalled();
+});
+
+function mountWithErrors(detail: { field: string; message: string }[], onClose = vi.fn()) {
+  stubSnapshot({
+    settings: { location: null, sources: [configured] } as unknown as Settings,
+    routes: {
+      "/schema/drivers": { radios: {}, rotators: {} },
+      "/schema/sources": {
+        element_sources: {},
+        transponder_sources: { je9pel: { properties: { groups: { type: "string" } } } },
+      },
+    },
+    posts: { "/settings": { status: 422, body: { detail } } },
+  });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <SourceDialog source={configured} onClose={onClose} />
+    </StationProvider>,
+  );
+}
+
+it("places an indexed error under its base field", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("id");
+  mountWithErrors([
+    { field: "sources[0].settings.groups[1]", message: "unknown group" },
+    { field: "sources[0].settings.groups[2]", message: "duplicate group" },
+  ]);
+  await userEvent.type(await screen.findByLabelText("Groups"), "x");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("unknown group; duplicate group")).toBeInTheDocument();
+  expect(error).not.toHaveBeenCalled();
+});
+
+it("toasts an error that matches no rendered field", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("id");
+  mountWithErrors([
+    { field: "sources[0].settings.groups", message: "bad groups" },
+    { field: "sources[0].settings.nonsense", message: "no such key" },
+  ]);
+  await userEvent.type(await screen.findByLabelText("Groups"), "x");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("bad groups")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(error).toHaveBeenCalledWith("sources[0].settings.nonsense: no such key"),
+  );
 });
