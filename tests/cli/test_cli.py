@@ -531,6 +531,104 @@ def test_history_json_passthrough() -> None:
     assert json.loads(result.stdout) == records
 
 
+def make_frame(raw_hex: str, norad_id: int | None, pass_id: int | None) -> dict[str, Any]:
+    return {
+        "id": 1,
+        "pass_id": pass_id,
+        "norad_id": norad_id,
+        "source": "gr-sats",
+        "received_at": "2026-12-04T12:30:05+00:00",
+        "raw_hex": raw_hex,
+        "length": len(raw_hex) // 2,
+        "decoded": None,
+    }
+
+
+def test_telemetry_table_renders() -> None:
+    long_hex = bytes(range(20)).hex()
+    frames = [make_frame(long_hex, 25544, 7), make_frame("c0ffee", None, None)]
+    with respx.mock:
+        respx.get(f"{BASE}/telemetry").respond(json=frames)
+        result = runner.invoke(app, ["telemetry"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    for text in ("Received (UTC)", "Satellite", "Pass", "Decoder", "Bytes", "Hex"):
+        assert text in result.stdout
+    assert "2026-12-04 12:30:05" in result.stdout
+    assert "gr-sats" in result.stdout
+    assert long_hex[:32] + "…" in result.stdout
+    assert long_hex[:34] not in result.stdout
+    assert "c0ffee" in result.stdout
+    assert "c0ffee…" not in result.stdout
+    assert "25544" in result.stdout
+    row = next(line for line in result.stdout.splitlines() if "c0ffee" in line)
+    cells = [cell.strip() for cell in row.split("│")]
+    assert cells[2:4] == ["-", "-"]
+
+
+def test_telemetry_passes_pass_id_and_limit() -> None:
+    with respx.mock:
+        route = respx.get(f"{BASE}/telemetry").respond(json=[])
+        result = runner.invoke(app, ["telemetry", "--limit", "5", "--pass-id", "9"])
+    assert result.exit_code == 0, result.output
+    params = route.calls.last.request.url.params
+    assert params["limit"] == "5"
+    assert params["pass_id"] == "9"
+    assert result.stdout.strip() == "No telemetry frames recorded."
+
+
+def test_telemetry_omits_pass_id_by_default_and_honours_json() -> None:
+    frames = [make_frame("01", None, None)]
+    with respx.mock:
+        route = respx.get(f"{BASE}/telemetry").respond(json=frames)
+        result = runner.invoke(app, ["--json", "telemetry"])
+    assert "pass_id" not in route.calls.last.request.url.params
+    assert route.calls.last.request.url.params["limit"] == "50"
+    assert json.loads(result.stdout) == frames
+
+
+def decoder(name: str, enabled: bool = True, state: str = "connected") -> dict[str, Any]:
+    return {
+        "config": {"name": name, "driver": "kiss_tcp", "enabled": enabled, "settings": {}},
+        "health": {
+            "state": state,
+            "message": "" if enabled else "disabled",
+            "since": "2026-12-04T12:00:00+00:00",
+            "last_value": None,
+        },
+    }
+
+
+def test_decoders_list_table() -> None:
+    data = [decoder("gr-sats"), decoder("spare", enabled=False, state="disconnected")]
+    with respx.mock:
+        respx.get(f"{BASE}/decoders").respond(json=data)
+        result = runner.invoke(app, ["decoders", "list"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    for text in ("Name", "Driver", "Enabled", "State", "Message"):
+        assert text in result.stdout
+    assert "gr-sats" in result.stdout
+    assert "kiss_tcp" in result.stdout
+    assert "connected" in result.stdout
+    assert "disabled" in result.stdout
+
+
+def test_decoders_test_posts() -> None:
+    with respx.mock:
+        route = respx.post(f"{BASE}/decoders/gr-sats/test").respond(json=decoder("gr-sats"))
+        result = runner.invoke(app, ["decoders", "test", "gr-sats"])
+    assert result.exit_code == 0, result.output
+    assert route.called
+    assert result.stdout.strip() == "gr-sats: connected"
+
+
+def test_decoders_test_unknown_reports_the_error() -> None:
+    with respx.mock:
+        respx.post(f"{BASE}/decoders/nope/test").respond(404, json={"detail": "unknown decoder"})
+        result = runner.invoke(app, ["decoders", "test", "nope"])
+    assert result.exit_code == 1
+    assert "error: unknown decoder" in result.stderr
+
+
 def test_help_lists_every_command() -> None:
     result = runner.invoke(app, ["--help"])
     for name in (
@@ -546,6 +644,8 @@ def test_help_lists_every_command() -> None:
         "stop",
         "status",
         "history",
+        "telemetry",
+        "decoders",
     ):
         assert name in result.stdout
 
@@ -734,6 +834,7 @@ def test_demo_writes_config_and_seeds_elements(tmp_path: Path, fake_uvicorn: _Fa
     config = tomllib.loads((tmp_path / "stams.toml").read_text())
     assert [d["name"] for d in config["devices"]] == ["hf", "vhf", "rotor"]
     assert all(not s["enabled"] for s in config["sources"])
+    assert [(d["name"], d["driver"]) for d in config["decoders"]] == [("decoder", "sim")]
     assert fake_uvicorn.calls[0]["host"] == "127.0.0.1"
 
     async def stored() -> dict[int, ElementSet]:
