@@ -1,3 +1,5 @@
+import type { KeyboardEvent } from "react";
+
 import { ACTIVE_STATES } from "@/api/types";
 import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +19,21 @@ interface PassListProps {
   query: string;
   onQuery: (value: string) => void;
   satellites?: Record<number, SatelliteOut>;
+  /** True while the first pass list is loading, so the empty message waits. */
+  loading?: boolean;
+}
+
+const WINDOW_TEXT = "24 hours";
+
+function moveSelection(event: KeyboardEvent<HTMLElement>, passes: Pass[], selected: Pass | null) {
+  const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+  if (step === 0 || passes.length === 0) {
+    return null;
+  }
+  event.preventDefault();
+  const current = passes.findIndex((pass) => samePass(selected, pass));
+  const next = Math.min(Math.max(current + step, 0), passes.length - 1);
+  return { pass: passes[next] as Pass, index: next };
 }
 
 function transponderText(pass: Pass, satellites: Record<number, SatelliteOut>): string {
@@ -64,7 +81,7 @@ export function PassList(props: PassListProps) {
   const running = props.track != null && ACTIVE_STATES.has(props.track.state) ? props.track : null;
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-3">
-      <h2 className="label">UPCOMING PASSES · 24H</h2>
+      <h2 className="label">UPCOMING PASSES · 24H · UTC</h2>
       <div className="flex gap-2">
         <Input
           type="number"
@@ -81,7 +98,24 @@ export function PassList(props: PassListProps) {
           onChange={(event) => onQuery(event.target.value)}
         />
       </div>
-      <div role="listbox" aria-label="Upcoming passes" className="flex flex-col">
+      <div
+        role="listbox"
+        aria-label="Upcoming passes"
+        className="flex flex-col"
+        onKeyDown={(event) => {
+          const move = moveSelection(event, passes, selected);
+          if (move !== null) {
+            onSelect(move.pass);
+            const rows = event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]');
+            rows[move.index]?.focus();
+          }
+        }}
+      >
+        {passes.length === 0 && props.loading !== true && (
+          <p className="px-3 py-2 text-sm text-muted">
+            {`No passes above ${minElevation}° in the next ${WINDOW_TEXT}`}
+          </p>
+        )}
         {passes.map((pass) => (
           <PassRow
             key={`${pass.norad_id}|${pass.aos}`}

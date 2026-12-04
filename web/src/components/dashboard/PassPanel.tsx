@@ -24,8 +24,15 @@ interface PassPanelProps {
 
 const hm = (iso: string): string => formatUtcTime(iso).slice(0, 5);
 
-function useSelection(noradId: number, transponder: string | null): Selection | null {
-  const [loaded, setLoaded] = useState<{ key: string; selection: Selection } | null>(null);
+interface SelectionResult {
+  selection: Selection | null;
+  failure: string | null;
+}
+
+type Loaded = { key: string; selection: Selection | null; failure: string | null };
+
+function useSelection(noradId: number, transponder: string | null): SelectionResult {
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
   const key = `${noradId}|${transponder}`;
   useEffect(() => {
     if (transponder === null) {
@@ -33,17 +40,18 @@ function useSelection(noradId: number, transponder: string | null): Selection | 
     }
     let current = true;
     get<Selection>(`/roles/selection/${noradId}?transponder=${encodeURIComponent(transponder)}`)
-      .then((selection) => {
+      .then((selection) => current && setLoaded({ key, selection, failure: null }))
+      .catch((err: unknown) => {
         if (current) {
-          setLoaded({ key, selection });
+          const failure = err instanceof Error ? err.message : String(err);
+          setLoaded({ key, selection: null, failure });
         }
-      })
-      .catch(reportError);
+      });
     return () => {
       current = false;
     };
   }, [noradId, transponder, key]);
-  return loaded !== null && loaded.key === key ? loaded.selection : null;
+  return loaded !== null && loaded.key === key ? loaded : { selection: null, failure: null };
 }
 
 function useNow(): Date {
@@ -73,13 +81,17 @@ const ASSIGNMENTS: { label: string; role: Role; pick: (selection: Selection) => 
   ];
 
 interface AssignmentsProps {
-  selection: Selection | null;
+  result: SelectionResult;
   hasTransponder: boolean;
 }
 
-function Assignments({ selection, hasTransponder }: AssignmentsProps) {
+function Assignments({ result, hasTransponder }: AssignmentsProps) {
+  const { selection, failure } = result;
   if (!hasTransponder) {
     return <p className="text-sm text-muted">This satellite has no transponder to tune.</p>;
+  }
+  if (failure !== null) {
+    return <p className="text-sm text-fault">{failure}</p>;
   }
   if (selection === null) {
     return <p className="text-sm text-muted">Choosing devices…</p>;
@@ -117,7 +129,15 @@ function TransponderSelect({ satellite, value, onChange }: TransponderSelectProp
         : `${transponder.description} (${transponder.status})`,
   }));
   return (
-    <Select value={value} items={items} onValueChange={(next) => next !== null && onChange(next)}>
+    <Select
+      value={value}
+      items={items}
+      onValueChange={(next, details) => {
+        if (next !== null && details.reason !== "none") {
+          onChange(next);
+        }
+      }}
+    >
       <SelectTrigger aria-label="Transponder" className="w-full">
         <SelectValue placeholder="No transponder" />
       </SelectTrigger>
@@ -131,6 +151,9 @@ function TransponderSelect({ satellite, value, onChange }: TransponderSelectProp
     </Select>
   );
 }
+
+const NOT_TRACKABLE =
+  "Not trackable: the satellite needs an element set and an active transponder.";
 
 function Actions({ pass, transponder }: { pass: Pass; transponder: string | null }) {
   const { refresh } = useStation();
@@ -155,21 +178,28 @@ function Actions({ pass, transponder }: { pass: Pass; transponder: string | null
     });
 
   return (
-    <div className="flex gap-2">
-      <Button disabled={busy} onClick={start}>
-        Start tracking
-      </Button>
-      <Button variant="outline" disabled={busy} onClick={preposition}>
-        Pre-position
-      </Button>
+    <div className="flex flex-col gap-2">
+      {!pass.trackable && <p className="text-sm text-muted">{NOT_TRACKABLE}</p>}
+      <div className="flex gap-2">
+        <Button disabled={busy || !pass.trackable} onClick={start}>
+          Start tracking
+        </Button>
+        <Button variant="outline" disabled={busy} onClick={preposition}>
+          Pre-position
+        </Button>
+      </div>
     </div>
   );
 }
 
 export function PassPanel({ pass, satellite }: PassPanelProps) {
-  const [transponder, setTransponder] = useState<string | null>(pass.transponder_uuid);
+  const [chosen, setChosen] = useState<string | null>(null);
+  const stillThere =
+    chosen !== null &&
+    (satellite === undefined || satellite.transponders.some((entry) => entry.uuid === chosen));
+  const transponder = stillThere ? chosen : pass.transponder_uuid;
   const path = usePassPath(pass.norad_id, pass.aos);
-  const selection = useSelection(pass.norad_id, transponder);
+  const result = useSelection(pass.norad_id, transponder);
   return (
     <section className="flex flex-col gap-4 border border-border bg-panel p-4">
       <Title pass={pass} />
@@ -180,9 +210,9 @@ export function PassPanel({ pass, satellite }: PassPanelProps) {
         {`AOS ${hm(pass.aos)} az ${Math.round(pass.aos_azimuth_deg)}° · MAX ${hm(pass.max_time)} el ${Math.round(pass.max_elevation_deg)}° · LOS ${hm(pass.los)} az ${Math.round(pass.los_azimuth_deg)}°`}
       </p>
       {satellite !== undefined && (
-        <TransponderSelect satellite={satellite} value={transponder} onChange={setTransponder} />
+        <TransponderSelect satellite={satellite} value={transponder} onChange={setChosen} />
       )}
-      <Assignments selection={selection} hasTransponder={transponder !== null} />
+      <Assignments result={result} hasTransponder={transponder !== null} />
       <Actions pass={pass} transponder={transponder} />
     </section>
   );

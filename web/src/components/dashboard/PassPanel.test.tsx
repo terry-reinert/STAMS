@@ -51,7 +51,7 @@ const selection: Selection = {
 
 const look = (az: number, el: number): Look => ({ azimuth_deg: az, elevation_deg: el }) as Look;
 
-function mount(extra: Parameters<typeof stubSnapshot>[0] = {}) {
+function mount(extra: Parameters<typeof stubSnapshot>[0] = {}, shown: Pass = pass) {
   const fetchMock = stubSnapshot({
     routes: {
       [PATH_URL.replace("/api/v1", "")]: [look(31, 0), look(90, 61), look(154, 0)],
@@ -60,12 +60,19 @@ function mount(extra: Parameters<typeof stubSnapshot>[0] = {}) {
     },
     ...extra,
   });
-  render(
-    <StationProvider connect={fakeConnector().connect}>
-      <PassPanel pass={pass} satellite={satellite} />
+  const { connect } = fakeConnector();
+  const view = render(
+    <StationProvider connect={connect}>
+      <PassPanel pass={shown} satellite={satellite} />
     </StationProvider>,
   );
-  return fetchMock;
+  const show = (next: Pass) =>
+    view.rerender(
+      <StationProvider connect={connect}>
+        <PassPanel pass={next} satellite={satellite} />
+      </StationProvider>,
+    );
+  return Object.assign(fetchMock, { show });
 }
 
 it("shows the assignments with the reasons for missing roles", async () => {
@@ -123,6 +130,59 @@ it("pre-positions the rotator", async () => {
   await waitFor(() =>
     expect(bodiesPosted(fetchMock, "/api/v1/track/preposition")).toEqual([
       { norad_id: 25544, aos: AOS },
+    ]),
+  );
+});
+
+it("disables Start for a satellite that is not trackable", async () => {
+  const fetchMock = mount({}, { ...pass, trackable: false });
+  const start = await screen.findByRole("button", { name: "Start tracking" });
+  expect(start).toBeDisabled();
+  expect(screen.getByText(/Not trackable/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Pre-position" })).toBeEnabled();
+  await userEvent.click(start);
+  expect(bodiesPosted(fetchMock, "/api/v1/track")).toEqual([]);
+});
+
+it("shows the role-selection failure and drops it when the transponder changes", async () => {
+  const fetchMock = stubSnapshot({
+    routes: {
+      [PATH_URL.replace("/api/v1", "")]: [look(31, 0)],
+      "/roles/selection/25544?transponder=t2": selection,
+    },
+  });
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    path === "/api/v1/roles/selection/25544?transponder=t1"
+      ? Promise.resolve(
+          new Response(JSON.stringify({ detail: "no rotator covers this pass" }), { status: 409 }),
+        )
+      : answer(path, init),
+  );
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <PassPanel pass={pass} satellite={satellite} />
+    </StationProvider>,
+  );
+  expect(await screen.findByText("no rotator covers this pass")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("combobox"));
+  await userEvent.click(await screen.findByRole("option", { name: /Digipeater/ }));
+  expect(await screen.findByText("ROT → rot")).toBeInTheDocument();
+  expect(screen.queryByText("no rotator covers this pass")).not.toBeInTheDocument();
+});
+
+it("falls back to the new default when the chosen transponder is gone after a reload", async () => {
+  const fetchMock = mount();
+  await screen.findByText("ROT → rot");
+  await userEvent.click(screen.getByRole("combobox"));
+  await userEvent.click(await screen.findByRole("option", { name: /Digipeater/ }));
+  await screen.findByText("ROT → rot2");
+  satellite.transponders = [transponder("t1", "FM voice"), transponder("t3", "Beacon")];
+  fetchMock.show({ ...pass, transponder_uuid: "t3" });
+  await userEvent.click(await screen.findByRole("button", { name: "Start tracking" }));
+  await waitFor(() =>
+    expect(bodiesPosted(fetchMock, "/api/v1/track")).toEqual([
+      { norad_id: 25544, aos: AOS, transponder: "t3" },
     ]),
   );
 });

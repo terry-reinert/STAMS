@@ -11,7 +11,7 @@ it("renders the shell with the dashboard page", async () => {
   render(<App connect={fakeConnector().connect} />);
   expect(screen.getByRole("heading", { level: 1, name: "STAMS" })).toBeInTheDocument();
   expect(
-    await screen.findByRole("heading", { level: 2, name: "UPCOMING PASSES · 24H" }),
+    await screen.findByRole("heading", { level: 2, name: "UPCOMING PASSES · 24H · UTC" }),
   ).toBeInTheDocument();
 });
 

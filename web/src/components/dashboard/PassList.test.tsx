@@ -101,3 +101,53 @@ it("reports a typed minimum elevation and query", async () => {
   await userEvent.type(screen.getByLabelText("Minimum elevation"), "5");
   expect(onMinElevation).toHaveBeenCalledWith(105);
 });
+
+it("labels the list times as UTC once in the header", () => {
+  mount();
+  expect(screen.getByRole("heading", { name: /UTC/ })).toBeInTheDocument();
+  expect(screen.getAllByText(/UTC/)).toHaveLength(1);
+});
+
+function mountEmpty(loading: boolean) {
+  render(
+    <PassList
+      passes={[]}
+      selected={null}
+      onSelect={vi.fn()}
+      minElevation={25}
+      onMinElevation={vi.fn()}
+      query=""
+      onQuery={vi.fn()}
+      loading={loading}
+    />,
+  );
+}
+
+it("says why the list is empty", () => {
+  mountEmpty(false);
+  expect(screen.getByText("No passes above 25° in the next 24 hours")).toBeInTheDocument();
+});
+
+it("holds the empty message while loading", () => {
+  mountEmpty(true);
+  expect(screen.queryByText(/No passes above/)).not.toBeInTheDocument();
+});
+
+it("moves the selection with the arrow keys and picks with Enter", async () => {
+  const onSelect = mount(first);
+  const rows = screen.getAllByRole("option");
+  rows[0]?.focus();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(onSelect).toHaveBeenLastCalledWith(second);
+  expect(rows[1]).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  expect(onSelect).toHaveBeenCalledTimes(2);
+  expect(onSelect).toHaveBeenLastCalledWith(second);
+});
+
+it("does not move past either end of the list", async () => {
+  const onSelect = mount(first);
+  screen.getAllByRole("option")[0]?.focus();
+  await userEvent.keyboard("{ArrowUp}");
+  expect(onSelect).toHaveBeenLastCalledWith(first);
+});
