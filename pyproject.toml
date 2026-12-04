@@ -71,6 +71,7 @@ stams = "stams.cli.main:app"
 sim = "stams.drivers.sim_radio:SimRadio"
 
 [project.entry-points."stams.rotators"]
+hamlib_rot = "stams.drivers.hamlib_rot:HamlibRotator"
 sim = "stams.drivers.sim_rotator:SimRotator"
 
 [project.entry-points."stams.element_sources"]

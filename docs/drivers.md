@@ -5,6 +5,40 @@ protocol (`src/stams/drivers/radio.py`) or the `Rotator` protocol
 (`src/stams/drivers/rotator.py`). `SimRadio` and `SimRotator` are the reference
 implementations: when this page and a simulator disagree, fix the page.
 
+## Built-in drivers
+
+### `hamlib_rot`
+
+Drives an az/el rotator through a Hamlib `rotctld` daemon over TCP, using the `+`
+extended protocol. The daemon owns the serial port and the rotator model.
+
+`connect()` opens the socket and issues one `p` (get position) to verify the link, so a
+daemon that is up but cannot reach the rotator fails at connect time. Requests are
+`+P <az> <el>` (one decimal), `+p`, `+S`, and `+K`. A target outside the configured
+limits raises `CommandRejected` before anything is written. After each position
+readback the health `last_value` reads `az=<A> el=<E>`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `host` | `127.0.0.1` | Host running `rotctld` |
+| `port` | `4533` | `rotctld` TCP port |
+| `timeout_s` | `2.0` | Timeout for each connect, read, and write |
+| `az_min_deg` | `0` | Lowest azimuth accepted |
+| `az_max_deg` | `450` | Highest azimuth accepted |
+| `el_min_deg` | `0` | Lowest elevation accepted |
+| `el_max_deg` | `180` | Highest elevation accepted |
+
+The daemon ends each reply with `RPRT <code>`. A non-zero code maps as follows.
+
+| `RPRT` code | Raised | Effect on the device |
+| --- | --- | --- |
+| `-4`, `-11` | `NotImplementedError` | Reported as not supported; stays connected |
+| `-5`, `-6`, `-8`, `-13`, `-14` | `OSError` | Link fault; faulted and reconnected |
+| any other | `CommandRejected` | Command refused; stays connected |
+
+The peer closing the connection before `RPRT` raises `ConnectionError`, and a read that
+exceeds `timeout_s` raises `TimeoutError`. Both are link faults.
+
 ## Registering a driver
 
 Declare an entry point in your package's `pyproject.toml`. The entry-point name is

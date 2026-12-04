@@ -22,7 +22,10 @@ Control of real hardware comes in later phases.
 
 ## Supported hardware
 
-Phase 1 ships simulated devices only: the `sim` radio and `sim` rotator drivers.
+- Simulated devices: the `sim` radio and `sim` rotator drivers.
+- Rotators: any az/el rotator reachable through a Hamlib `rotctld` daemon, with the
+  `hamlib_rot` driver. See `docs/drivers.md`.
+- Radios: simulated only so far.
 
 ## Planned
 
