@@ -63,6 +63,21 @@ describe("api", () => {
     expect(error.detail).toBe("Bad Gateway");
   });
 
+  it("uses a generic message with the status when statusText is empty", async () => {
+    stubFetch(new Response("", { status: 503, statusText: "" }));
+    const error = (await api("GET", "/x").catch((e: unknown) => e)) as ApiError;
+    expect(error.status).toBe(503);
+    expect(error.message).toBe("request failed (HTTP 503)");
+  });
+
+  it("turns a 2xx reply that is not JSON into an ApiError", async () => {
+    stubFetch(new Response("<html>", { status: 200 }));
+    const error = await api("GET", "/x").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(200);
+    expect((error as ApiError).message).toBe("unexpected reply from the service");
+  });
+
   it("reports an unreachable service with status 0", async () => {
     stubFetch(new TypeError("Failed to fetch"));
     const error = (await api("GET", "/x").catch((e: unknown) => e)) as ApiError;
