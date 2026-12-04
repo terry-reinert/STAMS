@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import re
+import time
 import tomllib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -1016,7 +1017,17 @@ def test_schedule_prints_table() -> None:
     assert "overlaps ISS" in result.stdout
 
 
-def test_schedule_aos_cell_feeds_force_aos() -> None:
+def test_schedule_aos_cell_feeds_force_aos(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    try:
+        check_aos_cell_round_trip()
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def check_aos_cell_round_trip() -> None:
     aos = datetime(2026, 12, 3, 18, 0, 37, tzinfo=UTC)
     row = {**make_row(), "aos": aos.isoformat()}
     with respx.mock:

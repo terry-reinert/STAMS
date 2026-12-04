@@ -501,10 +501,11 @@ with reason `preempted by operator`. The web dashboard asks before doing this.
 
 `stams schedule force NORAD` forces a satellite's first open pass, and `--aos` picks a
 pass by its AOS; the `AOS (UTC)` column of `stams schedule`, for example
-`2026-12-03T18:00:37Z`, can be pasted there as printed. `stams schedule unforce NORAD` withdraws a force;
-without `--aos` it targets the forced pass. The same is `POST /api/v1/schedule/force` with `norad_id`,
-`aos`, and `forced`, which answers 404 for a pass not in the table and 409 for a pass
-that is not trackable, already started, over, or already skipped for good. Forced marks
+`2026-12-03T18:00:37Z`, can be pasted there as printed. `stams schedule unforce
+NORAD` withdraws a force; without `--aos` it targets the forced pass. The same is
+`POST /api/v1/schedule/force` with `norad_id`, `aos`, and `forced`, which answers 404
+for a pass not in the table and 409 for a pass that is not trackable, already started,
+over, or already skipped for good. Forced marks
 are kept in memory only, so a restart clears them.
 
 ## Telemetry
