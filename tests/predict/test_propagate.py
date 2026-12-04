@@ -1,4 +1,4 @@
-"""Tests for propagation, look angles, and the Doppler sign convention."""
+"""Tests for propagation, look angles, and the range-rate sign convention."""
 
 import urllib.request
 from datetime import UTC, datetime, timedelta
@@ -13,7 +13,6 @@ from stams.config import Location
 from stams.predict.observer import Observer
 from stams.predict.propagate import (
     Look,
-    doppler_shift_hz,
     look_at,
     satellite_from_elements,
     timescale,
@@ -78,12 +77,6 @@ def test_range_rate_sign_negative_when_approaching(iss: ElementSet) -> None:
 
     assert samples[culmination // 2].range_rate_m_s < 0
     assert samples[(culmination + len(samples)) // 2].range_rate_m_s > 0
-
-
-def test_doppler_shift_positive_when_approaching() -> None:
-    assert doppler_shift_hz(145_800_000, -7000.0) == pytest.approx(3404.3, abs=1.0)
-    assert doppler_shift_hz(145_800_000, 7000.0) == pytest.approx(-3404.3, abs=1.0)
-    assert doppler_shift_hz(145_800_000, 0.0) == 0.0
 
 
 def test_timescale_offline(monkeypatch: pytest.MonkeyPatch) -> None:
