@@ -283,3 +283,43 @@ async def test_failed_sides_name_the_uplink(control, sims):
     assert info.value.failed_sides == frozenset({Side.UPLINK})
     assert sims["rig"].commands == ["set_frequency MAIN 436800000"]
     assert sims["sdr"].commands == ["set_frequency CURRENT 436800000"]
+
+
+async def test_tune_leaves_skipped_radios_untouched(control, sims):
+    assert await control.tune(decision(), skip={"sdr"}) == ["rig"]
+    assert sims["sdr"].commands == []
+    assert sims["rig"].commands == ["set_frequency MAIN 436800000", "set_frequency SUB 145848000"]
+    assert control.retune_count == 2
+
+
+async def test_errors_hold_every_failed_radio(station, control):
+    await station.supervisor("sdr").stop()
+    with pytest.raises(RadioError) as info:
+        await control.tune(decision(down_hz=452_000_000))
+    assert list(info.value.errors) == ["rig", "sdr"]
+    assert info.value.errors["rig"] is info.value.cause
+    assert "device is disconnected" in str(info.value.errors["sdr"])
+
+
+async def test_single_failure_errors_hold_that_radio(control):
+    with pytest.raises(RadioError) as info:
+        await control.tune(decision(down_hz=445_000_000))
+    assert info.value.errors == {"sdr": info.value.cause}
+
+
+async def test_configure_failure_names_the_radio(station, control, sims):
+    await station.supervisor("sdr").stop()
+    with pytest.raises(RadioError) as info:
+        await control.configure()
+    assert info.value.device == "sdr"
+    assert "device is disconnected" in str(info.value)
+    assert info.value.failed_sides == frozenset()
+    assert sims["rig"].commands == ["configure downlink=MAIN uplink=SUB"]
+
+
+async def test_read_failure_names_the_radio_and_side(station, control):
+    await station.supervisor("rig").stop()
+    with pytest.raises(RadioError) as info:
+        await control.read(Side.UPLINK)
+    assert info.value.device == "rig"
+    assert info.value.failed_sides == frozenset({Side.UPLINK})

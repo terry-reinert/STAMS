@@ -1,4 +1,7 @@
-"""Pass tracker: walks one pass through arming, prepositioning, tracking, and parking."""
+"""Pass tracker: walks one pass through arming, prepositioning, tracking, and parking.
+
+From prepositioning until LOS each tick also Doppler-tunes the pass's radios.
+"""
 
 import asyncio
 import logging
@@ -9,8 +12,8 @@ from datetime import datetime, timedelta
 from stams.api.events import EventHub
 from stams.catalog.models import Satellite
 from stams.config import Settings
+from stams.doppler.engine import Calibration
 from stams.drivers.errors import CommandRejected
-from stams.drivers.radio import Role
 from stams.drivers.rotator import AzEl
 from stams.predict.observer import Observer
 from stams.predict.passes import Pass
@@ -18,8 +21,16 @@ from stams.predict.propagate import Look, look_at
 from stams.station.station import Station
 from stams.station.supervisor import DeviceUnavailable
 from stams.tracker.history import PassHistory
+from stams.tracker.radio_step import RadioStep
 from stams.tracker.rotor import RotatorControl
-from stams.tracker.status import ACTIVE_STATES, TrackBusy, TrackState, TrackStatus
+from stams.tracker.status import (
+    ACTIVE_STATES,
+    TrackBusy,
+    TrackIdle,
+    TrackState,
+    TrackStatus,
+    snapshot,
+)
 from stams.tracker.track import Track, prepare_track
 from stams.tracker.watchdog import StallWatchdog
 
@@ -27,10 +38,11 @@ _log = logging.getLogger("stams.tracker")
 
 _DEVICE_ERRORS = (DeviceUnavailable, OSError, TimeoutError)
 _TICKING_STATES = frozenset({TrackState.PREPOSITIONING, TrackState.TRACKING, TrackState.PARKING})
+_TUNING_STATES = frozenset({TrackState.PREPOSITIONING, TrackState.TRACKING})
 
 
 class Tracker:
-    """Tracks one pass at a time with the satellite's rotator.
+    """Tracks one pass at a time with the satellite's rotator and radios.
 
     ``tick`` does one step of work for the current state; ``run`` calls it at the
     configured tick rate until the pass is done or aborted.
@@ -71,6 +83,8 @@ class Tracker:
         self._state = TrackState.IDLE
         self._track: Track | None = None
         self._watchdog = StallWatchdog.from_config(self._settings().tracker)
+        self._tuning = self._settings().doppler.tuning
+        self._radio_step: RadioStep | None = None
         self._readback: AzEl | None = None
         self._look: Look | None = None
         self._reason: str | None = None
@@ -88,34 +102,27 @@ class Tracker:
     @property
     def status(self) -> TrackStatus:
         """A snapshot of the tracker's state."""
-        track = self._track
-        p = track.p if track is not None else None
-        control = track.control if track is not None else None
-        plan = track.plan if track is not None else None
-        return TrackStatus(
+        return snapshot(
             state=self._state,
-            norad_id=p.norad_id if p is not None else None,
-            name=p.name if p is not None else None,
-            aos=p.aos if p is not None else None,
-            los=p.los if p is not None else None,
-            max_elevation_deg=p.max_elevation_deg if p is not None else None,
-            rotator=control.name if control is not None else None,
-            path_mode=plan.mode if plan is not None else None,
-            crosses_stop=plan.crosses_stop if plan is not None else False,
-            commanded=control.commanded if control is not None else None,
+            track=self._track,
+            step=self._radio_step,
             readback=self._readback,
             look=self._look,
-            command_count=control.command_count if control is not None else 0,
             reason=self._reason,
-            pass_id=track.pass_id if track is not None else None,
+            tuning=self._tuning,
         )
 
-    async def start(self, satellite: Satellite, p: Pass) -> TrackStatus:
+    async def start(
+        self, satellite: Satellite, p: Pass, *, transponder_uuid: str | None = None
+    ) -> TrackStatus:
         """Arm a track of one pass and start ticking.
+
+        The ``[tracker]`` and ``[doppler]`` settings in force now apply to the whole pass.
 
         Args:
             satellite: The satellite making the pass.
             p: The pass to track.
+            transponder_uuid: Transponder to tune, or None for the satellite's default.
 
         Returns:
             The status after arming.
@@ -123,23 +130,64 @@ class Tracker:
         Raises:
             TrackBusy: A track is already running.
             LocationUnset: The station location is not set.
-            KeyError: The satellite has no elements.
+            KeyError: The satellite has no elements, or no transponder has that uuid.
         """
         async with self._lock:
             if self._state in ACTIVE_STATES:
                 raise TrackBusy
             await self._end_task()
-            track = await self._prepare(satellite, p)
-            control = track.control
-            devices = {Role.ROTATOR.value: control.name} if control is not None else {}
-            self._track = replace(track, pass_id=await self._history.start(p, devices))
-            self._watchdog = StallWatchdog.from_config(self._settings().tracker)
+            settings = self._settings()
+            track = await prepare_track(
+                self._observer(),
+                self._station,
+                settings,
+                satellite,
+                p,
+                transponder_uuid=transponder_uuid,
+            )
+            uuid = track.transponder.uuid if track.transponder is not None else None
+            pass_id = await self._history.start(p, track.devices(), transponder_uuid=uuid)
+            self._track = replace(track, pass_id=pass_id)
+            self._watchdog = StallWatchdog.from_config(settings.tracker)
+            self._tuning = settings.doppler.tuning
+            self._radio_step = RadioStep.for_track(
+                track, self._events, settings.doppler, monotonic=self._monotonic
+            )
             self._readback = self._look = self._reason = None
             self._enter(TrackState.ARMED)
             self._stop_requested = False
             self._task = asyncio.create_task(self.run())
             self._task.add_done_callback(_log_failure)
             return self.status
+
+    def set_dial(self, f_down_sat: int) -> None:
+        """Move the satellite-frame downlink of the running track from the next tick on.
+
+        Args:
+            f_down_sat: New satellite-frame downlink in hertz.
+
+        Raises:
+            TrackIdle: No track is running, or the running track tunes no radios.
+        """
+        self._tuning_step().doppler.set_dial(f_down_sat)
+
+    def set_calibration(self, calibration: Calibration) -> None:
+        """Replace the radio offsets of the running track from the next tick on.
+
+        Args:
+            calibration: New radio offsets.
+
+        Raises:
+            TrackIdle: No track is running, or the running track tunes no radios.
+        """
+        self._tuning_step().doppler.set_calibration(calibration)
+
+    def _tuning_step(self) -> RadioStep:
+        if self._state not in ACTIVE_STATES:
+            raise TrackIdle
+        if self._radio_step is None:
+            raise TrackIdle("the running track has no transponder to tune")
+        return self._radio_step
 
     async def stop(self, reason: str = "stopped by operator") -> None:
         """Abort a running track and halt its rotator; does nothing when none runs.
@@ -173,7 +221,9 @@ class Tracker:
         async with self._lock:
             if self._state in ACTIVE_STATES:
                 raise TrackBusy
-            track = await self._prepare(satellite, p)
+            track = await prepare_track(
+                self._observer(), self._station, self._settings(), satellite, p
+            )
             if track.control is None:
                 raise CommandRejected("no rotator for satellite", field="body.norad_id")
             target = track.aos_command()
@@ -243,9 +293,6 @@ class Tracker:
         except (*_DEVICE_ERRORS, CommandRejected) as err:
             _log.warning("%s: stop failed: %r", control.name, err)
 
-    async def _prepare(self, satellite: Satellite, p: Pass) -> Track:
-        return await prepare_track(self._observer(), self._station, self._settings(), satellite, p)
-
     async def _armed(self, track: Track) -> None:
         now = self._now()
         if now >= track.p.los:
@@ -262,18 +309,24 @@ class Tracker:
         control = track.control
         if control is not None:
             await self._guard(control, lambda: control.force(track.aos_command()))
+        await self._tune(track)
 
     async def _prepositioning(self, track: Track) -> None:
-        control = track.control
-        if control is not None:
-            if control.commanded is None:
-                target = track.aos_command()
-                if not await self._guard(control, lambda: control.force(target)):
-                    return
-            if not await self._follow(control):
-                return
-        if self._now() >= track.p.aos:
+        pointed = await self._point_at_aos(track)
+        await self._tune(track)
+        if pointed and self._now() >= track.p.aos:
             self._enter(TrackState.TRACKING)
+
+    async def _point_at_aos(self, track: Track) -> bool:
+        """Hold the rotator at the AOS position; report whether it is on its way there."""
+        control = track.control
+        if control is None:
+            return True
+        if control.commanded is None:
+            target = track.aos_command()
+            if not await self._guard(control, lambda: control.force(target)):
+                return False
+        return await self._follow(control)
 
     async def _tracking(self, track: Track) -> None:
         now = self._now()
@@ -283,11 +336,20 @@ class Tracker:
             return
         look = look_at(track.observer, track.sat, now)
         self._look = look
-        if control is None or plan is None:
+        if control is not None and plan is not None:
+            target = plan.commanded(look.azimuth_deg, max(look.elevation_deg, 0))
+            if await self._guard(control, lambda: control.command(target, look.elevation_deg)):
+                await self._follow(control)
+        await self._tune(track, look)
+
+    async def _tune(self, track: Track, look: Look | None = None) -> None:
+        """Run the radio step after the rotator step while the pass is still on."""
+        step = self._radio_step
+        if step is None or self._state not in _TUNING_STATES:
             return
-        target = plan.commanded(look.azimuth_deg, max(look.elevation_deg, 0))
-        if await self._guard(control, lambda: control.command(target, look.elevation_deg)):
-            await self._follow(control)
+        if look is None:
+            look = look_at(track.observer, track.sat, self._now())
+        await step.tick(look.range_rate_m_s)
 
     async def _at_los(self, control: RotatorControl | None) -> None:
         if control is None:
@@ -370,7 +432,11 @@ class Tracker:
             return
         outcome = "completed" if state is TrackState.DONE else "aborted"
         command_count = self.status.command_count
-        await self._history.finish(track.pass_id, outcome, reason, command_count)
+        step = self._radio_step
+        retunes = step.radios.retune_count if step is not None else None
+        await self._history.finish(
+            track.pass_id, outcome, reason, command_count, retune_count=retunes
+        )
 
     def _publish(self, kind: str) -> None:
         self._events.publish({"type": kind, "data": self.status.model_dump(mode="json")})

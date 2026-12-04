@@ -747,9 +747,9 @@ async def test_start_closes_passes_left_open_by_a_previous_run(
     db = await open_db(tmp_path / "stams.db")
     try:
         history = PassHistory(db)
-        finished = await history.start(OPEN_PASS, {})
-        await history.finish(finished, "completed", "parked", 1)
-        left_open = await history.start(OPEN_PASS, {"rotator": "b"})
+        finished = await history.start(OPEN_PASS, {}, transponder_uuid=None)
+        await history.finish(finished, "completed", "parked", 1, retune_count=None)
+        left_open = await history.start(OPEN_PASS, {"rotator": "b"}, transponder_uuid=None)
     finally:
         await db.close()
     service = make_service(tmp_path, client)

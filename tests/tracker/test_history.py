@@ -43,9 +43,10 @@ async def db(tmp_path: Path) -> AsyncIterator[aiosqlite.Connection]:
 
 async def test_history_start_finish_and_recent(db):
     history = PassHistory(db)
-    first = await history.start(make_pass(), {"rotator": "g5500"})
-    second = await history.start(make_pass(norad_id=7530, aos=AOS + timedelta(hours=2)), {})
-    await history.finish(first, "completed", "parked", 42)
+    first = await history.start(make_pass(), {"rotator": "g5500"}, transponder_uuid="tx-1")
+    later = make_pass(norad_id=7530, aos=AOS + timedelta(hours=2))
+    second = await history.start(later, {}, transponder_uuid=None)
+    await history.finish(first, "completed", "parked", 42, retune_count=None)
 
     records = await history.recent()
 
@@ -61,15 +62,33 @@ async def test_history_start_finish_and_recent(db):
     assert (done.outcome, done.outcome_reason, done.command_count) == ("completed", "parked", 42)
     assert done.retune_count is None
     open_record = records[0]
+    assert open_record.transponder_uuid is None
     assert open_record.devices == {}
     assert open_record.outcome is None
     assert open_record.outcome_reason is None
     assert open_record.command_count is None
+    assert open_record.retune_count is None
+
+
+async def test_history_records_the_tuned_transponder_devices_and_retunes(db):
+    history = PassHistory(db)
+    devices = {"rotator": "g5500", "uplink": "rig", "downlink": "rig", "follower:sdr": "sdr"}
+    pass_id = await history.start(make_pass(), devices, transponder_uuid="fm-2")
+    await history.finish(pass_id, "aborted", "stopped by operator", 5, retune_count=17)
+
+    record = (await history.recent())[0]
+
+    assert record.transponder_uuid == "fm-2"
+    assert record.devices == devices
+    assert (record.outcome, record.command_count, record.retune_count) == ("aborted", 5, 17)
 
 
 async def test_recent_honours_limit(db):
     history = PassHistory(db)
-    ids = [await history.start(make_pass(aos=AOS + timedelta(hours=h)), {}) for h in range(3)]
+    ids = [
+        await history.start(make_pass(aos=AOS + timedelta(hours=h)), {}, transponder_uuid=None)
+        for h in range(3)
+    ]
     assert [r.id for r in await history.recent(limit=2)] == ids[:0:-1]
 
 
@@ -79,13 +98,15 @@ async def test_recent_on_empty_history_is_empty(db):
 
 async def test_finish_unknown_pass_raises(db):
     with pytest.raises(KeyError, match="no pass record 99"):
-        await PassHistory(db).finish(99, "aborted", "gone", 0)
+        await PassHistory(db).finish(99, "aborted", "gone", 0, retune_count=None)
 
 
 async def test_history_survives_reopening(tmp_path: Path):
     path = tmp_path / "stams.db"
     connection = await open_db(path)
-    pass_id = await PassHistory(connection).start(make_pass(), {"rotator": "g5500"})
+    pass_id = await PassHistory(connection).start(
+        make_pass(), {"rotator": "g5500"}, transponder_uuid="tx-1"
+    )
     await connection.close()
     connection = await open_db(path)
     try:
@@ -97,9 +118,11 @@ async def test_history_survives_reopening(tmp_path: Path):
 
 async def test_close_open_aborts_only_unfinished_records(db):
     history = PassHistory(db)
-    done = await history.start(make_pass(), {})
-    open_id = await history.start(make_pass(norad_id=7530), {"rotator": "g5500"})
-    await history.finish(done, "completed", "parked", 3)
+    done = await history.start(make_pass(), {}, transponder_uuid=None)
+    open_id = await history.start(
+        make_pass(norad_id=7530), {"rotator": "g5500"}, transponder_uuid=None
+    )
+    await history.finish(done, "completed", "parked", 3, retune_count=None)
 
     assert await history.close_open("service restarted") == 1
     assert await history.close_open("service restarted") == 0
