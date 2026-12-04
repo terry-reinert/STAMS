@@ -517,6 +517,14 @@ published with the decoder's `name`, connection state, and message whenever the 
 changes. The count of frames received since the decoder last started is shown by
 `GET /api/v1/decoders` and sent with no event.
 
+Stored frames are read with `GET /api/v1/telemetry?limit=50&pass_id=`, newest first:
+`limit` is 1 to 500 and `pass_id`, when given, is at least 1 and keeps only that pass's
+frames. `GET /api/v1/decoders` lists every decoder with its health, and
+`POST /api/v1/decoders/{name}/test` disconnects and reconnects one (404 for an unknown
+name; a disabled decoder stays disconnected). The command line equivalents are
+`stams telemetry [--limit N] [--pass-id ID]`, `stams decoders list`, and
+`stams decoders test NAME`. `stams demo` configures a `sim` decoder named `decoder`.
+
 ## `[tracker]`
 
 These settings are read once when a track starts. A change applies from the next

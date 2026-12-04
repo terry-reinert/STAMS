@@ -35,7 +35,12 @@ receivers.
 - Schedules passes: with `stams auto on` it tracks each pass of an enabled satellite
   unattended, settles overlaps by priority and peak elevation, and lets you force or
   withdraw a pass (`stams schedule`, `stams schedule force NORAD`).
-- Runs a self-contained demo with `stams demo`.
+- Ingests telemetry over KISS TCP from external decoders: each frame is stored, filed
+  with the pass being tracked, and streamed as an event. `stams telemetry` lists stored
+  frames, `stams decoders list` shows each decoder's connection, and `stams decoders
+  test NAME` reconnects one.
+- Runs a self-contained demo with `stams demo`, which includes a simulated decoder
+  that produces frames.
 
 ## Supported hardware
 
@@ -53,7 +58,6 @@ receivers.
 
 ## Planned
 
-- Telemetry ingest from external decoders
 - Rotators with an EasyComm interface
 
 ## Quick start
@@ -88,6 +92,13 @@ prediction is refused until you set one. Set your location and devices as descri
 [docs/configuration.md](docs/configuration.md); the running server picks up edits to
 the file within a few seconds. Run `stams --help` for the satellite, source, device, rotator, radio, and tracking
 commands.
+
+```sh
+stams telemetry --limit 20      # newest stored telemetry frames
+stams telemetry --pass-id 7     # frames filed with one pass
+stams decoders list             # decoders and their connection state
+stams decoders test gr-sats     # reconnect one decoder
+```
 
 `stams demo` uses a small file bundled with the package that holds Celestrak element
 sets plus one synthetic object used for tests, and a few hand-written transponders so
