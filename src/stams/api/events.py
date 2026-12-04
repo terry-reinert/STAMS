@@ -94,7 +94,11 @@ class EventHub:
 
 
 def _evict_oldest_tick(queue: asyncio.Queue[dict[str, Any]]) -> bool:
-    """Remove the oldest ``track.tick`` from ``queue``, keeping the rest in order."""
+    """Remove the oldest ``track.tick`` from ``queue``, keeping the rest in order.
+
+    Synchronous on purpose: it must not yield, because draining and re-queuing is only
+    safe while no subscriber ``get()`` can interleave.
+    """
     queued = [queue.get_nowait() for _ in range(queue.qsize())]
     ticks = [i for i, event in enumerate(queued) if event["type"] == TICK]
     if ticks:

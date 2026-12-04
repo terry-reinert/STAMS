@@ -111,11 +111,13 @@ async def test_eviction_removes_the_oldest_tick_and_keeps_other_events_in_order(
     hub.publish({"type": "track.alert", "data": {"i": 0}})
     for i in range(QUEUE_SIZE - 1):
         hub.publish({"type": "track.tick", "data": {"i": i}})
-    hub.publish({"type": "track.state", "data": {"i": 1}})
+    hub.publish({"type": "track.state", "data": {"marker": "state"}})
     events = [queue.get_nowait() for _ in range(queue.qsize())]
+    ticks = [e["data"]["i"] for e in events if e["type"] == "track.tick"]
+    assert 0 not in ticks
+    assert ticks[0] == 1
     assert events[0]["type"] == "track.alert"
-    assert events[1]["data"] == {"i": 1}
-    assert events[-1]["type"] == "track.state"
+    assert events[-1]["data"] == {"marker": "state"}
 
 
 async def test_full_queue_without_ticks_still_drops_the_new_event() -> None:
