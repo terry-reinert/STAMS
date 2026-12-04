@@ -59,6 +59,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
 - `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband
 - `src/stams/tracker/history.py` `PassHistory` recording each tracked pass and its outcome in the `passes` table
+- `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan
 - `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` snapshot, and `TrackBusy`
 - `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues

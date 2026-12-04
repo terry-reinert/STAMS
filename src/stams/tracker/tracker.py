@@ -3,10 +3,8 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime, timedelta
-
-from skyfield.api import EarthSatellite
 
 from stams.api.events import EventHub
 from stams.catalog.models import Satellite
@@ -14,35 +12,20 @@ from stams.config import Settings
 from stams.drivers.errors import CommandRejected
 from stams.drivers.radio import Role
 from stams.drivers.rotator import AzEl
-from stams.predict.observer import LocationUnset, Observer
-from stams.predict.passes import Pass, pass_points
-from stams.predict.propagate import Look, look_at, satellite_from_elements
+from stams.predict.observer import Observer
+from stams.predict.passes import Pass
+from stams.predict.propagate import Look, look_at
 from stams.station.station import Station
 from stams.station.supervisor import DeviceUnavailable
 from stams.tracker.history import PassHistory
-from stams.tracker.path import PathPlan, plan_path
 from stams.tracker.rotor import RotatorControl
 from stams.tracker.status import ACTIVE_STATES, TrackBusy, TrackState, TrackStatus
+from stams.tracker.track import Track, prepare_track
 from stams.tracker.watchdog import StallWatchdog
 
 _log = logging.getLogger("stams.tracker")
 
 _DEVICE_ERRORS = (DeviceUnavailable, OSError, TimeoutError)
-
-
-@dataclass(frozen=True)
-class _Track:
-    p: Pass
-    observer: Observer
-    sat: EarthSatellite
-    control: RotatorControl | None
-    plan: PathPlan | None
-    pass_id: int = 0
-
-    def aos_command(self) -> AzEl:
-        if self.plan is None:
-            raise ValueError("a pass without a rotator has no AOS command")
-        return self.plan.commanded(self.p.aos_azimuth_deg, 0)
 
 
 class Tracker:
@@ -85,7 +68,7 @@ class Tracker:
         self._monotonic = monotonic
         self._sleep = sleep
         self._state = TrackState.IDLE
-        self._track: _Track | None = None
+        self._track: Track | None = None
         self._watchdog = StallWatchdog.from_config(self._settings().tracker)
         self._readback: AzEl | None = None
         self._look: Look | None = None
@@ -247,29 +230,10 @@ class Tracker:
         except (*_DEVICE_ERRORS, CommandRejected) as err:
             _log.warning("%s: stop failed: %r", control.name, err)
 
-    def _prepare(self, satellite: Satellite, p: Pass) -> _Track:
-        observer = self._observer()
-        if observer is None:
-            raise LocationUnset
-        if satellite.elements is None:
-            raise KeyError(f"no elements for satellite {satellite.norad_id}")
-        sat = satellite_from_elements(satellite.elements)
-        name = self._station.rotator_for(satellite)
-        if name is None:
-            return _Track(p, observer, sat, None, None)
-        settings = self._settings()
-        supervisor = self._station.supervisor(name)
-        control = RotatorControl(supervisor, supervisor.config, settings.tracker)
-        points = pass_points(observer, sat, p, step_s=1)
-        plan = plan_path(
-            [look.azimuth_deg for look in points],
-            [look.elevation_deg for look in points],
-            control.caps,
-            settings.tracker.flip_elevation_deg,
-        )
-        return _Track(p, observer, sat, control, plan)
+    def _prepare(self, satellite: Satellite, p: Pass) -> Track:
+        return prepare_track(self._observer(), self._station, self._settings(), satellite, p)
 
-    async def _armed(self, track: _Track) -> None:
+    async def _armed(self, track: Track) -> None:
         now = self._now()
         if now >= track.p.los:
             await self._finish(TrackState.ABORTED, "pass over")
@@ -286,7 +250,7 @@ class Tracker:
         if control is not None:
             await self._guard(control, lambda: control.force(track.aos_command()))
 
-    async def _prepositioning(self, track: _Track) -> None:
+    async def _prepositioning(self, track: Track) -> None:
         control = track.control
         if control is not None:
             if control.commanded is None:
@@ -298,7 +262,7 @@ class Tracker:
         if self._now() >= track.p.aos:
             self._enter(TrackState.TRACKING)
 
-    async def _tracking(self, track: _Track) -> None:
+    async def _tracking(self, track: Track) -> None:
         now = self._now()
         control, plan = track.control, track.plan
         if now >= track.p.los:
@@ -320,7 +284,7 @@ class Tracker:
         else:
             await self._finish(TrackState.DONE, "held at LOS")
 
-    async def _parking(self, track: _Track) -> None:
+    async def _parking(self, track: Track) -> None:
         """Park the rotator; a refused park still completes the pass, which is over."""
         control = track.control
         reason = "parked"
