@@ -528,8 +528,12 @@ async def test_run_forever_stops_when_a_fetch_swallows_its_cancellation(
 ) -> None:
     dropper, later = CancelDroppingSource("dropper"), FakeElementSource("later")
     task = asyncio.create_task(make_loop([dropper, later], store, fetcher).run_forever())
-    await dropper.entered.wait()
-    task.cancel()
-    await asyncio.wait({task}, timeout=5)
-    assert task.cancelled()
-    assert later.calls == 0
+    try:
+        await dropper.entered.wait()
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+        assert task.cancelled()
+        assert later.calls == 0
+    finally:
+        task.cancel()
+        await asyncio.wait({task}, timeout=1)
