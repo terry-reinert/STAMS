@@ -45,7 +45,8 @@ stams rotor pos g5500
 ```
 
 Expected: the azimuth and elevation match the controller's display to the whole degree.
-If they do not, stop here and recheck the calibration and the `variant`.
+This holds while `az_offset_deg` and `el_offset_deg` are 0, as they are by default. If
+they do not match, stop here and recheck the calibration and the `variant`.
 
 ## 4. Confirm direction and offsets
 
@@ -68,8 +69,18 @@ Check each of these:
 - The second move raises the antennas, and the readback is within 1 degree of azimuth
   `A+10` and elevation `E+10`.
 
-If the pointing is consistently off by a fixed amount, set `az_offset_deg` or
-`el_offset_deg` on the device and repeat this step.
+If the antennas point consistently off by a fixed amount from the controller's reading,
+set `az_offset_deg` or `el_offset_deg` on the device to the controller's reading minus
+the true antenna bearing or elevation. For example, a controller reading 183 degrees
+while the antennas point at 180 degrees needs `az_offset_deg = 3`. Save the change in
+`stams.toml`, which the running server picks up and reconnects the rotator for, or
+restart the server.
+
+With an offset set, `stams rotor goto` and `stams rotor pos` work in the antenna frame:
+the offset is added to every command and subtracted from every readback, and the
+tracker does the same. `stams rotor pos` then reports where the antennas point, which
+differs from the controller's display by the offset. Repeat step 3 against the true
+antenna bearing and elevation, then repeat this step.
 
 ## 5. Watch a long move
 

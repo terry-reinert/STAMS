@@ -225,6 +225,36 @@ async def test_station_manual_rotor_accepts_targets_on_the_limits():
     await station.stop()
 
 
+def with_offsets(az: float, el: float) -> Settings:
+    settings = make_settings()
+    rotator = settings.devices[1].model_copy(update={"az_offset_deg": az, "el_offset_deg": el})
+    return settings.model_copy(update={"devices": [settings.devices[0], rotator]})
+
+
+async def test_station_manual_rotor_adds_the_offsets():
+    station = await started(with_offsets(10, -5))
+    await station.manual_rotor("g5500", AzEl(azimuth_deg=100, elevation_deg=20))
+    assert driver(station, "g5500")._target == AzEl(azimuth_deg=110, elevation_deg=15)
+    await station.stop()
+
+
+async def test_station_manual_rotor_checks_limits_after_the_offsets():
+    station = await started(with_offsets(10, -5))
+    await station.manual_rotor("g5500", AzEl(azimuth_deg=-10, elevation_deg=5))
+    assert driver(station, "g5500")._target == AzEl(azimuth_deg=0, elevation_deg=0)
+    with pytest.raises(CommandRejected, match=r"g5500: azimuth 445.0 is outside -10.0 to 440.0"):
+        await station.manual_rotor("g5500", AzEl(azimuth_deg=445, elevation_deg=10))
+    with pytest.raises(CommandRejected, match=r"g5500: elevation 0.0 is outside 5.0 to 185.0"):
+        await station.manual_rotor("g5500", AzEl(azimuth_deg=90, elevation_deg=0))
+    await station.stop()
+
+
+async def test_station_rotor_position_subtracts_the_offsets():
+    station = await started(with_offsets(10, -5))
+    assert await station.rotor_position("g5500") == AzEl(azimuth_deg=-10, elevation_deg=5)
+    await station.stop()
+
+
 async def test_station_rotor_position_reads_a_rotator_and_refuses_a_radio():
     station = await started(make_settings())
     assert await station.rotor_position("g5500") == AzEl(azimuth_deg=0, elevation_deg=0)

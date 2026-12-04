@@ -4,6 +4,7 @@ import logging
 
 from stams.config import DeviceConfig, TrackerConfig, deadband_for
 from stams.drivers.rotator import AzEl, Rotator, RotatorCapabilities
+from stams.station.frame import to_antenna_frame, to_device_frame
 from stams.station.supervisor import DeviceSupervisor
 
 _log = logging.getLogger("stams.tracker")
@@ -41,24 +42,14 @@ class RotatorControl:
 
     def _device_target(self, target: AzEl) -> AzEl:
         """Return ``target`` in the device frame, clamped to the rotator's stops."""
+        sent = to_device_frame(target, self._config)
         return AzEl(
-            azimuth_deg=_clamp(
-                target.azimuth_deg + self._config.az_offset_deg,
-                self.caps.az_min_deg,
-                self.caps.az_max_deg,
-            ),
-            elevation_deg=_clamp(
-                target.elevation_deg + self._config.el_offset_deg,
-                self.caps.el_min_deg,
-                self.caps.el_max_deg,
-            ),
+            azimuth_deg=_clamp(sent.azimuth_deg, self.caps.az_min_deg, self.caps.az_max_deg),
+            elevation_deg=_clamp(sent.elevation_deg, self.caps.el_min_deg, self.caps.el_max_deg),
         )
 
     def _antenna_frame(self, position: AzEl) -> AzEl:
-        return AzEl(
-            azimuth_deg=position.azimuth_deg - self._config.az_offset_deg,
-            elevation_deg=position.elevation_deg - self._config.el_offset_deg,
-        )
+        return to_antenna_frame(position, self._config)
 
     def _within_deadband(self, target: AzEl, elevation_deg: float) -> bool:
         if self.commanded is None:

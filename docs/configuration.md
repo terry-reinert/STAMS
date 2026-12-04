@@ -117,8 +117,8 @@ One table per radio or rotator.
 | `settings` | `{}` | Driver-specific settings table |
 | `roles` | `[]` | Any of `"uplink"`, `"downlink"`, `"rotator"` |
 | `coverage` | unset | Tunable ranges per role, as `{ low_hz, high_hz }` |
-| `az_offset_deg` | `0.0` | Azimuth calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device |
-| `el_offset_deg` | `0.0` | Elevation calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device |
+| `az_offset_deg` | `0.0` | Azimuth calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device. Applies to manual commands and tracking: added to every command before the limit check, subtracted from every readback |
+| `el_offset_deg` | `0.0` | Elevation calibration offset in degrees, from -180 to 180; rotators only, non-zero is rejected on any other device. Applies to manual commands and tracking: added to every command before the limit check, subtracted from every readback |
 
 A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique

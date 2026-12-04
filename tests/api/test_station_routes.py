@@ -9,7 +9,9 @@ from stams.api.app import create_app
 from stams.config import load_settings
 from stams.drivers.health import DeviceState
 from stams.drivers.radio import Role
+from stams.drivers.rotator import AzEl
 from stams.service import Service
+from tests.api.conftest import SETTINGS
 
 
 async def test_list_devices_has_config_health_and_capabilities(api: httpx.AsyncClient) -> None:
@@ -147,6 +149,29 @@ async def test_rotor_position_follows_goto(
     clock[0] += 5
     moved = await api.get("/devices/rot/position")
     assert moved.json() == {"azimuth_deg": 30.0, "elevation_deg": 30.0}
+
+
+OFFSET_SETTINGS = SETTINGS.replace(
+    'name = "rot"\ndriver = "sim"\nroles = ["rotator"]\n',
+    'name = "rot"\ndriver = "sim"\nroles = ["rotator"]\naz_offset_deg = 10.0\n'
+    "el_offset_deg = -5.0\n",
+)
+
+
+@pytest.mark.parametrize("settings_toml", [OFFSET_SETTINGS])
+async def test_rotor_goto_and_position_use_the_antenna_frame(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    rotator: Any = service.station.supervisor("rot").device
+    assert service.station.supervisor("rot").config.az_offset_deg == 10.0
+    start = await api.get("/devices/rot/position")
+    assert start.json() == {"azimuth_deg": -10.0, "elevation_deg": 5.0}
+    ok = await api.post("/devices/rot/rotor", json={"azimuth_deg": 90, "elevation_deg": 30})
+    assert ok.status_code == 204
+    assert rotator._target == AzEl(azimuth_deg=100, elevation_deg=25)
+    refused = await api.post("/devices/rot/rotor", json={"azimuth_deg": 445, "elevation_deg": 30})
+    assert refused.status_code == 422
+    assert "azimuth 445.0 is outside -10.0 to 440.0" in refused.json()["detail"][0]["message"]
 
 
 async def test_rotor_position_errors(api: httpx.AsyncClient, service: Service) -> None:
