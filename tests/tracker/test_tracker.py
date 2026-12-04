@@ -590,6 +590,39 @@ async def test_stop_aborts_and_records_reason(rig, satellite, p):
     assert len(events.of("track.state")) == 3
 
 
+async def test_stop_while_tracking_aborts(rig, satellite, p):
+    tracker = rig.tracker
+    await tracker.start(satellite, p)
+    rig.clock.set(p.aos + timedelta(seconds=30))
+    await rig.tick()
+    assert tracker.status.state is TrackState.TRACKING
+    await tracker.stop("preempted by operator")
+
+    assert tracker.status.state is TrackState.ABORTED
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.outcome_reason) == ("aborted", "preempted by operator")
+
+
+async def test_stop_while_parking_completes_the_pass(rig, satellite, p):
+    tracker, sim = rig.tracker, rig.sim
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    rig.clock.advance(1)
+    await tracker.stop("preempted by operator")
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "park cut short: preempted by operator"
+    assert sim.target == await sim.get_position()
+    assert separation(sim.target, HOME) > rig.settings.tracker.stall_deg
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.outcome_reason) == (
+        "completed",
+        "park cut short: preempted by operator",
+    )
+    assert rig.events.of("track.state")[-1]["data"]["state"] == "done"
+
+
 async def test_stop_when_idle_does_nothing(rig):
     await rig.tracker.stop()
     assert rig.tracker.status.state is TrackState.IDLE
