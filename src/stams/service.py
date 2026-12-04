@@ -777,13 +777,14 @@ class Service:
     async def set_dial(self, f_down_sat_hz: int) -> TrackStatus:
         """Move the running track's satellite-frame downlink, as turning the dial would.
 
-        The radios follow from the next tracker tick on.
+        The radios follow on the next tracker tick, and the reply is the status after it.
 
         Args:
             f_down_sat_hz: New satellite-frame downlink in hertz.
 
         Returns:
-            The tracker status.
+            The tracker status after the next tick, or as it stands when the tracker
+            does not tick within two tick periods.
 
         Raises:
             TrackIdle: No track is running, the pass is over, or the running track tunes
@@ -793,20 +794,22 @@ class Service:
             RuntimeError: The service is not started.
         """
         self.tracker.set_dial(f_down_sat_hz)
-        return self.track_status()
+        return await self._status_after_next_tick()
 
     async def set_calibration(self, down_hz: int, up_hz: int) -> TrackStatus:
         """Save radio offsets for the running track's transponder and apply them now.
 
         The offsets are written to ``stams.toml`` as that transponder's override, so
-        later passes start with them; the radios follow from the next tracker tick on.
+        later passes start with them. The radios follow on the next tracker tick, and the
+        reply is the status after it.
 
         Args:
             down_hz: Receive offset in hertz.
             up_hz: Transmit offset in hertz.
 
         Returns:
-            The tracker status.
+            The tracker status after the next tick, or as it stands when the tracker
+            does not tick within two tick periods.
 
         Raises:
             TrackIdle: No track is running, the pass is over, or the running track tunes
@@ -825,7 +828,17 @@ class Service:
             lambda current: _with_calibration(current, norad_id, uuid, down_hz, up_hz)
         )
         tracker.set_calibration(Calibration(down_hz=down_hz, up_hz=up_hz))
-        return self.track_status()
+        return await self._status_after_next_tick()
+
+    async def _status_after_next_tick(self) -> TrackStatus:
+        """Return the status once the tracker's next tick completes, waiting two periods.
+
+        When no tick completes in that time the tracker is not ticking, and the status
+        is returned as it stands.
+        """
+        tracker = self.tracker
+        await tracker.next_tick(2 / self.settings.tick_rate_hz)
+        return tracker.status
 
     async def stop_track(self) -> None:
         """Abort the running track, if any, and halt its rotator.

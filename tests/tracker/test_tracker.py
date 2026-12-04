@@ -1696,3 +1696,26 @@ async def test_follower_lacking_the_data_mode_is_tuned_without_a_mode_command(
             assert rig.events.of("track.alert") == []
     finally:
         await daemon.stop()
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_next_tick_waits_for_a_tick_that_began_after_the_call(rig, fm_satellite, p):
+    await rig.to_prepositioning(fm_satellite, p)
+    tracker = rig.tracker
+
+    waiter = asyncio.ensure_future(tracker.next_tick(60))
+    await asyncio.sleep(0)
+    assert not waiter.done()
+    await rig.tick()
+
+    assert await waiter is True
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_next_tick_gives_up_when_the_wait_runs_out(rig):
+    async def instant(_: float) -> None:
+        await asyncio.sleep(0)
+
+    tracker = rig.make(sleep=instant)
+
+    assert await tracker.next_tick(2) is False

@@ -81,7 +81,7 @@ async def start_track(service: ServiceDep, request: TrackStart) -> TrackStatus:
 
 @router.patch("/track/dial", responses=error_responses(409))
 async def set_dial(service: ServiceDep, request: DialRequest) -> TrackStatus:
-    """Move the running track's satellite-frame downlink; the radios follow next tick.
+    """Move the running track's satellite-frame downlink and reply with the next tick's status.
 
     Answers 409 when no track is running, the pass is over, or the running track tunes
     no radios, and 422 when the frequency is more than 50 kHz outside the transponder's
@@ -92,7 +92,7 @@ async def set_dial(service: ServiceDep, request: DialRequest) -> TrackStatus:
 
 @router.patch("/track/calibration", responses=error_responses(409))
 async def set_calibration(service: ServiceDep, request: CalibrationRequest) -> TrackStatus:
-    """Save radio offsets for the running track's transponder and apply them next tick.
+    """Save radio offsets for the running track's transponder and reply with the next tick's status.
 
     The offsets are stored in ``stams.toml`` as the transponder's override. Answers 409
     when no track is running, the pass is over, or the running track tunes no radios,

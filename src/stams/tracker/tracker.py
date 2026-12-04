@@ -87,6 +87,8 @@ class Tracker:
         self._task: asyncio.Task[None] | None = None
         self._sleeping = False
         self._stop_requested = False
+        self._ticking = False
+        self._tick_done = asyncio.Event()
         self._lock = asyncio.Lock()
         self._handlers = {
             TrackState.ARMED: self._armed,
@@ -254,6 +256,15 @@ class Tracker:
         ``track.tick`` is published when the tick began or ended prepositioning,
         tracking, or parking; an armed tracker waiting for its lead time stays quiet.
         """
+        self._ticking = True
+        try:
+            await self._tick()
+        finally:
+            self._ticking = False
+            done, self._tick_done = self._tick_done, asyncio.Event()
+            done.set()
+
+    async def _tick(self) -> None:
         before = self._state
         handler = self._handlers.get(before)
         track = self._track
@@ -262,6 +273,32 @@ class Tracker:
         await handler(track)
         if before in _TICKING_STATES or self._state in _TICKING_STATES:
             self._publish("track.tick")
+
+    async def next_tick(self, within: float) -> bool:
+        """Wait for a tick that began after this call to complete.
+
+        Args:
+            within: Seconds to wait, on the tracker's sleep, before giving up.
+
+        Returns:
+            True when such a tick completed in time, False when the wait ran out.
+        """
+        pending = self._tick_done
+        extra = self._ticking
+
+        async def completed() -> None:
+            await pending.wait()
+            if extra:
+                await self._tick_done.wait()
+
+        ticks = asyncio.ensure_future(completed())
+        timer = asyncio.ensure_future(self._sleep(within))
+        try:
+            await asyncio.wait({ticks, timer}, return_when=asyncio.FIRST_COMPLETED)
+            return ticks.done()
+        finally:
+            ticks.cancel()
+            timer.cancel()
 
     async def run(self) -> None:
         """Tick at the configured rate until the track ends or a stop is requested.
