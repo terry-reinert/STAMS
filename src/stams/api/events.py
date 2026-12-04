@@ -10,11 +10,18 @@ _LOG = logging.getLogger("stams.api")
 
 QUEUE_SIZE = 256
 RECENT_SIZE = 500
-UNLOGGED = frozenset({"track.tick"})
+TICK = "track.tick"
+UNLOGGED = frozenset({TICK})
 
 
 class EventHub:
-    """Delivers each published event to every subscriber's queue."""
+    """Delivers each published event to every subscriber's queue.
+
+    A subscriber whose queue is full misses events. A ``track.tick`` arriving at a full
+    queue is dropped. Any other event evicts the oldest queued ``track.tick`` to make
+    room, so a stalled client still receives state changes and alerts. When the queue
+    holds no tick, the arriving event is dropped.
+    """
 
     def __init__(self, *, recent: int = RECENT_SIZE) -> None:
         """Create a hub with no subscribers.
@@ -41,8 +48,9 @@ class EventHub:
         """Put a timestamped copy of ``event`` on every subscriber queue.
 
         A ``time`` key (UTC ISO 8601) is added when missing. A subscriber whose queue
-        is full misses the event. A warning is logged at its first missed event, and
-        the count it missed is logged once its queue has room again.
+        is full loses a ``track.tick``: the arriving one, or for any other event the
+        oldest queued one. A warning is logged at its first lost event, and the count it
+        lost is logged once its queue has room again.
 
         Raises:
             ValueError: The event has no ``type``.
@@ -64,14 +72,33 @@ class EventHub:
         try:
             queue.put_nowait(event)
         except asyncio.QueueFull:
-            if not dropped:
-                _LOG.warning(
-                    "dropping %r event for a subscriber with a full queue; further drops "
-                    "are counted until it drains",
-                    event["type"],
-                )
-            self._dropped[queue] = dropped + 1
+            if event["type"] != TICK and _evict_oldest_tick(queue):
+                queue.put_nowait(event)
+                self._record_drop(queue, TICK)
+            else:
+                self._record_drop(queue, event["type"])
             return
         if dropped:
             del self._dropped[queue]
             _LOG.info("subscriber resumed delivery after dropping %d events", dropped)
+
+    def _record_drop(self, queue: asyncio.Queue[dict[str, Any]], event_type: str) -> None:
+        dropped = self._dropped.get(queue, 0)
+        if not dropped:
+            _LOG.warning(
+                "dropping %r event for a subscriber with a full queue; further drops "
+                "are counted until it drains",
+                event_type,
+            )
+        self._dropped[queue] = dropped + 1
+
+
+def _evict_oldest_tick(queue: asyncio.Queue[dict[str, Any]]) -> bool:
+    """Remove the oldest ``track.tick`` from ``queue``, keeping the rest in order."""
+    queued = [queue.get_nowait() for _ in range(queue.qsize())]
+    ticks = [i for i, event in enumerate(queued) if event["type"] == TICK]
+    if ticks:
+        del queued[ticks[0]]
+    for event in queued:
+        queue.put_nowait(event)
+    return bool(ticks)

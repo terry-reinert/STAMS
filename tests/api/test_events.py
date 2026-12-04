@@ -1,9 +1,11 @@
 """Tests for the event hub."""
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -82,6 +84,73 @@ async def test_dropped_event_warning_is_logged_once_until_the_queue_drains(
         assert "resumed delivery after dropping 10 events" in caplog.text
         hub.publish({"type": "again", "data": {}})
     assert len(warnings()) == 2
+
+
+def _drain(queue: asyncio.Queue[dict[str, Any]]) -> list[str]:
+    types = []
+    while not queue.empty():
+        types.append(queue.get_nowait()["type"])
+    return types
+
+
+async def test_full_queue_of_ticks_makes_room_for_a_state_event() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "track.tick", "data": {}})
+    hub.publish({"type": "track.state", "data": {}})
+    types = _drain(queue)
+    assert len(types) == QUEUE_SIZE
+    assert types[-1] == "track.state"
+    assert types.count("track.tick") == QUEUE_SIZE - 1
+
+
+async def test_eviction_removes_the_oldest_tick_and_keeps_other_events_in_order() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    hub.publish({"type": "track.alert", "data": {"i": 0}})
+    for i in range(QUEUE_SIZE - 1):
+        hub.publish({"type": "track.tick", "data": {"i": i}})
+    hub.publish({"type": "track.state", "data": {"i": 1}})
+    events = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert events[0]["type"] == "track.alert"
+    assert events[1]["data"] == {"i": 1}
+    assert events[-1]["type"] == "track.state"
+
+
+async def test_full_queue_without_ticks_still_drops_the_new_event() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "fill", "data": {}})
+    hub.publish({"type": "track.state", "data": {}})
+    assert _drain(queue) == ["fill"] * QUEUE_SIZE
+
+
+async def test_tick_at_a_full_queue_is_dropped() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "track.state", "data": {}})
+    hub.publish({"type": "track.tick", "data": {}})
+    assert _drain(queue) == ["track.state"] * QUEUE_SIZE
+
+
+async def test_evicted_ticks_are_counted_in_the_drop_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "track.tick", "data": {}})
+    with caplog.at_level(logging.INFO, logger="stams.api"):
+        hub.publish({"type": "track.state", "data": {}})
+        hub.publish({"type": "track.state", "data": {}})
+        assert "track.tick" in caplog.text
+        queue.get_nowait()
+        queue.get_nowait()
+        hub.publish({"type": "track.state", "data": {}})
+    assert "resumed delivery after dropping 2 events" in caplog.text
 
 
 SIM_DEVICE = """
