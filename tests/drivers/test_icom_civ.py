@@ -604,3 +604,11 @@ async def test_ic7410_never_warns_about_vfo_b(make_rig, make_radio, caplog):
 def test_health_before_connect_is_disconnected():
     radio = IcomCivRadio("rig", IcomCivSettings(port="/dev/null"))
     assert radio.health().state is DeviceState.DISCONNECTED
+
+
+@pytest.mark.parametrize("model", list(CivModel))
+async def test_icom_civ_has_no_recorder(rig, make_radio, model):
+    radio = IcomCivRadio("rig", IcomCivSettings(port="/dev/null", model=model))
+    assert not radio.capabilities.recording
+    with pytest.raises(NotImplementedError, match="recording not supported"):
+        await radio.set_recording(True)

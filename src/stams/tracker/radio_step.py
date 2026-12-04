@@ -6,6 +6,10 @@ A radio is read and tuned only once it is configured, and it is configured again
 after its connection is replaced, since a reconnected radio may have lost its
 roles, modes, and tone. With tuning ``off`` nothing is configured or tuned, and
 the dials are only read.
+
+At AOS each radio whose application records is told to start, and at LOS to stop,
+unless tuning is ``off``. A radio that fails either command is handled like any
+other failing radio.
 """
 
 import logging
@@ -60,11 +64,14 @@ class RadioStep:
         self._monotonic = monotonic
         self._alert = alert
         tunes = config.tuning is not TuningMode.OFF
+        self._tunes = tunes
         self._unconfigured: set[str] = set(radios.devices) if tunes else set()
         self._connections: dict[str, int | None] = {}
         self._retry_at: dict[str, float] = {}
         self._alerted: set[str] = set()
         self._behind: set[str] = set()
+        self._recording_sent = False
+        self._recording_stopped = False
 
     @classmethod
     def for_track(
@@ -107,6 +114,38 @@ class RadioStep:
         up = await self._read(Side.UPLINK)
         self.last = self.doppler.tick(range_rate_m_s, down_readback=down, up_readback=up)
         await self._tune(self.last)
+
+    async def aos(self) -> None:
+        """Start the recorders once, skipping radios resting after a failure.
+
+        Sends nothing when tuning is ``off`` or no recording radio is available, and
+        then ``los`` sends nothing either. A failure is logged and alerted, never raised.
+        """
+        if self._recording_sent or self._recording_stopped or not self._tunes:
+            return
+        resting = self._resting()
+        due = [d for d in self.radios.recording_devices if d not in resting]
+        if not due:
+            return
+        self._recording_sent = True
+        await self._set_recording(True, due)
+
+    async def los(self) -> None:
+        """Stop the recorders once, only after ``aos`` started them.
+
+        Every recording radio is told, resting or not, so none keeps recording. A
+        failure is logged and alerted, never raised.
+        """
+        if not self._recording_sent or self._recording_stopped:
+            return
+        self._recording_stopped = True
+        await self._set_recording(False, None)
+
+    async def _set_recording(self, on: bool, devices: list[str] | None) -> None:
+        try:
+            await self.radios.set_recording(on, devices)
+        except RadioError as err:
+            self._failed(err)
 
     async def _configure_when_due(self) -> None:
         """Configure the unconfigured radios that are not resting after a failure."""

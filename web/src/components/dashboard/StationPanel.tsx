@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { post } from "@/api/client";
-import type { DeviceOut, SourceStatus } from "@/api/types";
+import type { DecoderOut, DeviceOut, SourceStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -35,6 +35,23 @@ function DeviceRow({ device }: { device: DeviceOut }) {
           {role}
         </Badge>
       ))}
+      {lastValue !== null && <span className="num ml-auto text-muted">{lastValue}</span>}
+    </li>
+  );
+}
+
+function DecoderRow({ decoder }: { decoder: DecoderOut }) {
+  const { name, enabled } = decoder.config;
+  const { state, last_value: lastValue } = decoder.health;
+  return (
+    <li className="flex items-center gap-2 text-sm">
+      <span
+        title={`${name}: ${state}`}
+        data-state={state}
+        className={cn("size-2 rounded-full", DOT_COLOR[state])}
+      />
+      <span className="font-medium">{name}</span>
+      {!enabled && <Badge variant="outline">disabled</Badge>}
       {lastValue !== null && <span className="num ml-auto text-muted">{lastValue}</span>}
     </li>
   );
@@ -102,6 +119,7 @@ function AutoSwitch() {
 
 export function StationPanel() {
   const { state } = useStation();
+  const decoders = Object.values(state.decoders);
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-3">
       <h2 className="label">Station</h2>
@@ -117,6 +135,16 @@ export function StationPanel() {
           <SourceRow key={source.name} source={source} />
         ))}
       </ul>
+      {decoders.length > 0 && (
+        <>
+          <h2 className="label">Decoders</h2>
+          <ul className="flex flex-col gap-2">
+            {decoders.map((decoder) => (
+              <DecoderRow key={decoder.config.name} decoder={decoder} />
+            ))}
+          </ul>
+        </>
+      )}
     </section>
   );
 }

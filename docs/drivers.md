@@ -76,16 +76,16 @@ sets which protocol and commands are sent.
 | `full_duplex` | `false` | Whether the radio transmits and receives at once |
 | `coverage_mhz` | `[[0.1, 6000]]` | Tunable `[low, high]` ranges in MHz |
 
-| Profile | Program | Protocol | Roles | PTT | Satellite mode | Subtone | VFO names | Modes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `hamlib` | `rigctld` | extended (`+`) | uplink, downlink | `T` | `U SATMODE` | `C` | per `\chk_vfo` | all |
-| `sdrpp` | SDR++ | plain | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
-| `gqrx` | GQRX | plain | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
-| `sdroxide` | SDRoxide | extended (`+`) | uplink, downlink | `T` | no | no | per `\chk_vfo` | all |
+| Profile | Program | Protocol | Roles | PTT | Satellite mode | Subtone | Recording | VFO names | Modes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `hamlib` | `rigctld` | extended (`+`) | uplink, downlink | `T` | `U SATMODE` | `C` | no | per `\chk_vfo` | all |
+| `sdrpp` | SDR++ | plain | downlink | no | no | no | `AOS`, `LOS` | never | FM, AM, USB, LSB, CW |
+| `gqrx` | GQRX | plain | downlink | no | no | no | `AOS`, `LOS` | never | FM, AM, USB, LSB, CW |
+| `sdroxide` | SDRoxide | extended (`+`) | uplink, downlink | `T` | no | no | no | per `\chk_vfo` | all |
 
 Capabilities follow the profile: `coverage` lists the `coverage_mhz` ranges for each
 role in the table, so role selection never gives an `sdrpp` or `gqrx` device the
-uplink. A missing PTT or subtone command raises `NotImplementedError`, and a mode the
+uplink. A missing PTT, subtone, or recording command raises `NotImplementedError`, and a mode the
 profile does not list raises `CommandRejected` before anything is written.
 
 #### Connect
@@ -140,6 +140,12 @@ that starts with `RPRT <code>` is that one line; a value reply is bare lines wit
 | `get_frequency` | `f` | 1 line, the frequency in Hz |
 | `set_mode` | `M <mode> <passband>`, exactly three words | 1 line, `RPRT 0` |
 | `get_mode` | `m` | 2 lines, the mode then the passband |
+| `set_recording(True)` | `AOS` | 1 line, `RPRT 0` |
+| `set_recording(False)` | `LOS` | 1 line, `RPRT 0` |
+
+`AOS` and `LOS` start and stop the application's own recorder. The `hamlib` and
+`sdroxide` profiles do not understand them, so their `set_recording` raises
+`NotImplementedError` and sends nothing.
 
 Any non-zero `RPRT`, positive codes included, raises `CommandRejected` unless it is a
 link error code. A value line where `RPRT` was expected is a link fault.
@@ -351,7 +357,8 @@ my_rotator = "my_package.rotator:MyRotator"
 Install the package into the same environment as STAMS and restart the service. A plugin that fails to import stops start-up with an error
 naming the plugin and its group, and the original error is chained.
 STAMS also loads source plugins from `stams.element_sources`,
-`stams.transponder_sources`, and `stams.telemetry_sources`; those are not covered here.
+`stams.transponder_sources`, and `stams.telemetry_sources`. Telemetry sources are
+covered under [Telemetry sources](#telemetry-sources); the other two are not covered here.
 A source plugin name must be registered in only one of `stams.element_sources` and
 `stams.transponder_sources`. A `[[sources]]` entry whose name appears in both is refused
 at start and on a settings update, with an error naming the plugin and both groups.
@@ -378,6 +385,11 @@ downlink role.
      `CommandRejected` reading `<name>: not supported`.
    - Let I/O errors propagate (`OSError`, `TimeoutError`) for link faults. Do not
      catch them to return a default.
+   - `set_recording(on)` starts or stops the application's own recorder at AOS and LOS.
+     `capabilities.recording` defaults to false, so a radio without a recorder leaves it
+     out. A radio with it false raises `NotImplementedError`; STAMS
+     only calls radios whose capability is true, and treats a `not supported` refusal
+     as no recorder rather than a failure.
    - A radio's `configure` never raises `NotImplementedError`. It does what the radio
      supports, such as switching satellite mode, and skips the rest: a radio without
      satellite mode sends nothing. A refusal or link fault from `configure` keeps
@@ -442,3 +454,65 @@ responses. Cover these cases:
 
 `tests/drivers/test_sim_radio.py` and `tests/drivers/test_sim_rotator.py` show the
 shape of the behavioral tests.
+
+## Telemetry sources
+
+A telemetry source delivers frames from an external decoder such as gr-satellites or
+Direwolf. Register one under the `stams.telemetry_sources` entry-point group:
+
+```toml
+[project.entry-points."stams.telemetry_sources"]
+my_decoder = "my_package.decoder:MyDecoderSource"
+```
+
+The class satisfies the runtime-checkable `TelemetrySource` protocol in
+`stams.telemetry.base`. It is built as `MyDecoderSource(name, settings)` with no other
+arguments, so any clock or sleep function must be a keyword-only argument with a default.
+
+- No I/O in `__init__`: the constructor only stores validated settings. `connect()`
+  opens the link.
+- `connect()` and `close()` have a timeout. `read()` may wait without limit, because
+  the supervisor cancels it to stop; do not wrap it in a timeout.
+- `read()` raises `ConnectionError` or `OSError` when the link ends. The supervisor then
+  reconnects with backoff, so `connect()` must forget any partial input from the
+  previous link.
+- `health()` is synchronous and returns cached state. `read()` does not set a fault when
+  the link ends; the supervisor does. A `last_value` the source reports, such as a count of
+  dropped frames, is appended to the supervisor's `<n> frames`.
+- `settings_model` is a pydantic model whose JSON schema the UI renders.
+
+`read()` returns a `RawFrame`: `raw` holds the frame's bytes exactly as the decoder
+produced them, and `received_at` is the decoder's own timestamp when it sent one,
+otherwise the time the source received the frame.
+
+### Built-in sources
+
+`kiss_tcp` connects to a decoder's KISS port (`host`, `port` 8100 by default, which is
+gr-satellites' default; Direwolf listens on 8001; `timeout_s` for connect and close).
+It decodes KISS framing with `stams.telemetry.kiss.KissDecoder`, which accepts bytes in
+any split. A timestamp frame (low nibble `0x9`) of eight big-endian bytes, milliseconds
+since the Unix epoch, gives the `received_at` of the data frame that follows it and of
+that frame only. A timestamp frame of any other length is ignored. A data frame is any
+command whose low nibble is `0x0`, so the port nibble, such as Direwolf's channel, is
+ignored. Every other command is skipped. A frame with an invalid escape is dropped and
+counted in `KissDecoder.dropped`, and so is a frame whose payload exceeds 65536 bytes,
+which is discarded up to the next frame end so a stalled decoder cannot grow memory.
+The first drop on a connection is logged as a warning and later ones at debug. `health()`
+reports `last_value` such as `1 dropped`, and the supervisor adds its own count of
+delivered frames, so the decoder's status reads `12 frames` or `12 frames, 1 dropped`.
+When the decoder closes the connection, `read()`
+raises `ConnectionError`.
+
+`sim` emits a frame every `interval_s` seconds (default 10) of `length` bytes (default
+32): `STAMS` and a six-digit frame counter, padded with zero bytes. It needs no decoder.
+
+### Testing a source
+
+Test against a fake decoder on a loopback socket, as for drivers.
+`tests/telemetry/fakes.py` has `FakeKissServer`: `send(data)` writes raw bytes to every
+client, `send_frame(payload, timestamp=...)` sends a KISS data frame, optionally
+preceded by a timestamp frame, `disconnect_clients()` closes every connection, and
+`connections` counts clients. Cover the constructor doing no I/O, frames split across
+reads, a closed link raising `ConnectionError`, a failed or timed-out connect setting a
+faulted `health()`, and `read()` being cancellable. `tests/telemetry/test_kiss_tcp.py`
+shows the shape.

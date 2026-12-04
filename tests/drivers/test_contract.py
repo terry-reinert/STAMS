@@ -13,6 +13,9 @@ from stams.drivers.radio import Radio
 from stams.drivers.rotator import Rotator
 from stams.drivers.sim_radio import SimRadio, SimRadioSettings
 from stams.drivers.sim_rotator import SimRotator, SimRotatorSettings
+from stams.telemetry.base import TelemetrySource
+from stams.telemetry.kiss_tcp import KissTcpSettings, KissTcpSource
+from stams.telemetry.sim import SimTelemetrySettings, SimTelemetrySource
 
 
 @pytest.fixture
@@ -48,7 +51,22 @@ def test_gs232_rotator_constructor_does_no_io(forbid_io):
     Gs232Rotator("rotator", Gs232Settings(port="/dev/ttyUSB0"))
 
 
-@pytest.mark.parametrize("protocol", [Radio, Rotator])
-@pytest.mark.parametrize("phrase", ["no I/O in __init__", "timeout", "CommandRejected", "health()"])
+def test_kiss_tcp_source_constructor_does_no_io(forbid_io):
+    KissTcpSource("decoder", KissTcpSettings())
+
+
+def test_sim_telemetry_source_constructor_does_no_io(forbid_io):
+    SimTelemetrySource("decoder", SimTelemetrySettings())
+
+
+_DRIVER_PHRASES = ["no I/O in __init__", "timeout", "CommandRejected", "health()"]
+_SOURCE_PHRASES = ["no I/O in __init__", "timeout", "ConnectionError", "health()"]
+
+
+@pytest.mark.parametrize(
+    ("protocol", "phrase"),
+    [(p, phrase) for p in (Radio, Rotator) for phrase in _DRIVER_PHRASES]
+    + [(TelemetrySource, phrase) for phrase in _SOURCE_PHRASES],
+)
 def test_protocol_docstrings_state_contract(protocol, phrase):
     assert phrase in (protocol.__doc__ or "")

@@ -76,6 +76,7 @@ class _ProfileTraits:
     ptt: bool
     sat_mode: bool
     subtone: bool
+    recording: bool
     extended: bool
     modes: tuple[Mode, ...]
     modes_from_wire: dict[str, Mode | None]
@@ -88,6 +89,7 @@ _PROFILES = {
         ptt=True,
         sat_mode=True,
         subtone=True,
+        recording=False,
         extended=True,
         modes=tuple(Mode),
         modes_from_wire=_MODES_FROM_WIRE,
@@ -97,6 +99,7 @@ _PROFILES = {
         ptt=False,
         sat_mode=False,
         subtone=False,
+        recording=True,
         extended=False,
         modes=_RECEIVER_MODES,
         modes_from_wire=_SDRPP_MODES_FROM_WIRE,
@@ -106,6 +109,7 @@ _PROFILES = {
         ptt=False,
         sat_mode=False,
         subtone=False,
+        recording=True,
         extended=False,
         modes=_RECEIVER_MODES,
         modes_from_wire=_GQRX_MODES_FROM_WIRE,
@@ -115,6 +119,7 @@ _PROFILES = {
         ptt=True,
         sat_mode=False,
         subtone=False,
+        recording=False,
         extended=True,
         modes=tuple(Mode),
         modes_from_wire=_MODES_FROM_WIRE,
@@ -179,6 +184,7 @@ class HamlibNetRadio:
             ptt=self._profile.ptt,
             vfo_readback=True,
             subtone=self._profile.subtone,
+            recording=self._profile.recording,
             modes=list(self._profile.modes),
             min_step_hz=1,
             coverage={role: list(self._ranges) for role in self._profile.roles},
@@ -395,6 +401,21 @@ class HamlibNetRadio:
             raise NotImplementedError(f"{self.name}: subtone not supported")
         tenths = 0 if hz is None else round(hz * 10)
         await self._guarded(lambda: self._request(self._uplink_vfo, "C", str(tenths)))
+
+    async def set_recording(self, on: bool) -> None:
+        """Start or stop the application's recorder with a bare ``AOS`` or ``LOS`` line.
+
+        Raises:
+            NotImplementedError: If the profile has no recorder; nothing is sent.
+            CommandRejected: If the application refuses the command.
+            OSError: If the reply is not a bare ``RPRT 0``.
+        """
+        if not self._profile.recording:
+            raise NotImplementedError(f"{self.name}: recording not supported")
+        command = "AOS" if on else "LOS"
+        lines = await self._guarded(lambda: self._client.request_lines(command, 1))
+        if lines:
+            raise OSError(f"{self.name}: unexpected reply {lines!r} to {command}")
 
     async def configure(self, assignment: RoleAssignment) -> None:
         """Turn satellite mode on for both roles and off for one, and record the uplink VFO.

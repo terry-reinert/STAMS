@@ -21,8 +21,13 @@ _COLUMNS = (
     "outcome_reason",
     "command_count",
     "retune_count",
+    "frames",
 )
-_SELECT_RECENT = f"SELECT {', '.join(_COLUMNS)} FROM passes ORDER BY id DESC LIMIT ?"
+_FRAME_COUNT = "(SELECT COUNT(*) FROM telemetry WHERE telemetry.pass_id = passes.id) AS frames"
+_SELECT_RECENT = (
+    f"SELECT {', '.join(c for c in _COLUMNS if c != 'frames')}, {_FRAME_COUNT} "
+    "FROM passes ORDER BY id DESC LIMIT ?"
+)
 
 
 class PassRecord(BaseModel):
@@ -43,6 +48,7 @@ class PassRecord(BaseModel):
         command_count: Rotator commands sent; None while the track runs.
         retune_count: Radio retunes sent; None while the track runs or when the pass
             tuned no radios.
+        frames: Telemetry frames stored for the pass.
     """
 
     id: int
@@ -57,6 +63,7 @@ class PassRecord(BaseModel):
     outcome_reason: str | None
     command_count: int | None
     retune_count: int | None
+    frames: int
 
 
 def _encode_time(value: datetime) -> str:

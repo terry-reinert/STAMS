@@ -121,6 +121,15 @@ class SourceConfig(_StrictModel):
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
+class DecoderConfig(_StrictModel):
+    """An external decoder STAMS receives telemetry frames from."""
+
+    name: str
+    driver: str
+    enabled: bool = True
+    settings: dict[str, Any] = Field(default_factory=dict)
+
+
 class SchedulerConfig(_StrictModel):
     """Pass scheduling behavior."""
 
@@ -266,6 +275,7 @@ class Settings(_StrictModel):
     roles: RolesConfig = Field(default_factory=RolesConfig)
     satellites: list[SatelliteConfig] = Field(default_factory=list)
     sources: list[SourceConfig] = Field(default_factory=list)
+    decoders: list[DecoderConfig] = Field(default_factory=list)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
     doppler: DopplerConfig = Field(default_factory=DopplerConfig)
@@ -428,3 +438,30 @@ def validate_drivers(
                 f"known: {sorted(registry)}",
             )
     _validate_references(settings)
+
+
+def validate_decoders(settings: Settings, sources: Mapping[str, type]) -> None:
+    """Check decoder names and drivers.
+
+    Each decoder's own ``settings`` are validated where its supervisor is built.
+
+    Args:
+        settings: Settings whose decoders are checked.
+        sources: Known telemetry source classes by driver name.
+
+    Raises:
+        ConfigError: A decoder name repeats, or a driver is not in ``sources``.
+    """
+    seen: set[str] = set()
+    for index, decoder in enumerate(settings.decoders):
+        if decoder.name in seen:
+            raise ConfigError.of(
+                f"decoders[{index}].name", f"duplicate decoder name {decoder.name!r}"
+            )
+        seen.add(decoder.name)
+        if decoder.driver not in sources:
+            raise ConfigError.of(
+                f"decoders[{index}].driver",
+                f"unknown telemetry driver {decoder.driver!r} for decoder {decoder.name!r}; "
+                f"known: {sorted(sources)}",
+            )

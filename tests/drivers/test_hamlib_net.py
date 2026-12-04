@@ -794,3 +794,42 @@ async def test_calls_before_connect_raise(server):
 def test_entry_point_registered():
     points = {ep.name: ep.value for ep in entry_points(group="stams.radios")}
     assert points["hamlib_net"] == "stams.drivers.hamlib_net:HamlibNetRadio"
+
+
+async def test_sdrpp_profile_sends_aos_and_los(server, make_radio):
+    server.replies.update({"AOS": OK, "LOS": OK})
+    radio = await make_radio(server, profile=HamlibProfile.SDRPP)
+    await radio.set_recording(True)
+    await radio.set_recording(False)
+    assert server.received == [b"AOS\n", b"LOS\n"]
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+def test_receiver_profiles_report_recording_capability(profile):
+    caps = HamlibNetRadio("sdr", HamlibNetSettings(profile=profile)).capabilities
+    assert caps.recording
+
+
+@pytest.mark.parametrize("profile", [HamlibProfile.HAMLIB, HamlibProfile.SDROXIDE])
+async def test_hamlib_profile_has_no_recorder(server, make_radio, profile):
+    radio = await make_radio(server, profile=profile)
+    assert not radio.capabilities.recording
+    with pytest.raises(NotImplementedError):
+        await radio.set_recording(True)
+    assert server.received == []
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_recording_refusal_is_rejected(server, make_radio, profile):
+    server.replies["AOS"] = "RPRT 1\n"
+    radio = await make_radio(server, profile=profile)
+    with pytest.raises(CommandRejected, match=r"RPRT 1\)"):
+        await radio.set_recording(True)
+    assert radio.health().state is DeviceState.CONNECTED
+
+
+async def test_recording_value_reply_is_link_fault(server, make_radio):
+    server.replies["AOS"] = "oops\n"
+    radio = await make_radio(server, profile=HamlibProfile.GQRX)
+    with pytest.raises(OSError, match="unexpected reply"):
+        await radio.set_recording(True)

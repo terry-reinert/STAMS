@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 
 import { get } from "@/api/client";
 import type { PassRecord } from "@/api/types";
+import { FrameList } from "@/components/log/FrameList";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -32,23 +34,63 @@ function outcomeClass(outcome: string | null): string {
   return outcome === "aborted" ? "text-fault" : "text-muted";
 }
 
-function PassRow({ pass }: { pass: PassRecord }) {
+const COLUMNS = 10;
+
+function FramesCell({
+  pass,
+  expanded,
+  onToggle,
+}: {
+  pass: PassRecord;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  if (pass.frames === 0) {
+    return <TableCell className="num">0</TableCell>;
+  }
   return (
-    <TableRow>
-      <TableCell className="num">
-        {formatUtcDate(pass.aos)} {formatUtcTime(pass.aos)}
-      </TableCell>
-      <TableCell>{pass.name}</TableCell>
-      <TableCell className="num text-muted" title={pass.transponder_uuid ?? undefined}>
-        {pass.transponder_uuid?.slice(0, UUID_CHARS)}
-      </TableCell>
-      <TableCell>{devicesText(pass.devices)}</TableCell>
-      <TableCell className="num">{formatDeg(pass.max_elevation_deg)}</TableCell>
-      <TableCell className={outcomeClass(pass.outcome)}>{pass.outcome ?? "running"}</TableCell>
-      <TableCell className="text-muted">{pass.outcome_reason}</TableCell>
-      <TableCell className="num">{pass.command_count}</TableCell>
-      <TableCell className="num">{pass.retune_count}</TableCell>
-    </TableRow>
+    <TableCell className="num">
+      <Button
+        size="xs"
+        variant="outline"
+        aria-expanded={expanded}
+        aria-label={`${expanded ? "Hide" : "Show"} ${pass.frames} ${pass.frames === 1 ? "frame" : "frames"} of ${pass.name}`}
+        onClick={onToggle}
+      >
+        {pass.frames}
+      </Button>
+    </TableCell>
+  );
+}
+
+function PassRow({ pass }: { pass: PassRecord }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <TableRow>
+        <TableCell className="num">
+          {formatUtcDate(pass.aos)} {formatUtcTime(pass.aos)}
+        </TableCell>
+        <TableCell>{pass.name}</TableCell>
+        <TableCell className="num text-muted" title={pass.transponder_uuid ?? undefined}>
+          {pass.transponder_uuid?.slice(0, UUID_CHARS)}
+        </TableCell>
+        <TableCell>{devicesText(pass.devices)}</TableCell>
+        <TableCell className="num">{formatDeg(pass.max_elevation_deg)}</TableCell>
+        <TableCell className={outcomeClass(pass.outcome)}>{pass.outcome ?? "running"}</TableCell>
+        <TableCell className="text-muted">{pass.outcome_reason}</TableCell>
+        <TableCell className="num">{pass.command_count}</TableCell>
+        <TableCell className="num">{pass.retune_count}</TableCell>
+        <FramesCell pass={pass} expanded={expanded} onToggle={() => setExpanded(!expanded)} />
+      </TableRow>
+      {expanded && (
+        <TableRow>
+          <TableCell colSpan={COLUMNS}>
+            <FrameList passId={pass.id} />
+          </TableCell>
+        </TableRow>
+      )}
+    </>
   );
 }
 
@@ -77,12 +119,13 @@ export function HistoryTable() {
             <TableHead>Reason</TableHead>
             <TableHead>Commands</TableHead>
             <TableHead>Retunes</TableHead>
+            <TableHead>Frames</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {passes?.length === 0 && (
             <TableRow>
-              <TableCell colSpan={9} className="text-muted">
+              <TableCell colSpan={COLUMNS} className="text-muted">
                 No passes recorded
               </TableCell>
             </TableRow>

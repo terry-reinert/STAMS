@@ -5,7 +5,7 @@ STAMS keeps everything in one data directory:
 | Path | Contents |
 | --- | --- |
 | `stams.toml` | Settings, described below |
-| `stams.db` | SQLite database of element sets, transponders, and source status |
+| `stams.db` | SQLite database of element sets, transponders, source status, pass history, and received telemetry frames |
 | `cache/` | Downloaded source files, one `<key>.txt` per feed |
 
 `stams serve` uses the default data directory unless you pass `--data-dir`:
@@ -53,6 +53,7 @@ Applying a change restarts only what the change touches:
 | --- | --- |
 | `[location]` | Pass prediction uses the new position |
 | `[[sources]]` | The source refresh loop is rebuilt with the new sources |
+| `[[decoders]]` | Only decoders whose table was added, removed, or changed reconnect; the others stay connected |
 | `[[devices]]` | Only devices whose table was added, removed, or changed reconnect; the others stay connected |
 | `[roles.preference]` | Used for the next role selection; no device reconnects |
 | `[tracker]` | Used from the next track; a running track keeps the values it started with |
@@ -394,6 +395,40 @@ One table per element or transponder source. A fresh install lists all five.
 See [data-sources.md](data-sources.md) for what each source fetches and how often.
 `GET /api/v1/schema/sources` returns the settings schema of every installed source.
 
+## `[[decoders]]`
+
+One table per external decoder, such as gr-satellites or Direwolf, that STAMS receives
+telemetry frames from. None are configured by default. Each frame is stored with the
+pass being tracked when it arrived, if any, and the history lists how many frames each
+pass collected.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | required | Unique name; stored with every frame the decoder delivers |
+| `driver` | required | Telemetry source plugin name |
+| `enabled` | `true` | Whether STAMS connects to the decoder |
+| `settings` | `{}` | Driver-specific settings table |
+
+| Driver | Settings and defaults |
+| --- | --- |
+| `kiss_tcp` | `host = "127.0.0.1"`, `port = 8100` (gr-satellites' `--kiss_server` default; Direwolf's KISS port is 8001), `timeout_s = 5.0` |
+| `sim` | `interval_s = 10.0`, `length = 32` |
+
+`GET /api/v1/schema/decoders` returns the settings schema of every installed driver.
+The Station page lists decoders in a table with an enable switch, test, edit, and remove
+actions, and an add dialog built from that schema; the Log page expands a pass's frame
+count into its stored frames.
+
+```toml
+[[decoders]]
+name = "gr-satellites"
+driver = "kiss_tcp"
+
+[decoders.settings]
+host = "127.0.0.1"
+port = 8100
+```
+
 ## `[scheduler]`
 
 | Key | Default | Meaning |
@@ -471,6 +506,31 @@ targets the forced pass. The same is `POST /api/v1/schedule/force` with `norad_i
 that is not trackable, already started, over, or already skipped for good. Forced marks
 are kept in memory only, so a restart clears them.
 
+## Telemetry
+
+Each enabled decoder is connected when the service starts and reconnected with backoff
+(1, 2, 5, 10, then 30 seconds) after its link ends or a connect fails. The delays keep
+growing across reconnects and start over from 1 second only once a frame has been read
+on a connection, so a peer that accepts and at once closes is retried as slowly as one
+that refuses. Every frame it delivers is stored
+in the `telemetry` table. A frame that arrives while a track is armed, prepositioning,
+tracking, or parking is filed with that pass and its satellite's catalog number; a frame
+at any other time is stored without a pass.
+
+Two events carry telemetry. `telemetry.frame` is published for every stored frame with
+the stored record, and is not kept in `GET /api/v1/events/recent`. `decoder.health` is
+published with the decoder's `name`, connection state, and message whenever the state
+changes. The count of frames received, with the count a decoder dropped as invalid, since the
+decoder was configured is shown by `GET /api/v1/decoders` and sent with no event.
+
+Stored frames are read with `GET /api/v1/telemetry?limit=50&pass_id=`, newest first:
+`limit` is 1 to 500 and `pass_id`, when given, is at least 1 and keeps only that pass's
+frames. `GET /api/v1/decoders` lists every decoder with its health, and
+`POST /api/v1/decoders/{name}/test` disconnects and reconnects one (404 for an unknown
+name; a disabled decoder stays disconnected). The command line equivalents are
+`stams telemetry [--limit N] [--pass-id ID]`, `stams decoders list`, and
+`stams decoders test NAME`. `stams demo` configures a `sim` decoder named `decoder`.
+
 ## `[tracker]`
 
 These settings are read once when a track starts. A change applies from the next
@@ -500,6 +560,12 @@ A dial frequency must be greater than 0 and, for a transponder with downlink edg
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
 answers 422 naming the field.
 
+When tracking begins at AOS, STAMS tells each selected radio whose application has a
+recorder to start recording, and tells it to stop when the pass ends or is stopped.
+Only the SDR++ and GQRX profiles of `hamlib_net` have one. Nothing is sent while the
+rotator is prepositioning, for a pass that never reaches AOS, or when `tuning` is
+`"off"`. A recorder command that fails is handled like any other radio failure.
+
 A radio that refuses or fails a command during a pass is logged, reported once per
 pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
 goes on with the other radios. A radio that reconnects during a pass, for example
@@ -510,7 +576,7 @@ other radio failure.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"`. With `"off"` STAMS leaves the radios alone during a pass: no role, mode, tone, or frequency commands are sent |
+| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"`. With `"off"` STAMS leaves the radios alone during a pass: no role, mode, tone, frequency, or recording commands are sent |
 | `master_dial` | `"downlink"` | Which link an operator's dial turn drives: `"downlink"`, `"uplink"`, or `"both"` |
 | `intent_threshold_hz` | `20` | Greater than 0. Smallest dial movement in hertz treated as an operator's intent to retune rather than drift |
 | `radio_retry_seconds` | `10.0` | Greater than 0. Seconds to wait before retrying a radio that refused or failed a command |

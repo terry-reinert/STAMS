@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { DeviceOut, StationEvent, TrackStatus } from "@/api/types";
-import { EMPTY_STATE, LOG_LIMIT, applyEvent, describeEvent } from "@/lib/events";
+import { EMPTY_STATE, FRAME_LIMIT, LOG_LIMIT, applyEvent, describeEvent } from "@/lib/events";
 import type { StationState } from "@/lib/events";
-import { scheduledPass } from "@/test/fixtures";
+import { decoder, frame, scheduledPass } from "@/test/fixtures";
 
 const TIME = "2026-12-03T17:40:10Z";
 
@@ -191,5 +191,51 @@ describe("describeEvent", () => {
     [event("pong"), "pong"],
   ])("describes %j as %s", (ev, expected) => {
     expect(describeEvent(ev)).toBe(expected);
+  });
+});
+
+describe("telemetry events", () => {
+  it("keeps frames newest last, capped at the frame limit", () => {
+    let state = EMPTY_STATE;
+    for (let id = 1; id <= FRAME_LIMIT + 5; id += 1) {
+      state = applyEvent(state, event("telemetry.frame", frame(id)));
+    }
+    expect(state.frames).toHaveLength(FRAME_LIMIT);
+    expect(state.frames[0]?.id).toBe(6);
+    expect(state.frames.at(-1)?.id).toBe(FRAME_LIMIT + 5);
+  });
+
+  it("ignores a frame it already holds", () => {
+    const once = applyEvent(EMPTY_STATE, event("telemetry.frame", frame(1)));
+    expect(applyEvent(once, event("telemetry.frame", frame(1))).frames).toHaveLength(1);
+  });
+
+  it("does not log a frame", () => {
+    expect(applyEvent(EMPTY_STATE, event("telemetry.frame", frame(1))).log).toEqual([]);
+  });
+
+  it("updates a decoder's health and logs it", () => {
+    const state: StationState = {
+      ...EMPTY_STATE,
+      decoders: { dec: decoder("dec", "connected") },
+    };
+    const next = applyEvent(
+      state,
+      event("decoder.health", {
+        name: "dec",
+        state: "faulted",
+        message: "no input",
+        since: TIME,
+        last_value: null,
+      }),
+    );
+    expect(next.decoders["dec"]?.health.state).toBe("faulted");
+    expect(next.decoders["dec"]?.config.name).toBe("dec");
+    expect(describeEvent(next.log[0] as StationEvent)).toBe("dec: faulted no input");
+  });
+
+  it("ignores health for an unknown decoder", () => {
+    const next = applyEvent(EMPTY_STATE, event("decoder.health", { name: "x", state: "faulted" }));
+    expect(next.decoders).toEqual({});
   });
 });

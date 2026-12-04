@@ -24,6 +24,7 @@ const TYPES = [
   "track.alert",
   "track.state",
   "device.health",
+  "decoder.health",
   "source.status",
   "catalog.updated",
   "settings.changed",

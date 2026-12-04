@@ -44,12 +44,14 @@ sources = typer.Typer(no_args_is_help=True, help="Inspect and control orbital da
 devices = typer.Typer(no_args_is_help=True, help="List and test radios and rotators.")
 rotor = typer.Typer(no_args_is_help=True, help="Point a rotator.")
 radio = typer.Typer(no_args_is_help=True, help="Tune a radio.")
+decoders = typer.Typer(no_args_is_help=True, help="List and test telemetry decoders.")
 app.add_typer(schedule, name="schedule")
 app.add_typer(sats, name="sats")
 app.add_typer(sources, name="sources")
 app.add_typer(devices, name="devices")
 app.add_typer(rotor, name="rotor")
 app.add_typer(radio, name="radio")
+app.add_typer(decoders, name="decoders")
 
 DataDirOption = Annotated[
     Path | None, typer.Option(help="Directory for the database and stams.toml.")
@@ -57,6 +59,8 @@ DataDirOption = Annotated[
 Norad = Annotated[int, typer.Argument(help="Satellite catalog number.")]
 DeviceName = Annotated[str, typer.Argument(help="Device name from `stams devices list`.")]
 SourceName = Annotated[str, typer.Argument(help="Source name from `stams sources status`.")]
+DecoderName = Annotated[str, typer.Argument(help="Decoder name from `stams decoders list`.")]
+FRAME_PREVIEW_BYTES = 16
 
 
 @dataclass(frozen=True)
@@ -316,6 +320,48 @@ def history(
     _emit(ctx, data, _render_history)
 
 
+def _hex_preview(raw_hex: str) -> str:
+    cut = FRAME_PREVIEW_BYTES * 2
+    return raw_hex[:cut] + ("…" if len(raw_hex) > cut else "")
+
+
+def _render_telemetry(data: list[dict[str, Any]]) -> None:
+    if not data:
+        typer.echo("No telemetry frames recorded.")
+        return
+    rows = [
+        [
+            datetime.fromisoformat(r["received_at"]).astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            "-" if r["norad_id"] is None else str(r["norad_id"]),
+            "-" if r["pass_id"] is None else str(r["pass_id"]),
+            r["source"],
+            str(r["length"]),
+            _hex_preview(r["raw_hex"]),
+        ]
+        for r in data
+    ]
+    columns = ["Received (UTC)", "Satellite", "Pass", "Decoder", "Bytes", "Hex"]
+    _print_table("Telemetry", columns, rows)
+
+
+@app.command()
+@_handled
+def telemetry(
+    ctx: typer.Context,
+    limit: Annotated[int, typer.Option(min=1, max=500, help="Most frames to show.")] = 50,
+    pass_id: Annotated[
+        int | None, typer.Option(min=1, help="Show only the frames of this pass id.")
+    ] = None,
+) -> None:
+    """List stored telemetry frames, newest first."""
+    params: dict[str, Any] = {"limit": limit}
+    if pass_id is not None:
+        params["pass_id"] = pass_id
+    with _api(ctx) as api:
+        data = api.get("/telemetry", **params)
+    _emit(ctx, data, _render_telemetry)
+
+
 def _utc(value: str) -> str:
     return datetime.fromisoformat(value).astimezone(UTC).strftime("%Y-%m-%d %H:%M")
 
@@ -540,6 +586,42 @@ def devices_test(ctx: typer.Context, name: DeviceName) -> None:
     with _api(ctx) as api:
         data = api.post(f"/devices/{name}/test")
     _emit(ctx, data, lambda d: typer.echo(f"{name}: {d['state']} {d['message']}".rstrip()))
+
+
+def _render_decoders(data: list[dict[str, Any]]) -> None:
+    rows = [
+        [
+            d["config"]["name"],
+            d["config"]["driver"],
+            _yes_no(d["config"]["enabled"]),
+            d["health"]["state"],
+            " ".join(filter(None, [d["health"]["message"], d["health"]["last_value"]])),
+        ]
+        for d in data
+    ]
+    _print_table("Decoders", ["Name", "Driver", "Enabled", "State", "Message"], rows)
+
+
+@decoders.command("list")
+@_handled
+def decoders_list(ctx: typer.Context) -> None:
+    """List telemetry decoders with their connection state."""
+    with _api(ctx) as api:
+        data = api.get("/decoders")
+    _emit(ctx, data, _render_decoders)
+
+
+@decoders.command("test")
+@_handled
+def decoders_test(ctx: typer.Context, name: DecoderName) -> None:
+    """Reconnect a decoder and show its health."""
+    with _api(ctx) as api:
+        data = api.post(f"/decoders/{name}/test")
+    _emit(
+        ctx,
+        data,
+        lambda d: typer.echo(f"{name}: {d['health']['state']} {d['health']['message']}".rstrip()),
+    )
 
 
 @rotor.command("pos")

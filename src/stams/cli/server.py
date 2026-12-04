@@ -19,6 +19,7 @@ from stams.catalog.omm import parse_omm_csv
 from stams.catalog.store import CatalogStore
 from stams.config import (
     DEFAULT_SOURCES,
+    DecoderConfig,
     DeviceConfig,
     Location,
     RolesConfig,
@@ -157,6 +158,7 @@ def demo_settings(norad_ids: list[int]) -> Settings:
             ),
             DeviceConfig(name="rotor", driver="sim", roles=[Role.ROTATOR]),
         ],
+        decoders=[DecoderConfig(name="decoder", driver="sim")],
         roles=RolesConfig(
             preference={
                 Role.UPLINK: ["vhf", "hf"],

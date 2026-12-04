@@ -60,6 +60,7 @@ class SimRadio:
             ptt=True,
             vfo_readback=True,
             subtone=True,
+            recording=True,
             modes=list(Mode),
             min_step_hz=1,
             coverage={Role.UPLINK: list(self._ranges), Role.DOWNLINK: list(self._ranges)},
@@ -132,6 +133,17 @@ class SimRadio:
         if not self.capabilities.subtone:
             raise NotImplementedError(f"{self.name}: subtone not supported")
         self.commands.append(f"set_subtone {hz}")
+
+    async def set_recording(self, on: bool) -> None:
+        """Record a recorder start or stop.
+
+        Raises:
+            NotImplementedError: If the capabilities do not include recording.
+        """
+        self._require_connected()
+        if not self.capabilities.recording:
+            raise NotImplementedError(f"{self.name}: recording not supported")
+        self.commands.append(f"recording {'on' if on else 'off'}")
 
     async def configure(self, assignment: RoleAssignment) -> None:
         """Record the role assignment for the next pass."""

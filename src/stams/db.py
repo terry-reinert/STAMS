@@ -52,10 +52,10 @@ SCHEMA: tuple[str, ...] = (
     """CREATE TABLE IF NOT EXISTS telemetry (
         id INTEGER PRIMARY KEY,
         pass_id INTEGER REFERENCES passes(id),
-        norad_id INTEGER NOT NULL,
+        norad_id INTEGER,
         source TEXT NOT NULL,
         received_at TEXT NOT NULL,
-        raw BLOB,
+        raw BLOB NOT NULL,
         decoded_json TEXT
     )""",
     "CREATE INDEX IF NOT EXISTS telemetry_pass_id ON telemetry (pass_id)",
@@ -68,6 +68,19 @@ SCHEMA: tuple[str, ...] = (
         data_json TEXT
     )""",
 )
+
+
+async def _rebuild_telemetry_if_legacy(db: aiosqlite.Connection) -> None:
+    """Drop a ``telemetry`` table that still has the unused first-draft definition.
+
+    That definition required ``norad_id``, which frames from a decoder do not carry
+    outside a pass. No version of STAMS has ever written to that table, so dropping
+    it loses nothing; the schema then creates the current one.
+    """
+    async with db.execute("PRAGMA table_info(telemetry)") as cursor:
+        columns = {row[1]: row[3] for row in await cursor.fetchall()}
+    if columns.get("norad_id") == 1:
+        await db.execute("DROP TABLE telemetry")
 
 
 async def open_db(path: Path) -> aiosqlite.Connection:
@@ -83,6 +96,7 @@ async def open_db(path: Path) -> aiosqlite.Connection:
     try:
         await db.execute("PRAGMA journal_mode=WAL")
         await db.execute("PRAGMA foreign_keys=ON")
+        await _rebuild_telemetry_if_legacy(db)
         for statement in SCHEMA:
             await db.execute(statement)
         await db.commit()

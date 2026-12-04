@@ -139,6 +139,30 @@ async def test_tick_at_a_full_queue_is_dropped() -> None:
     assert _drain(queue) == ["track.state"] * QUEUE_SIZE
 
 
+async def test_a_frame_flood_never_drops_a_state_event() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE * 2):
+        hub.publish({"type": "telemetry.frame", "data": {}})
+    hub.publish({"type": "track.state", "data": {}})
+    for _ in range(QUEUE_SIZE * 2):
+        hub.publish({"type": "telemetry.frame", "data": {}})
+    hub.publish({"type": "track.alert", "data": {}})
+    types = _drain(queue)
+    assert len(types) == QUEUE_SIZE
+    assert types.count("track.state") == 1
+    assert types.count("track.alert") == 1
+
+
+async def test_a_frame_is_dropped_when_the_queue_holds_only_other_events() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "track.state", "data": {}})
+    hub.publish({"type": "telemetry.frame", "data": {}})
+    assert _drain(queue) == ["track.state"] * QUEUE_SIZE
+
+
 async def test_evicted_ticks_are_counted_in_the_drop_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -309,6 +333,13 @@ async def test_recent_skips_track_ticks() -> None:
     hub.publish({"type": "track.tick", "data": {}})
     hub.publish({"type": "track.state", "data": {}})
     assert [e["type"] for e in hub.recent()] == ["track.state"]
+
+
+async def test_recent_skips_telemetry_frames() -> None:
+    hub = EventHub()
+    hub.publish({"type": "telemetry.frame", "data": {}})
+    hub.publish({"type": "decoder.health", "data": {}})
+    assert [e["type"] for e in hub.recent()] == ["decoder.health"]
 
 
 async def test_recent_route_limits_and_orders(api: httpx.AsyncClient, service: Service) -> None:

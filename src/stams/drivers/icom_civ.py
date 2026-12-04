@@ -179,6 +179,7 @@ class IcomCivRadio:
             ptt=True,
             vfo_readback=True,
             subtone=self._profile.subtone,
+            recording=False,
             modes=list(self._profile.modes),
             min_step_hz=1,
             coverage={role: list(self._ranges) for role in (Role.UPLINK, Role.DOWNLINK)},
@@ -469,6 +470,14 @@ class IcomCivRadio:
     async def set_ptt(self, on: bool) -> None:
         """Key or unkey the transmitter."""
         await self._guarded(lambda: self._send(_PTT, b"\x01" if on else b"\x00"))
+
+    async def set_recording(self, on: bool) -> None:
+        """Refuse: a CI-V radio has no recorder.
+
+        Raises:
+            NotImplementedError: Always.
+        """
+        raise NotImplementedError(f"{self.name}: recording not supported")
 
     async def set_subtone(self, hz: float | None) -> None:
         """Set the CTCSS tone on the uplink band and switch the tone encoder on.

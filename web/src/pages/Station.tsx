@@ -1,3 +1,4 @@
+import { DecodersTable } from "@/components/station/DecodersTable";
 import { DeviceTable } from "@/components/station/DeviceTable";
 import { LocationForm } from "@/components/station/LocationForm";
 import { ManualControl } from "@/components/station/ManualControl";
@@ -18,6 +19,7 @@ export function Station() {
         <LocationForm />
         <SourcesTable />
       </div>
+      <DecodersTable />
       <div className="grid gap-4 md:grid-cols-2">
         <PolicyForm />
         <ServerForm />

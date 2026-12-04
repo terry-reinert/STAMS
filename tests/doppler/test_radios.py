@@ -375,3 +375,71 @@ async def test_read_failure_names_the_radio_and_side(station, control):
         await control.read(Side.UPLINK)
     assert info.value.device == "rig"
     assert info.value.failed_sides == frozenset({Side.UPLINK})
+
+
+async def test_set_recording_reaches_only_recording_capable_radios(control, sims):
+    sims["sdr"].capabilities = sims["sdr"].capabilities.model_copy(update={"recording": False})
+    assert control.recording_devices == ["rig"]
+    await control.set_recording(True)
+    await control.set_recording(False)
+    assert sims["rig"].commands == ["recording on", "recording off"]
+    assert sims["sdr"].commands == []
+    assert sims["hf"].commands == []
+
+
+async def test_set_recording_limits_itself_to_the_devices_asked_for(control, sims):
+    assert control.recording_devices == ["rig", "sdr"]
+    await control.set_recording(True, ["sdr"])
+    assert sims["rig"].commands == []
+    assert sims["sdr"].commands == ["recording on"]
+
+
+async def test_set_recording_tries_every_radio_and_names_all_failures(control, sims):
+    async def refuse(on: bool) -> None:
+        raise CommandRejected(f"recording {on} refused")
+
+    async def broken(on: bool) -> None:
+        raise OSError("link down")
+
+    sims["rig"].set_recording = refuse
+    sims["sdr"].set_recording = broken
+    with pytest.raises(RadioError) as info:
+        await control.set_recording(True)
+    assert list(info.value.errors) == ["rig", "sdr"]
+    assert info.value.device == "rig"
+    assert isinstance(info.value.errors["sdr"], OSError)
+
+
+async def test_set_recording_tries_the_rest_after_a_failure(control, sims):
+    async def refuse(on: bool) -> None:
+        raise CommandRejected("refused")
+
+    sims["rig"].set_recording = refuse
+    with pytest.raises(RadioError):
+        await control.set_recording(True)
+    assert sims["sdr"].commands == ["recording on"]
+
+
+async def test_set_recording_ignores_unsupported(control, sims, station, caplog):
+    async def missing(on: bool) -> None:
+        raise NotImplementedError("rig: recording not supported")
+
+    sims["rig"].set_recording = missing
+    caplog.set_level(logging.DEBUG, logger="stams.doppler")
+    await control.set_recording(True)
+    assert "recording" in caplog.text
+    assert sims["sdr"].commands == ["recording on"]
+    assert station.supervisor("rig").health.state is DeviceState.CONNECTED
+
+
+async def test_set_recording_names_a_disconnected_radio_and_tries_the_rest(station, control, sims):
+    await station.supervisor("sdr").stop()
+    with pytest.raises(RadioError, match="sdr: device is disconnected") as info:
+        await control.set_recording(True)
+    assert list(info.value.errors) == ["sdr"]
+    assert sims["rig"].commands == ["recording on"]
+
+
+async def test_recording_devices_leave_out_a_radio_the_station_lost(control, station):
+    station.supervisor = lambda name: (_ for _ in ()).throw(KeyError(name))
+    assert control.recording_devices == []

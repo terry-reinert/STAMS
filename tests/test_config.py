@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from stams.config import (
     DeadbandBand,
+    DecoderConfig,
     DeviceConfig,
     DopplerConfig,
     MasterDial,
@@ -23,6 +24,7 @@ from stams.config import (
     default_settings,
     load_settings,
     save_settings,
+    validate_decoders,
 )
 from stams.drivers.radio import FrequencyRange, Mode, Role
 from stams.errors import ConfigError
@@ -492,3 +494,66 @@ def test_allowed_hosts_rejects_non_hostnames_naming_the_entry(entry: str) -> Non
 @pytest.mark.parametrize("entry", ["station", "Station.LAN", "station.lan.", "192.168.1.5", "::1"])
 def test_allowed_hosts_accepts_hostnames_and_addresses(entry: str) -> None:
     assert Settings.model_validate({"server": {"allowed_hosts": [entry]}})
+
+
+DECODERS_TOML = """
+[[decoders]]
+name = "gr-satellites"
+driver = "kiss_tcp"
+
+[decoders.settings]
+port = 8001
+"""
+
+
+def test_decoders_round_trip_through_toml(tmp_path: Path) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_text(DECODERS_TOML, encoding="utf-8")
+    loaded = load_settings(path)
+    assert loaded.decoders == [
+        DecoderConfig(name="gr-satellites", driver="kiss_tcp", settings={"port": 8001})
+    ]
+    target = tmp_path / "saved.toml"
+    save_settings(loaded, target)
+    assert load_settings(target) == loaded
+
+
+def test_decoders_default_to_none() -> None:
+    assert default_settings().decoders == []
+
+
+def test_validate_decoders_rejects_duplicate_names() -> None:
+    settings = Settings(
+        decoders=[
+            DecoderConfig(name="a", driver="sim"),
+            DecoderConfig(name="a", driver="sim"),
+        ]
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        validate_decoders(settings, {"sim": object})
+    assert excinfo.value.field == "decoders[1].name"
+
+
+def test_validate_decoders_rejects_unknown_driver() -> None:
+    settings = Settings(decoders=[DecoderConfig(name="a", driver="nope")])
+    with pytest.raises(ConfigError) as excinfo:
+        validate_decoders(settings, {"kiss_tcp": object, "sim": object})
+    assert excinfo.value.field == "decoders[0].driver"
+    assert "kiss_tcp" in excinfo.value.message
+    assert "sim" in excinfo.value.message
+
+
+def test_validate_decoders_accepts_known_drivers() -> None:
+    settings = Settings(decoders=[DecoderConfig(name="a", driver="sim")])
+    validate_decoders(settings, {"sim": object})
+
+
+def test_decoder_unknown_key_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "stams.toml"
+    path.write_text(
+        DECODERS_TOML.replace('driver = "kiss_tcp"', 'driver = "kiss_tcp"\ndriver_typo = "x"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(path)
+    assert excinfo.value.field == "decoders[0].driver_typo"

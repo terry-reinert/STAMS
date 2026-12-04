@@ -97,3 +97,16 @@ async def test_sim_radio_turn_dial_bypasses_coverage(radio):
 def test_sim_radio_coverage_lists_are_independent():
     caps = SimRadio("sim", SimRadioSettings()).capabilities
     assert caps.coverage[Role.UPLINK] is not caps.coverage[Role.DOWNLINK]
+
+
+async def test_sim_radio_records_recording(radio):
+    await radio.set_recording(True)
+    await radio.set_recording(False)
+    assert radio.commands == ["recording on", "recording off"]
+
+
+async def test_sim_radio_recording_requires_capability(radio):
+    radio.capabilities = radio.capabilities.model_copy(update={"recording": False})
+    with pytest.raises(NotImplementedError, match="recording not supported"):
+        await radio.set_recording(True)
+    assert radio.commands == []

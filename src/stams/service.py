@@ -44,6 +44,7 @@ from stams.sources.registry import (
     ELEMENT_SOURCES,
     RADIOS,
     ROTATORS,
+    TELEMETRY_SOURCES,
     TRANSPONDER_SOURCES,
     PluginNotFound,
     get_plugin,
@@ -51,6 +52,9 @@ from stams.sources.registry import (
     plugin_names,
 )
 from stams.station.station import Station
+from stams.telemetry.store import TelemetryRecord, TelemetryStore
+from stams.telemetry.supervisor import DecoderSupervisor
+from stams.telemetry.telemetry import DecoderOut, Telemetry, build_decoders
 from stams.tracker.history import PassHistory
 from stams.tracker.status import ACTIVE_STATES, TrackIdle, TrackOrigin, TrackStatus
 from stams.tracker.tracker import Tracker
@@ -180,11 +184,13 @@ class PreparedSettings:
         settings: The settings.
         station: Supervisors for every configured device, not connected.
         sources: Every enabled source, not running.
+        decoders: Supervisors for every configured decoder, not connected.
     """
 
     settings: Settings
     station: Station
     sources: list[ElementSource | TransponderSource]
+    decoders: list[DecoderSupervisor]
 
 
 def prepare_settings(settings: Settings, now: Callable[[], datetime]) -> PreparedSettings:
@@ -198,11 +204,12 @@ def prepare_settings(settings: Settings, now: Callable[[], datetime]) -> Prepare
         The settings with a station and sources built from them, none started.
 
     Raises:
-        ConfigError: A device or source is unknown, its settings fail validation, or a
-            device reference dangles.
+        ConfigError: A device, source, or decoder is unknown, its settings fail
+            validation, or a device reference dangles.
     """
     station = Station(lambda: settings, load_plugins(RADIOS), load_plugins(ROTATORS))
-    return PreparedSettings(settings, station, build_sources(settings, now))
+    decoders = build_decoders(settings, load_plugins(TELEMETRY_SOURCES))
+    return PreparedSettings(settings, station, build_sources(settings, now), decoders)
 
 
 def observer_for(location: Location | None) -> Observer | None:
@@ -269,6 +276,7 @@ class Service:
         self._history: PassHistory | None = None
         self._tracker: Tracker | None = None
         self._scheduler: Scheduler | None = None
+        self._telemetry: Telemetry | None = None
         self._refresh_task: asyncio.Task[None] | None = None
         self._watch_task: asyncio.Task[None] | None = None
         self._owns_client = False
@@ -289,7 +297,8 @@ class Service:
     async def start(self) -> None:
         """Load settings, open the databases, and start every part of the service.
 
-        The station, tracker, refresh loop, scheduler, and settings watcher are started.
+        The station, tracker, refresh loop, scheduler, decoders, and settings watcher are
+        started, the decoders after the scheduler.
 
         A WARNING is logged when the station location is not set.
 
@@ -305,6 +314,7 @@ class Service:
         try:
             self._load_settings()
             sources = build_sources(self.settings, self._now)
+            decoders = build_decoders(self.settings, load_plugins(TELEMETRY_SOURCES))
             self.observer = observer_for(self.settings.location)
             self._open_client()
             self._db = await open_db(self._data_dir / "stams.db")
@@ -316,6 +326,7 @@ class Service:
             await self._station.start()
             await self._start_tracker(self._station)
             self._start_scheduler()
+            await self._start_telemetry(decoders)
             self._watch_task = asyncio.create_task(self._watch_forever())
             self._started = True
         except BaseException:
@@ -344,6 +355,16 @@ class Service:
             monotonic=time.monotonic,
             sleep=self._tracker_sleep,
         )
+
+    async def _start_telemetry(self, decoders: list[DecoderSupervisor]) -> None:
+        """Run the decoders over the history connection, starting the enabled ones."""
+        assert self._history_db is not None
+        tracker = self.tracker
+        self._telemetry = Telemetry(
+            decoders, TelemetryStore(self._history_db), self.events, lambda: tracker.status
+        )
+        self._telemetry.on_health(self._publish_decoder_health)
+        await self._telemetry.start()
 
     def _start_scheduler(self) -> None:
         """Build the scheduler over the tracker and pass history, and start its loop."""
@@ -430,6 +451,17 @@ class Service:
         return self._scheduler
 
     @property
+    def telemetry(self) -> Telemetry:
+        """The telemetry decoders and frame filing.
+
+        Raises:
+            RuntimeError: The service has not been started.
+        """
+        if self._telemetry is None:
+            raise RuntimeError("service is not started; call start() first")
+        return self._telemetry
+
+    @property
     def history(self) -> PassHistory:
         """The record of tracked passes.
 
@@ -454,6 +486,10 @@ class Service:
         data = {"name": name, **health.model_dump(mode="json")}
         self.events.publish({"type": "device.health", "data": data})
 
+    def _publish_decoder_health(self, name: str, health: DeviceHealth) -> None:
+        data = {"name": name, **health.model_dump(mode="json")}
+        self.events.publish({"type": "decoder.health", "data": data})
+
     def _publish_status(self, status: SourceStatus, stored: int) -> None:
         self.events.publish({"type": "source.status", "data": status.model_dump(mode="json")})
         if stored > 0:
@@ -464,9 +500,10 @@ class Service:
                 self._scheduler.invalidate("catalog")
 
     async def stop(self) -> None:
-        """Stop the scheduler, tracker, refresh loop, and station, then close the databases.
+        """Stop the decoders, scheduler, tracker, loops, and station, then close the databases.
 
-        The scheduler stops first, so it cannot start a pass during shutdown. A running
+        The decoders stop first, so no frame is written once the databases close, then the
+        scheduler, so it cannot start a pass during shutdown. A running
         track is aborted with the reason ``service stopping``. Safe to call more than once.
         Waits for a settings update in progress to finish. An injected HTTP client is left
         open.
@@ -474,8 +511,11 @@ class Service:
         async with self._update_lock:
             self._started = False
             try:
-                await self._stop_scheduler()
-                await self._stop_tracker()
+                try:
+                    await self._stop_telemetry()
+                finally:
+                    await self._stop_scheduler()
+                    await self._stop_tracker()
             finally:
                 await self._stop_loops_and_station()
 
@@ -488,6 +528,11 @@ class Service:
         tracker, self._tracker = self._tracker, None
         if tracker is not None:
             await tracker.stop("service stopping")
+
+    async def _stop_telemetry(self) -> None:
+        telemetry, self._telemetry = self._telemetry, None
+        if telemetry is not None:
+            await telemetry.stop()
 
     async def _stop_loops_and_station(self) -> None:
         """Stop the watcher, refresh loop, and station, then close resources."""
@@ -652,9 +697,9 @@ class Service:
         ``location`` rebuilds the observer, ``sources`` rebuilds the refresh loop, and
         ``devices`` restarts only devices whose configuration differs, first stopping a
         running track that uses any of them: its rotator, uplink, downlink, or a
-        follower. ``location``, ``satellites``, and ``scheduler`` mark the scheduler's
-        predictions dirty. Every other section, ``roles`` included, is read live and needs
-        no restart.
+        follower. ``decoders`` restarts only decoders whose configuration differs.
+        ``location``, ``satellites``, and ``scheduler`` mark the scheduler's predictions
+        dirty. Every other section, ``roles`` included, is read live and needs no restart.
         """
         new = prepared.settings
         changed = changed_keys(self.settings, new)
@@ -667,6 +712,8 @@ class Service:
         if "devices" in changed:
             await self._release_replaced_devices(prepared.station)
             await self.station.replace_devices(prepared.station)
+        if "decoders" in changed:
+            await self.telemetry.replace_decoders(prepared.decoders)
         if self._scheduler is not None and {"location", "satellites", "scheduler"} & set(changed):
             self._scheduler.invalidate("settings")
         if changed:
@@ -716,6 +763,38 @@ class Service:
             await supervisor.stop()
             await supervisor.start()
             return supervisor.health
+
+    async def retest_decoder(self, name: str) -> DecoderOut:
+        """Disconnect and reconnect one decoder, serialized with settings updates.
+
+        A disabled decoder is not started; its disconnected ``disabled`` health is returned.
+
+        Args:
+            name: Configured decoder name.
+
+        Returns:
+            The decoder with its health once its first connect attempt has settled.
+
+        Raises:
+            KeyError: No decoder has that name.
+            RuntimeError: The service is not started.
+        """
+        async with self._update_lock:
+            self._require_started()
+            supervisor = self.telemetry.supervisor(name)
+            if supervisor.config.enabled:
+                await supervisor.restart(self.telemetry.on_frame)
+            return DecoderOut(config=supervisor.config, health=self.telemetry.health_of(supervisor))
+
+    def decoders(self) -> list[DecoderOut]:
+        """Every configured decoder with its connection health."""
+        return self.telemetry.statuses()
+
+    async def telemetry_frames(
+        self, limit: int = 50, pass_id: int | None = None
+    ) -> list[TelemetryRecord]:
+        """Return up to ``limit`` stored frames, newest first, optionally of one pass."""
+        return await self.telemetry.recent(limit, pass_id=pass_id)
 
     async def passes(self, horizon: timedelta | None = None) -> list[Pass]:
         """Predict passes of every enabled satellite that has elements.

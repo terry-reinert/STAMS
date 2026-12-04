@@ -9,6 +9,8 @@ import pytest
 
 from stams.db import open_db
 from stams.predict.passes import Pass
+from stams.telemetry.base import RawFrame
+from stams.telemetry.store import TelemetryStore
 from stams.tracker.history import PassHistory
 
 AOS = datetime(2026, 12, 1, 19, 51, 53, 500_000, tzinfo=UTC)
@@ -143,3 +145,18 @@ async def test_skip_records_a_skipped_row(db):
     assert record.id == row_id
     assert (record.outcome, record.outcome_reason) == ("skipped", "overlaps ISS (priority 2 > 0)")
     assert (record.devices, record.transponder_uuid, record.command_count) == ({}, None, 0)
+
+
+async def test_recent_counts_each_pass_frames(db):
+    history = PassHistory(db)
+    store = TelemetryStore(db)
+    with_frames = await history.start(make_pass(), {}, transponder_uuid=None)
+    without = await history.start(
+        make_pass(norad_id=7530, aos=AOS + timedelta(hours=2)), {}, transponder_uuid=None
+    )
+    for payload in (b"\x01", b"\x02"):
+        frame = RawFrame(received_at=AOS, raw=payload)
+        await store.add(frame, source="d", pass_id=with_frames, norad_id=25544)
+    await store.add(RawFrame(received_at=AOS, raw=b"\x03"), source="d", pass_id=None, norad_id=None)
+    counts = {record.id: record.frames for record in await history.recent()}
+    assert counts == {with_frames: 2, without: 0}

@@ -12,6 +12,7 @@ from stams.sources.registry import (
     ELEMENT_SOURCES,
     RADIOS,
     ROTATORS,
+    TELEMETRY_SOURCES,
     TRANSPONDER_SOURCES,
     load_plugins,
 )
@@ -70,3 +71,9 @@ async def source_schemas() -> dict[str, dict[str, Any]]:
         "element_sources": _schemas(ELEMENT_SOURCES),
         "transponder_sources": _schemas(TRANSPONDER_SOURCES),
     }
+
+
+@router.get("/schema/decoders")
+async def decoder_schemas() -> dict[str, dict[str, Any]]:
+    """Return the JSON schema of every telemetry decoder source's settings."""
+    return _schemas(TELEMETRY_SOURCES)

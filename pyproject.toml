@@ -78,6 +78,10 @@ satnogs_tle = "stams.sources.satnogs:SatnogsTleSource"
 je9pel = "stams.sources.je9pel:Je9pelSource"
 satnogs_transmitters = "stams.sources.satnogs:SatnogsTransmitterSource"
 
+[project.entry-points."stams.telemetry_sources"]
+kiss_tcp = "stams.telemetry.kiss_tcp:KissTcpSource"
+sim = "stams.telemetry.sim:SimTelemetrySource"
+
 [tool.mutmut]
 source_paths = ["src/stams/catalog/omm.py", "src/stams/station/roles.py"]
 pytest_add_cli_args_test_selection = ["tests/"]

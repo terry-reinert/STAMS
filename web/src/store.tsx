@@ -11,7 +11,15 @@ import {
 import type { ReactNode } from "react";
 
 import { get } from "@/api/client";
-import type { DeviceOut, Settings, SourceStatus, StationEvent, TrackStatus } from "@/api/types";
+import type {
+  DecoderOut,
+  DeviceOut,
+  Settings,
+  SourceStatus,
+  StationEvent,
+  TelemetryRecord,
+  TrackStatus,
+} from "@/api/types";
 import { EMPTY_STATE, applyEvent } from "@/lib/events";
 import type { StationState } from "@/lib/events";
 import { reportError } from "@/lib/toast";
@@ -21,12 +29,14 @@ type Action =
   | { type: "event"; event: StationEvent }
   | { type: "snapshot"; snapshot: Snapshot }
   | { type: "track"; track: TrackStatus }
-  | { type: "connected"; connected: boolean };
+  | { type: "connected"; connected: boolean }
+  | { type: "reconnected" };
 
 interface Snapshot {
   track: TrackStatus;
   devices: DeviceOut[];
   sources: SourceStatus[];
+  decoders: DecoderOut[];
   /** Events that arrived while the snapshot was requested, replayed onto it. */
   events: StationEvent[];
 }
@@ -35,7 +45,7 @@ function keyed<T>(items: T[], key: (item: T) => string): Record<string, T> {
   return Object.fromEntries(items.map((item) => [key(item), item]));
 }
 
-const byDeviceName = (device: DeviceOut): string => device.config.name;
+const byDeviceName = (device: DeviceOut | DecoderOut): string => device.config.name;
 
 /**
  * Replace the snapshot's parts of the state and replay the events that arrived meanwhile.
@@ -48,6 +58,7 @@ function applySnapshot(state: StationState, snapshot: Snapshot): StationState {
     track: snapshot.track,
     devices: keyed(snapshot.devices, byDeviceName),
     sources: keyed(snapshot.sources, (source) => source.name),
+    decoders: keyed(snapshot.decoders, byDeviceName),
   };
   const replayed = snapshot.events.reduce(applyEvent, fresh);
   return {
@@ -69,11 +80,16 @@ function reduce(state: StationState, action: Action): StationState {
       return { ...state, track: action.track };
     case "connected":
       return { ...state, connected: action.connected };
+    case "reconnected":
+      return { ...state, reconnects: state.reconnects + 1 };
   }
 }
 
-/** The station state without the track, which changes on every tick and has `useTrack`. */
-export type StationView = Omit<StationState, "track">;
+/**
+ * The station state without the track and the frames, which change often and have `useTrack`
+ * and `useFrames`.
+ */
+export type StationView = Omit<StationState, "track" | "frames">;
 
 interface StationContext {
   state: StationView;
@@ -88,6 +104,7 @@ interface StationContext {
 
 const Context = createContext<StationContext | null>(null);
 const TrackContext = createContext<TrackStatus | null | undefined>(undefined);
+const FramesContext = createContext<TelemetryRecord[] | undefined>(undefined);
 
 export function useStation(): StationContext {
   const value = use(Context);
@@ -106,13 +123,51 @@ export function useTrack(): TrackStatus | null {
   return value;
 }
 
-/** The state without the track, memoized so a track tick leaves it as it was. */
+/** The live telemetry frames, newest last. */
+export function useFrames(): TelemetryRecord[] {
+  const value = use(FramesContext);
+  if (value === undefined) {
+    throw new Error("useFrames must be used inside a StationProvider");
+  }
+  return value;
+}
+
+/** The state without the track and frames, memoized so a track tick leaves it as it was. */
 function useStationView(state: StationState): StationView {
-  const { devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected } =
-    state;
+  const {
+    devices,
+    sources,
+    decoders,
+    log,
+    catalogVersion,
+    settingsVersion,
+    scheduleVersion,
+    connected,
+    reconnects,
+  } = state;
   return useMemo(
-    () => ({ devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected }),
-    [devices, sources, log, catalogVersion, settingsVersion, scheduleVersion, connected],
+    () => ({
+      devices,
+      sources,
+      decoders,
+      log,
+      catalogVersion,
+      settingsVersion,
+      scheduleVersion,
+      connected,
+      reconnects,
+    }),
+    [
+      devices,
+      sources,
+      decoders,
+      log,
+      catalogVersion,
+      settingsVersion,
+      scheduleVersion,
+      connected,
+      reconnects,
+    ],
   );
 }
 
@@ -138,13 +193,14 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     const events: StationEvent[] = [];
     buffered.current = events;
     try {
-      const [track, devices, sources] = await Promise.all([
+      const [track, devices, sources, decoders] = await Promise.all([
         get<TrackStatus>("/track"),
         get<DeviceOut[]>("/devices"),
         get<SourceStatus[]>("/sources"),
+        get<DecoderOut[]>("/decoders"),
         reloadSettings(),
       ]);
-      dispatch({ type: "snapshot", snapshot: { track, devices, sources, events } });
+      dispatch({ type: "snapshot", snapshot: { track, devices, sources, decoders, events } });
       setSettled(true);
     } finally {
       buffered.current = null;
@@ -202,6 +258,9 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
         onStatus: (status) => {
           dispatch({ type: "connected", connected: status === "connected" });
           if (status === "connected") {
+            if (reconnected.current) {
+              dispatch({ type: "reconnected" });
+            }
             void loadRef.current(reconnected.current);
             reconnected.current = true;
           } else {
@@ -230,7 +289,9 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
 
   return (
     <Context value={value}>
-      <TrackContext value={state.track}>{children}</TrackContext>
+      <TrackContext value={state.track}>
+        <FramesContext value={state.frames}>{children}</FramesContext>
+      </TrackContext>
     </Context>
   );
 }
