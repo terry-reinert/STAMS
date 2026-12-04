@@ -34,8 +34,9 @@ readback the health `last_value` reads `az=<A> el=<E>`.
 function and answer `RPRT -11` or `RPRT -4`. The driver then sends `+P` to
 `home_az_deg` and `home_el_deg` instead, so capabilities report `has_park` true and
 parking works by one path or the other. The home position is in the device frame,
-sent without calibration offsets. A home outside the limits fails settings validation
-with a field error on the home setting.
+sent without calibration offsets. A home outside the limits fails validation when
+the device is configured, at startup or when settings change, with a field error on the
+home setting.
 
 Set the four limit settings to match the rotator and the daemon's model. The tracker
 plans each pass from them: it chooses an overlap path past north from `az_max_deg` and
@@ -202,7 +203,8 @@ The controller has no park command, so `park()` moves to `home_az_deg` and
 | `home_el_deg` | `0` | Elevation `park()` moves to, from 0 to `el_max_deg` |
 
 The home position is in the device frame, sent without calibration offsets. A home
-outside the limits fails settings validation with a field error on the home setting.
+outside the limits fails validation when the device is configured, at startup or when
+settings change, with a field error on the home setting.
 
 Use a stable port path such as `/dev/serial/by-id/usb-...` rather than `/dev/ttyUSB0`.
 USB serial adapters are numbered in the order they are found, so a `ttyUSB` number can

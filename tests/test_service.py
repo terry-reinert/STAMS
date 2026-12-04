@@ -336,6 +336,29 @@ async def test_update_settings_refuses_invalid_hand_edit(
         await service.stop()
 
 
+async def test_start_refuses_a_home_outside_the_rotator_limits(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(
+        LOCATED
+        + """
+[[devices]]
+name = "rot"
+driver = "gs232"
+roles = ["rotator"]
+
+[devices.settings]
+port = "/dev/null"
+az_max_deg = 360
+home_az_deg = 400
+"""
+    )
+    service = make_service(tmp_path, client)
+    with pytest.raises(ConfigError) as info:
+        await service.start()
+    assert info.value.field == "devices[0].settings.home_az_deg"
+
+
 async def test_start_twice_raises(tmp_path: Path, client: httpx.AsyncClient) -> None:
     service = make_service(tmp_path, client)
     await service.start()

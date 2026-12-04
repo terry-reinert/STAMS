@@ -261,7 +261,8 @@ Simulated rotator settings:
 backends, answers that it is unsupported, and the driver moves to `home_az_deg` and
 `home_el_deg` instead. The home position is in the device frame: it is sent as given,
 without the device's calibration offsets. A home outside the limits is rejected when
-settings load, as a field error on the home setting.
+the device is configured, at startup or when settings change, as a field error on the
+home setting.
 
 ```toml
 [[devices]]
@@ -288,8 +289,8 @@ port = 4533
 | `home_el_deg` | `0` | Elevation that `park` moves to, from 0 to `el_max_deg` |
 
 The home position is in the device frame: it is sent as given, without the device's
-calibration offsets. A home outside the limits is rejected when settings load, as a
-field error on the home setting.
+calibration offsets. A home outside the limits is rejected when the device is
+configured, at startup or when settings change, as a field error on the home setting.
 
 ```toml
 [[devices]]
