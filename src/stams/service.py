@@ -314,6 +314,7 @@ class Service:
         try:
             self._load_settings()
             sources = build_sources(self.settings, self._now)
+            decoders = build_decoders(self.settings, load_plugins(TELEMETRY_SOURCES))
             self.observer = observer_for(self.settings.location)
             self._open_client()
             self._db = await open_db(self._data_dir / "stams.db")
@@ -325,7 +326,7 @@ class Service:
             await self._station.start()
             await self._start_tracker(self._station)
             self._start_scheduler()
-            await self._start_telemetry()
+            await self._start_telemetry(decoders)
             self._watch_task = asyncio.create_task(self._watch_forever())
             self._started = True
         except BaseException:
@@ -355,11 +356,10 @@ class Service:
             sleep=self._tracker_sleep,
         )
 
-    async def _start_telemetry(self) -> None:
-        """Build the decoders over the history connection and start the enabled ones."""
+    async def _start_telemetry(self, decoders: list[DecoderSupervisor]) -> None:
+        """Run the decoders over the history connection, starting the enabled ones."""
         assert self._history_db is not None
         tracker = self.tracker
-        decoders = build_decoders(self.settings, load_plugins(TELEMETRY_SOURCES))
         self._telemetry = Telemetry(
             decoders, TelemetryStore(self._history_db), self.events, lambda: tracker.status
         )
@@ -511,9 +511,11 @@ class Service:
         async with self._update_lock:
             self._started = False
             try:
-                await self._stop_telemetry()
-                await self._stop_scheduler()
-                await self._stop_tracker()
+                try:
+                    await self._stop_telemetry()
+                finally:
+                    await self._stop_scheduler()
+                    await self._stop_tracker()
             finally:
                 await self._stop_loops_and_station()
 
@@ -695,9 +697,9 @@ class Service:
         ``location`` rebuilds the observer, ``sources`` rebuilds the refresh loop, and
         ``devices`` restarts only devices whose configuration differs, first stopping a
         running track that uses any of them: its rotator, uplink, downlink, or a
-        follower. ``location``, ``satellites``, and ``scheduler`` mark the scheduler's
-        predictions dirty. Every other section, ``roles`` included, is read live and needs
-        no restart.
+        follower. ``decoders`` restarts only decoders whose configuration differs.
+        ``location``, ``satellites``, and ``scheduler`` mark the scheduler's predictions
+        dirty. Every other section, ``roles`` included, is read live and needs no restart.
         """
         new = prepared.settings
         changed = changed_keys(self.settings, new)
@@ -762,7 +764,7 @@ class Service:
             await supervisor.start()
             return supervisor.health
 
-    async def retest_decoder(self, name: str) -> DeviceHealth:
+    async def retest_decoder(self, name: str) -> DecoderOut:
         """Disconnect and reconnect one decoder, serialized with settings updates.
 
         A disabled decoder is not started; its disconnected ``disabled`` health is returned.
@@ -771,7 +773,7 @@ class Service:
             name: Configured decoder name.
 
         Returns:
-            The decoder's health once its first connect attempt has settled.
+            The decoder with its health once its first connect attempt has settled.
 
         Raises:
             KeyError: No decoder has that name.
@@ -782,7 +784,7 @@ class Service:
             supervisor = self.telemetry.supervisor(name)
             if supervisor.config.enabled:
                 await supervisor.restart(self.telemetry.on_frame)
-            return self.telemetry.health_of(supervisor)
+            return DecoderOut(config=supervisor.config, health=self.telemetry.health_of(supervisor))
 
     def decoders(self) -> list[DecoderOut]:
         """Every configured decoder with its connection health."""

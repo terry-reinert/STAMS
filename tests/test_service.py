@@ -34,6 +34,7 @@ from stams.scheduler.scheduler import Scheduler, ScheduleRejected
 from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES, TRANSPONDER_SOURCES
+from stams.telemetry.supervisor import DecoderSupervisor
 from stams.tracker.history import PassHistory, PassRecord
 from stams.tracker.status import TrackBusy, TrackIdle, TrackOrigin, TrackState, TrackStatus
 from tests.catalog.test_store import make_transponder
@@ -1741,9 +1742,10 @@ async def test_invalid_decoder_settings_are_refused_before_saving(with_decoders:
 
 async def test_retest_decoder_reconnects(with_decoders: Service) -> None:
     service = with_decoders
-    health = await service.retest_decoder("d1")
-    assert health.state.value == "connected"
-    off = await service.retest_decoder("off")
+    decoder = await service.retest_decoder("d1")
+    assert decoder.config.name == "d1"
+    assert decoder.health.state.value == "connected"
+    off = (await service.retest_decoder("off")).health
     assert (off.state.value, off.message) == ("disconnected", "disabled")
     with pytest.raises(KeyError):
         await service.retest_decoder("nope")
@@ -1756,7 +1758,7 @@ async def test_retest_decoder_reports_a_failed_connect(with_decoders: Service) -
         port = probe.getsockname()[1]
     refused = {"name": "kiss", "driver": "kiss_tcp", "settings": {"port": port}}
     await service.update_settings({"decoders": [refused]})
-    health = await service.retest_decoder("kiss")
+    health = (await service.retest_decoder("kiss")).health
     assert health.state.value == "faulted"
     assert health.message
 
@@ -1771,9 +1773,9 @@ async def test_decoders_start_after_the_scheduler(
         order.append("scheduler")
         real_scheduler(self)
 
-    async def telemetry(self: Service) -> None:
+    async def telemetry(self: Service, decoders: list[DecoderSupervisor]) -> None:
         order.append("telemetry")
-        await real_telemetry(self)
+        await real_telemetry(self, decoders)
 
     monkeypatch.setattr(Service, "_start_scheduler", scheduler)
     monkeypatch.setattr(Service, "_start_telemetry", telemetry)
@@ -1781,6 +1783,48 @@ async def test_decoders_start_after_the_scheduler(
     await service.start()
     await service.stop()
     assert order == ["scheduler", "telemetry"]
+
+
+async def test_an_invalid_decoder_table_fails_start_before_devices_connect(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[str] = []
+    monkeypatch.setattr(Service, "_build_station", lambda self: built.append("station"))
+    bad = '\n[[decoders]]\nname = "k"\ndriver = "kiss_tcp"\n[decoders.settings]\nport = "x"\n'
+    (tmp_path / "stams.toml").write_text(LOCATED + bad)
+    service = make_service(tmp_path, client)
+    with pytest.raises(ConfigError) as err:
+        await service.start()
+    assert err.value.errors[0].field == "decoders[0].settings.port"
+    assert built == []
+    assert not service.started
+
+
+async def test_a_telemetry_stop_failure_still_stops_the_tracker_and_scheduler(
+    with_decoders: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = with_decoders
+    tracker, scheduler = service.tracker, service.scheduler
+    stopped: list[str] = []
+    real_tracker, real_scheduler = tracker.stop, scheduler.stop
+
+    async def fail() -> None:
+        raise RuntimeError("decoders stuck")
+
+    async def tracker_stop(reason: str = "") -> None:
+        stopped.append("tracker")
+        await real_tracker(reason)
+
+    async def scheduler_stop() -> None:
+        stopped.append("scheduler")
+        await real_scheduler()
+
+    monkeypatch.setattr(service.telemetry, "stop", fail)
+    monkeypatch.setattr(tracker, "stop", tracker_stop)
+    monkeypatch.setattr(scheduler, "stop", scheduler_stop)
+    with pytest.raises(RuntimeError, match="decoders stuck"):
+        await service.stop()
+    assert stopped == ["scheduler", "tracker"]
 
 
 async def test_a_tracker_stop_failure_still_stops_decoders(
@@ -1843,6 +1887,32 @@ async def test_decoder_reconnects_mid_pass_and_frames_keep_filing(
     finally:
         if service is not None:
             await service.stop()
+        await server.stop()
+
+
+async def test_a_dropped_frame_shows_in_the_decoder_status(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    server = FakeKissServer()
+    await server.start()
+    kiss = {
+        "name": "kiss",
+        "driver": "kiss_tcp",
+        "settings": {"host": "127.0.0.1", "port": server.port},
+    }
+    (tmp_path / "stams.toml").write_text(DECODERS)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        await service.update_settings({"decoders": [kiss]})
+        await server.wait_for_clients(1)
+        await server.send(b"\xc0\x00A\xdbZ\xc0")
+        await server.send_frame(b"ok")
+        await wait_frames(service, 1)
+        (decoder,) = service.decoders()
+        assert decoder.health.last_value == "1 frames, 1 dropped"
+    finally:
+        await service.stop()
         await server.stop()
 
 

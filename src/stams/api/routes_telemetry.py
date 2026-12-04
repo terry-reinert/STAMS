@@ -34,7 +34,6 @@ async def list_decoders(service: ServiceDep) -> list[DecoderOut]:
 async def test_decoder(service: ServiceDep, name: str) -> DecoderOut:
     """Disconnect and reconnect one decoder, then report its health."""
     try:
-        await service.retest_decoder(name)
+        return await service.retest_decoder(name)
     except KeyError as err:
         raise HTTPException(status_code=404, detail=str(err.args[0])) from err
-    return next(d for d in service.decoders() if d.config.name == name)
