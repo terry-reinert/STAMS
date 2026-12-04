@@ -505,3 +505,35 @@ async def test_statuses_report_no_interval_for_a_source_no_longer_configured(
     assert [(s.name, s.interval_s) for s in await make_loop([], store, fetcher).statuses()] == [
         ("old", None)
     ]
+
+
+class CancelDroppingSource(FakeElementSource):
+    """Replaces the cancellation of its fetch with an error, as a task group can."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.entered = asyncio.Event()
+
+    async def fetch(self, fetcher: PoliteFetcher) -> tuple[list[ElementSet], ParseReport]:
+        self.entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise ExceptionGroup("connect failed", [RuntimeError("refused")]) from None
+        raise AssertionError("unreachable")
+
+
+async def test_run_forever_stops_when_a_fetch_swallows_its_cancellation(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    dropper, later = CancelDroppingSource("dropper"), FakeElementSource("later")
+    task = asyncio.create_task(make_loop([dropper, later], store, fetcher).run_forever())
+    try:
+        await dropper.entered.wait()
+        task.cancel()
+        await asyncio.wait({task}, timeout=5)
+        assert task.cancelled()
+        assert later.calls == 0
+    finally:
+        task.cancel()
+        await asyncio.wait({task}, timeout=1)
