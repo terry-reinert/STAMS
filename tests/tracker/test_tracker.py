@@ -1,6 +1,7 @@
 """Tests for the pass tracker state machine."""
 
 import asyncio
+import sqlite3
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -830,3 +831,42 @@ async def test_pass_sampling_runs_off_the_event_loop(rig, satellite, p, monkeypa
     await rig.tracker.start(satellite, p)
     assert len(threads) == 2
     assert threading.main_thread() not in threads
+
+
+async def fail_history_write(*_: Any) -> None:
+    raise sqlite3.OperationalError("disk I/O error")
+
+
+async def test_stop_halts_the_rotator_when_the_history_write_fails(rig, satellite, p):
+    await rig.to_prepositioning(satellite, p)
+    rig.clock.advance(5)
+    rig.history.finish = fail_history_write
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        await rig.tracker.stop()
+    position = await rig.sim.get_position()
+    assert position.azimuth_deg == pytest.approx(30)
+    assert rig.sim.target == position
+    assert rig.tracker.status.state is TrackState.ABORTED
+
+
+@pytest.mark.parametrize("driver_cls", [Garbled])
+async def test_failed_run_halts_the_rotator_when_the_history_write_fails(rig, satellite, p):
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 1:
+            rig.clock.set(p.aos - LEAD)
+        elif len(sleeps) == 2:
+            rig.clock.advance(5)
+        else:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    rig.history.finish = fail_history_write
+    tracker = rig.make(sleep=fake_sleep)
+    await tracker.start(satellite, p)
+    await rig.events.until(TrackState.ABORTED)
+    position = await SimRotator.get_position(rig.sim)
+    assert position.azimuth_deg == pytest.approx(30)
+    assert rig.sim.target == position

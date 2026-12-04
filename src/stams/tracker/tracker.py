@@ -151,8 +151,7 @@ class Tracker:
         async with self._lock:
             await self._end_task()
             if self._state in ACTIVE_STATES:
-                await self._finish(TrackState.ABORTED, reason)
-                await self._halt_rotator()
+                await self._abort(reason)
 
     async def preposition(self, satellite: Satellite, p: Pass) -> AzEl:
         """Point the satellite's rotator where a pass will rise, without tracking it.
@@ -206,8 +205,7 @@ class Tracker:
                 await self.tick()
         except Exception as err:
             if self._state in ACTIVE_STATES:
-                await self._finish(TrackState.ABORTED, str(err) or type(err).__name__)
-                await self._halt_rotator()
+                await self._abort(str(err) or type(err).__name__)
             raise
 
     async def _end_task(self) -> None:
@@ -219,6 +217,14 @@ class Tracker:
         if self._sleeping:
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+    async def _abort(self, reason: str) -> None:
+        """Halt the rotator, then record the track as aborted.
+
+        The halt comes first so a failing history write cannot leave the rotator moving.
+        """
+        await self._halt_rotator()
+        await self._finish(TrackState.ABORTED, reason)
 
     async def _halt_rotator(self) -> None:
         """Stop the track's rotator, logging rather than raising when it cannot be reached."""
@@ -313,8 +319,7 @@ class Tracker:
         try:
             await action()
         except CommandRejected as err:
-            await self._halt_rotator()
-            await self._finish(TrackState.ABORTED, str(err))
+            await self._abort(str(err))
             return False
         except _DEVICE_ERRORS as err:
             _log.warning("%s: rotator call failed: %r", control.name, err)
