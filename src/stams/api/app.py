@@ -145,13 +145,14 @@ def _narrow_422_in_openapi(app: FastAPI) -> None:
     generate = app.openapi
 
     def openapi() -> dict[str, Any]:
-        if app.openapi_schema is None:
-            schema = generate()
+        narrowed = app.openapi_schema is not None
+        schema = generate()
+        if not narrowed:
             for operations in schema["paths"].values():
                 for operation in operations.values():
                     if "parameters" not in operation and "requestBody" not in operation:
                         operation["responses"].pop("422", None)
-        return generate()
+        return schema
 
     app.openapi = openapi
 

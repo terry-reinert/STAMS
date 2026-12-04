@@ -51,3 +51,4 @@ def test_openapi_documents_422_only_on_routes_that_take_input(service: Service) 
     paths = create_app(service).openapi()["paths"]
     assert "422" not in paths["/api/v1/settings"]["get"]["responses"]
     assert "422" in paths["/api/v1/settings"]["patch"]["responses"]
+    assert "422" in paths["/api/v1/devices/{name}"]["delete"]["responses"]
