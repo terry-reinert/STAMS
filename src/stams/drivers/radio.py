@@ -141,8 +141,8 @@ class Radio(Protocol):
         """Tune the VFO to ``hz``."""
         ...
 
-    async def get_mode(self, vfo: Vfo) -> Mode:
-        """Return the VFO operating mode."""
+    async def get_mode(self, vfo: Vfo) -> Mode | None:
+        """Return the VFO operating mode, or ``None`` when the radio reports one STAMS lacks."""
         ...
 
     async def set_mode(self, vfo: Vfo, mode: Mode) -> None:

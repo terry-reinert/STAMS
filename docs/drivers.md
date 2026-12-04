@@ -142,8 +142,21 @@ link error code. A value line where `RPRT` was expected is a link fault.
 Modes go out as `USB`, `LSB`, `CW`, `CWR`, `FM`, `AM`, and `PKTUSB` for data, with
 passbands of 2400 Hz for SSB, 500 Hz for CW, 15000 Hz for FM, 6000 Hz for AM, and
 3000 Hz for data. Reported modes map back through the same names, with `PKTUSB`,
-`PKTLSB`, and `PKTFM` all read as data. An unknown mode name, such as `WFM`, raises
+`PKTLSB`, and `PKTFM` all read as data. A mode name the profile does not know raises
 `CommandRejected`, and a reply with no frequency or mode is a link fault.
+
+The `sdrpp` and `gqrx` profiles also read the receiver's own modes. `get_mode` returns
+the nearest STAMS mode, or `None` when there is none:
+
+| Profile | Reported mode | `get_mode` |
+| --- | --- | --- |
+| `sdrpp` | `WFM` | `fm` |
+| `sdrpp` | `DSB`, `RAW` | `None` |
+| `gqrx` | `WFM`, `WFM_ST` | `fm` |
+| `gqrx` | `AMS` | `am` |
+| `gqrx` | `CWL` | `cwr` |
+| `gqrx` | `CWU` | `cw` |
+| `gqrx` | `RAW` | `None` |
 
 A frequency outside `coverage_mhz` raises `CommandRejected` before anything is
 written. After each frequency set or readback, the health `last_value` reads
