@@ -418,3 +418,25 @@ async def test_selection_for_an_unknown_transponder_is_404(api: httpx.AsyncClien
     response = await api.get("/roles/selection/25544", params={"transponder": "nope"})
     assert response.status_code == 404
     assert "nope" in response.json()["detail"]
+
+
+HAND_ADDED_DEVICE = '\n[[devices]]\nname = "hand"\ndriver = "sim"\nroles = ["downlink"]\n'
+
+
+async def test_patch_finds_a_hand_added_device_before_the_watcher_applies_it(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    service.settings_path.write_text(service.settings_path.read_text() + HAND_ADDED_DEVICE)
+    response = await api.patch("/devices/hand", json={"roles": ["uplink"]})
+    assert response.status_code == 200, response.json()
+    assert load_settings(service.settings_path).devices[-1].roles == [Role.UPLINK]
+    assert service.station.supervisor("hand").config.roles == [Role.UPLINK]
+
+
+async def test_delete_finds_a_hand_added_device_before_the_watcher_applies_it(
+    api: httpx.AsyncClient, service: Service
+) -> None:
+    service.settings_path.write_text(service.settings_path.read_text() + HAND_ADDED_DEVICE)
+    assert (await api.delete("/devices/hand")).status_code == 204
+    assert [d.name for d in load_settings(service.settings_path).devices] == ["radio", "rot"]
+    assert [d.name for d in service.station.devices] == ["radio", "rot"]
