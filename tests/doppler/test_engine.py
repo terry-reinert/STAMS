@@ -281,6 +281,43 @@ def test_uplink_only_never_sends_downlink():
     assert sends == [(False, True)] * 4
 
 
+def test_uplink_only_follows_a_hand_tuned_downlink():
+    ctl = _fm(DopplerConfig(tuning=TuningMode.UPLINK_ONLY))
+    hand = to_radio_downlink(436_795_000, RR)
+    first = ctl.tick(RR, down_readback=hand, up_readback=None)
+    ctl.sent(first)
+    assert first.intent is None
+    assert not first.send_down
+
+    still = ctl.tick(RR, down_readback=hand, up_readback=None)
+    ctl.sent(still)
+    assert still.intent is None
+
+    d = ctl.tick(RR, down_readback=hand + 5000, up_readback=None)
+    assert d.intent is Side.DOWNLINK
+    assert d.f_down_sat == from_radio_downlink(hand + 5000, RR)
+    assert d.f_down_sat != 436_795_000
+    assert d.send_up
+    assert not d.send_down
+
+
+def test_downlink_only_follows_a_hand_tuned_uplink():
+    config = DopplerConfig(tuning=TuningMode.DOWNLINK_ONLY, master_dial=MasterDial.UPLINK)
+    ctl = DopplerController(LINEAR, config, down_mode=Mode.USB, up_mode=Mode.LSB)
+    hand = to_radio_uplink(432_150_000, RR)
+    first = ctl.tick(RR, down_readback=None, up_readback=hand)
+    ctl.sent(first)
+    assert first.intent is None
+    assert not first.send_up
+
+    d = ctl.tick(RR, down_readback=None, up_readback=hand + 1000)
+    assert d.intent is Side.UPLINK
+    assert d.f_down_sat == LINEAR.downlink_for(from_radio_uplink(hand + 1000, RR))
+    assert d.f_down_sat == 145_949_000
+    assert d.send_down
+    assert not d.send_up
+
+
 def test_transponder_threshold_overrides_mode_group():
     ctl = _fm(threshold=30)
     first = _first(ctl, -7000.0)
@@ -314,17 +351,22 @@ def test_beacon_has_no_uplink():
 
 
 @given(
-    st.lists(st.floats(-8000, 8000, allow_nan=False, allow_infinity=False), min_size=3, max_size=60)
+    st.lists(
+        st.floats(-8000, 8000, allow_nan=False, allow_infinity=False), min_size=3, max_size=60
+    ),
+    st.sampled_from(TuningMode),
 )
-def test_pure_doppler_motion_never_triggers_intent(rates):
-    ctl = _fm(DopplerConfig(master_dial=MasterDial.BOTH))
+def test_pure_doppler_motion_never_triggers_intent(rates, tuning):
+    ctl = _fm(DopplerConfig(tuning=tuning, master_dial=MasterDial.BOTH))
     first = _first(ctl, rates[0])
     assert first.f_up_radio is not None
     last_down, last_up, last_rr = first.f_down_radio, first.f_up_radio, rates[0]
     for rr in rates[1:]:
         down_shift = to_radio_downlink(436_795_000, rr) - to_radio_downlink(436_795_000, last_rr)
         up_shift = to_radio_uplink(145_850_000, rr) - to_radio_uplink(145_850_000, last_rr)
-        d = ctl.tick(rr, down_readback=last_down + down_shift, up_readback=last_up + up_shift)
+        down_readback = last_down + down_shift if first.send_down else last_down
+        up_readback = last_up + up_shift if first.send_up else last_up
+        d = ctl.tick(rr, down_readback=down_readback, up_readback=up_readback)
         assert d.intent is None
         assert d.f_down_sat == 436_795_000
         ctl.sent(d)

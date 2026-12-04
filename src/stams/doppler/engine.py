@@ -75,8 +75,13 @@ class _Link:
     def record(self, value: int) -> None:
         self.previous, self.current = self.current, value
 
+    def seed(self, readback: int | None) -> None:
+        """Take a readback as the known radio frequency when none is known yet."""
+        if self.current is None and readback is not None:
+            self.current = readback
+
     def dial_move(self, readback: int | None, drift: int, threshold: int) -> int:
-        """Return how far a readback is from every expected value, or 0 within threshold.
+        """Return the distance from a readback to the nearest expected value, or 0 within threshold.
 
         The expected values are the latest frequency, that frequency moved by the
         Doppler drift since the last tick, and the frequency before it, which a
@@ -212,8 +217,16 @@ class DopplerController:
         """Detect a dial turn, move ``f_down_sat`` to follow it, and return its side.
 
         A side's readback becomes that side's known radio frequency, so a turn is
-        reported once and is not written back to the radio that reported it.
+        reported once and is not written back to the radio that reported it. A side
+        the tuning mode never sends takes its first readback as its known frequency,
+        so turns on a hand-tuned radio are still followed.
         """
+        if self._config.tuning is TuningMode.OFF:
+            return None
+        if self._config.tuning not in _SENDS_DOWN:
+            self._down.seed(down_readback)
+        if self._config.tuning not in _SENDS_UP:
+            self._up.seed(up_readback)
         side = self._turned_side(range_rate_m_s, down_readback, up_readback)
         if side is Side.DOWNLINK and down_readback is not None:
             radio = down_readback - self.calibration.down_hz
@@ -230,7 +243,7 @@ class DopplerController:
     ) -> Side | None:
         """Return the side the master dial setting lets drive, that moved the most."""
         last_rr = self._last_rr
-        if self._config.tuning is TuningMode.OFF or last_rr is None:
+        if last_rr is None:
             return None
         threshold = self._config.intent_threshold_hz
         moves: dict[Side, int] = {}
