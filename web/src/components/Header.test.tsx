@@ -37,6 +37,28 @@ it("renders one dot per device with its state", async () => {
 
 it("shows LINK LOST until the socket connects", async () => {
   await mount({}, false);
+  expect(await screen.findByText("LINK LOST")).toBeInTheDocument();
+});
+
+it("shows neither LINK LOST nor location unset before the first snapshot lands", async () => {
+  const fetchMock = stubSnapshot({});
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  const releases: Array<() => void> = [];
+  const gate = new Promise<void>((resolve) => releases.push(resolve));
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    gate.then(() => answer(path, init)),
+  );
+  render(
+    <MemoryRouter>
+      <StationProvider connect={fakeConnector().connect}>
+        <Header />
+      </StationProvider>
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText("LINK LOST")).not.toBeInTheDocument();
+  expect(screen.queryByText("location unset")).not.toBeInTheDocument();
+  releases.forEach((release) => release());
+  expect(await screen.findByText("location unset")).toBeInTheDocument();
   expect(screen.getByText("LINK LOST")).toBeInTheDocument();
 });
 

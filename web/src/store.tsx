@@ -43,6 +43,8 @@ function reduce(state: StationState, action: Action): StationState {
 
 interface StationContext {
   state: StationState;
+  /** False until the first snapshot has landed. */
+  loaded: boolean;
   settings: Settings | null;
   refresh: () => Promise<void>;
   /** Replace the track status with an API reply that no event announces. */
@@ -68,6 +70,7 @@ interface ProviderProps {
 export function StationProvider({ children, connect = connectEvents }: ProviderProps) {
   const [state, dispatch] = useReducer(reduce, EMPTY_STATE);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   const reloadSettings = useCallback(async () => {
     setSettings(await get<Settings>("/settings"));
@@ -81,6 +84,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
       reloadSettings(),
     ]);
     dispatch({ type: "snapshot", track, devices, sources });
+    setLoaded(true);
   }, [reloadSettings]);
 
   const setTrack = useCallback((track: TrackStatus) => dispatch({ type: "track", track }), []);
@@ -118,6 +122,8 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
   }, [state.settingsVersion, reloadSettings]);
 
   return (
-    <Context value={{ state, settings, refresh, setTrack, reloadSettings }}>{children}</Context>
+    <Context value={{ state, loaded, settings, refresh, setTrack, reloadSettings }}>
+      {children}
+    </Context>
   );
 }
