@@ -360,7 +360,8 @@ downlink role.
      it is, and tunes the radio anyway.
 4. **`health()` is synchronous and returns cached state.** Update the cached
    `DeviceHealth` as `connect()`, `close()`, and calls succeed or fail. `health()`
-   never touches the link.
+   never touches the link. The API and UI report the supervisor's connection state,
+   not `driver.health()`.
 5. **`capabilities` may depend on settings.** Build it in `__init__` from the
    settings, for example coverage ranges or whether a park command is enabled.
 6. **`settings_model` is a pydantic model.** Its JSON schema is served at the driver
@@ -377,6 +378,9 @@ and classifies what they raise.
 | `CommandRejected` | Re-raised to the caller. The device stays connected. |
 | `NotImplementedError` | Re-raised as `CommandRejected("<name>: not supported")`. The device stays connected. |
 | Anything else | The device is marked faulted, closed, and reconnected with backoff. |
+
+While the device is not connected, the supervisor raises `DeviceUnavailable` without
+touching the driver, and the API answers 409. Drivers never raise it themselves.
 
 Anything else includes bugs in your driver, so a stray `KeyError` reconnects the
 device. Validate input and raise `CommandRejected` before touching the link.

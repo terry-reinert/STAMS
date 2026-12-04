@@ -84,7 +84,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
 - `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall, with the radio step after the rotator step while prepositioning and tracking; `set_dial` and `set_calibration` for the running track, and `require_tuning` checking there is one to tune and its pass is not over; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues and keeping the last 500 (never `track.tick`) for `recent`
-- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, and the single-page-app fallback serving the web build's files and answering `index.html` for any other non-`/api` path
+- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, an OpenAPI document that lists a 422 only on routes with parameters or a body, and the single-page-app fallback serving the web build's files and answering `index.html` for any other non-`/api` path
 - `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
 - `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
 - `src/stams/api/routes_catalog.py` satellite and pass routes, and `GET /passes/{norad_id}/path` sampling a pass's look angles
