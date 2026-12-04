@@ -18,6 +18,7 @@ from stams.telemetry.supervisor import DecoderSupervisor
 
 class FakeSettings(BaseModel):
     connect_failures: int = 0
+    timeout_s: float = 5.0
 
 
 class ScriptedSource:
@@ -184,6 +185,66 @@ async def test_restart_reports_a_faulted_first_connect() -> None:
     await sup.restart(rec.on_frame)
     try:
         assert (sup.health.state, sup.health.message) == (DeviceState.FAULTED, "link down")
+    finally:
+        await sup.stop()
+
+
+async def test_health_states_across_a_read_fault_have_no_duplicates() -> None:
+    async def sleep(delay: float) -> None:
+        await asyncio.sleep(0)
+
+    sup = make([b"a", ConnectionResetError("gone"), b"b"], sleep=sleep)
+    rec = Recorder()
+    sup.on_health(rec.on_health)
+    sup.start(rec.on_frame)
+    try:
+        await wait_for(lambda: len(rec.frames) == 2)
+        assert rec.states == [
+            DeviceState.CONNECTING,
+            DeviceState.CONNECTED,
+            DeviceState.FAULTED,
+            DeviceState.CONNECTING,
+            DeviceState.CONNECTED,
+        ]
+    finally:
+        await sup.stop()
+
+
+async def test_a_non_os_error_from_read_faults_and_reconnects(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def sleep(delay: float) -> None:
+        await asyncio.sleep(0)
+
+    sup = make([ValueError("garbled"), b"b"], sleep=sleep)
+    rec = Recorder()
+    sup.on_health(rec.on_health)
+    with caplog.at_level(logging.ERROR, logger="stams.telemetry"):
+        sup.start(rec.on_frame)
+        try:
+            await wait_for(lambda: len(rec.frames) == 1)
+        finally:
+            await sup.stop()
+    assert DeviceState.FAULTED in rec.states
+    assert "garbled" in caplog.text
+
+
+async def test_restart_returns_when_the_first_connect_does_not_settle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("stams.telemetry.supervisor.RESTART_MARGIN_S", 0.0)
+    config = DecoderConfig(name="dec", driver="fake", settings={"timeout_s": 0.05})
+    ScriptedSource.initial = []
+    sup = DecoderSupervisor(config, ScriptedSource, index=0)
+
+    async def hang() -> None:
+        await asyncio.Event().wait()
+
+    source_of(sup).connect = hang
+    async with asyncio.timeout(2):
+        await sup.restart(Recorder().on_frame)
+    try:
+        assert sup.health.state is DeviceState.CONNECTING
     finally:
         await sup.stop()
 

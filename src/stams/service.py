@@ -297,7 +297,8 @@ class Service:
     async def start(self) -> None:
         """Load settings, open the databases, and start every part of the service.
 
-        The station, tracker, refresh loop, scheduler, and settings watcher are started.
+        The station, tracker, refresh loop, scheduler, decoders, and settings watcher are
+        started, the decoders after the scheduler.
 
         A WARNING is logged when the station location is not set.
 
@@ -323,8 +324,8 @@ class Service:
             self._station = self._build_station()
             await self._station.start()
             await self._start_tracker(self._station)
-            await self._start_telemetry()
             self._start_scheduler()
+            await self._start_telemetry()
             self._watch_task = asyncio.create_task(self._watch_forever())
             self._started = True
         except BaseException:
@@ -499,9 +500,10 @@ class Service:
                 self._scheduler.invalidate("catalog")
 
     async def stop(self) -> None:
-        """Stop the scheduler, tracker, refresh loop, and station, then close the databases.
+        """Stop the decoders, scheduler, tracker, loops, and station, then close the databases.
 
-        The scheduler stops first, so it cannot start a pass during shutdown. A running
+        The decoders stop first, so no frame is written once the databases close, then the
+        scheduler, so it cannot start a pass during shutdown. A running
         track is aborted with the reason ``service stopping``. Safe to call more than once.
         Waits for a settings update in progress to finish. An injected HTTP client is left
         open.
@@ -509,9 +511,9 @@ class Service:
         async with self._update_lock:
             self._started = False
             try:
+                await self._stop_telemetry()
                 await self._stop_scheduler()
                 await self._stop_tracker()
-                await self._stop_telemetry()
             finally:
                 await self._stop_loops_and_station()
 

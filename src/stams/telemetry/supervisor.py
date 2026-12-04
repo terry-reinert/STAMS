@@ -15,6 +15,8 @@ from stams.telemetry.base import RawFrame, TelemetrySource
 _log = logging.getLogger("stams.telemetry")
 
 DEFAULT_BACKOFF_S: tuple[float, ...] = (1, 2, 5, 10, 30)
+DEFAULT_CONNECT_TIMEOUT_S = 5.0
+RESTART_MARGIN_S = 1.0
 
 FrameCallback = Callable[[str, RawFrame], Awaitable[None]]
 HealthCallback = Callable[[str, DeviceHealth], None]
@@ -52,6 +54,7 @@ class DecoderSupervisor:
             raise ConfigError.from_validation(err, prefix=f"decoders[{index}].settings") from err
         self.config = config
         self.source: TelemetrySource = source_cls(config.name, settings)
+        self._connect_timeout_s = float(getattr(settings, "timeout_s", DEFAULT_CONNECT_TIMEOUT_S))
         self._backoff_s = tuple(DEFAULT_BACKOFF_S if backoff_s is None else backoff_s)
         self._sleep = sleep
         self._callbacks: list[HealthCallback] = []
@@ -77,6 +80,8 @@ class DecoderSupervisor:
     def _set_state(
         self, state: DeviceState, message: str = "", *, last_value: str | None = None
     ) -> None:
+        if state is self._health.state and state is not DeviceState.FAULTED:
+            return
         self._health = DeviceHealth(state=state, message=message, last_value=last_value)
         for callback in self._callbacks:
             try:
@@ -107,16 +112,21 @@ class DecoderSupervisor:
                 _log.error("%s: decoder loop failed: %r", self.name, outcome)
         await self._close()
         self._set_state(DeviceState.DISCONNECTED)
+        self._settled.set()
 
     async def restart(self, on_frame: FrameCallback) -> None:
         """Stop the decoder, start it again, and wait for its first connect attempt.
 
-        Returns once the attempt has ended connected or faulted; a faulted decoder keeps
-        retrying in the background.
+        Returns once the attempt has ended connected or faulted, or when the source's
+        connect timeout plus a second has passed; a faulted decoder keeps retrying in the
+        background. Callers read ``health`` for the outcome.
         """
         await self.stop()
         self.start(on_frame)
-        await self._settled.wait()
+        try:
+            await asyncio.wait_for(self._settled.wait(), self._connect_timeout_s + RESTART_MARGIN_S)
+        except TimeoutError:
+            _log.warning("%s: first connect attempt has not settled", self.name)
 
     async def _close(self) -> None:
         try:
@@ -131,7 +141,9 @@ class DecoderSupervisor:
             first = False
             try:
                 await self._read_forever(on_frame)
-            except (ConnectionError, OSError) as err:
+            except Exception as err:
+                if not isinstance(err, ConnectionError | OSError):
+                    _log.exception("%s: reading failed", self.name)
                 self._set_state(DeviceState.FAULTED, str(err) or type(err).__name__)
                 await self._close()
 

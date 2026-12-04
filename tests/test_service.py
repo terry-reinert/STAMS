@@ -1761,6 +1761,43 @@ async def test_retest_decoder_reports_a_failed_connect(with_decoders: Service) -
     assert health.message
 
 
+async def test_decoders_start_after_the_scheduler(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+    real_scheduler, real_telemetry = Service._start_scheduler, Service._start_telemetry
+
+    def scheduler(self: Service) -> None:
+        order.append("scheduler")
+        real_scheduler(self)
+
+    async def telemetry(self: Service) -> None:
+        order.append("telemetry")
+        await real_telemetry(self)
+
+    monkeypatch.setattr(Service, "_start_scheduler", scheduler)
+    monkeypatch.setattr(Service, "_start_telemetry", telemetry)
+    service = make_service(tmp_path, client)
+    await service.start()
+    await service.stop()
+    assert order == ["scheduler", "telemetry"]
+
+
+async def test_a_tracker_stop_failure_still_stops_decoders(
+    with_decoders: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = with_decoders
+    decoders = list(service.telemetry.decoders)
+
+    async def fail(reason: str = "") -> None:
+        raise RuntimeError("tracker stuck")
+
+    monkeypatch.setattr(service.tracker, "stop", fail)
+    with pytest.raises(RuntimeError, match="tracker stuck"):
+        await service.stop()
+    assert all(d.health.state.value == "disconnected" for d in decoders)
+
+
 async def test_stop_stops_decoders(tmp_path: Path, client: httpx.AsyncClient) -> None:
     (tmp_path / "stams.toml").write_text(DECODERS)
     service = make_service(tmp_path, client)
