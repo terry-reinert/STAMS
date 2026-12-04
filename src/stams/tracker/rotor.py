@@ -90,8 +90,9 @@ class RotatorControl:
         )
 
     async def stop(self) -> None:
-        """Halt the rotator where it points."""
+        """Halt the rotator where it points and forget the last command."""
         await self._supervisor.call(lambda device: device.stop())
+        self.commanded = None
 
     async def park(self) -> None:
         """Drive the rotator to its home position."""

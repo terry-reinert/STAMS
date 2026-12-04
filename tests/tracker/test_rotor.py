@@ -5,6 +5,7 @@ import pytest
 from stams.config import DeadbandBand, DeviceConfig, TrackerConfig
 from stams.drivers.health import DeviceState
 from stams.drivers.rotator import AzEl
+from stams.drivers.sim_radio import SimRadio
 from stams.drivers.sim_rotator import SimRotator
 from stams.drivers.sim_rotator import SimRotatorSettings as Settings
 from stams.station.supervisor import DeviceSupervisor
@@ -35,26 +36,35 @@ def _reset_clock():
     CLOCK.now = 1000.0
 
 
-async def build(tracker: TrackerConfig | None = None, az=2.0, el=-1.0, sleep=None):
-    config = DeviceConfig(
-        name="rot", driver="sim", roles=["rotator"], az_offset_deg=az, el_offset_deg=el
+def rotor_config() -> DeviceConfig:
+    return DeviceConfig(
+        name="rot", driver="sim", roles=["rotator"], az_offset_deg=2.0, el_offset_deg=-1.0
     )
-    kwargs = {} if sleep is None else {"sleep": sleep}
-    supervisor = DeviceSupervisor(config, ClockedSim, index=0, **kwargs)
-    await supervisor.start()
-    control = RotatorControl(supervisor, config, tracker or TrackerConfig())
-    return control, supervisor
 
 
 @pytest.fixture
-async def stack():
-    control, supervisor = await build()
-    yield control, supervisor
-    await supervisor.stop()
+async def make_stack():
+    supervisors: list[DeviceSupervisor] = []
+
+    async def build(tracker: TrackerConfig | None = None):
+        config = rotor_config()
+        supervisor = DeviceSupervisor(config, ClockedSim, index=0)
+        supervisors.append(supervisor)
+        await supervisor.start()
+        return RotatorControl(supervisor, config, tracker or TrackerConfig()), supervisor
+
+    yield build
+    for supervisor in supervisors:
+        await supervisor.stop()
+
+
+@pytest.fixture
+async def stack(make_stack):
+    return await make_stack()
 
 
 def target_of(supervisor) -> AzEl:
-    return supervisor.device._target
+    return supervisor.device.target
 
 
 async def test_offsets_apply_out_and_in(stack):
@@ -75,24 +85,36 @@ async def test_offset_cannot_push_past_the_stop(stack):
 
 
 async def test_deadband_suppresses_small_changes(stack):
-    control, _ = stack
+    control, supervisor = stack
     assert await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)
+    sent = target_of(supervisor)
     assert not await control.command(AzEl(azimuth_deg=101.5, elevation_deg=10.5), 10)
+    assert target_of(supervisor) == sent
     assert await control.command(AzEl(azimuth_deg=102.5, elevation_deg=10), 10)
+    assert target_of(supervisor) == AzEl(azimuth_deg=104.5, elevation_deg=9)
     assert control.command_count == 2
 
 
-async def test_deadband_uses_elevation_band():
+async def test_one_axis_beyond_the_band_sends(stack):
+    control, supervisor = stack
+    await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)
+    assert await control.command(AzEl(azimuth_deg=100.5, elevation_deg=12.5), 10)
+    assert target_of(supervisor) == AzEl(azimuth_deg=102.5, elevation_deg=11.5)
+    assert control.command_count == 2
+
+
+async def test_deadband_uses_elevation_band(make_stack):
     tracker = TrackerConfig(
         deadband_deg=2.0, deadband_bands=[DeadbandBand(min_elevation_deg=45, deadband_deg=1.0)]
     )
-    control, supervisor = await build(tracker)
+    control, supervisor = await make_stack(tracker)
     assert await control.command(AzEl(azimuth_deg=100, elevation_deg=60), 60)
     assert await control.command(AzEl(azimuth_deg=101.5, elevation_deg=60), 60)
+    sent = target_of(supervisor)
     assert not await control.command(AzEl(azimuth_deg=102, elevation_deg=60), 60)
     assert not await control.command(AzEl(azimuth_deg=103.4, elevation_deg=60), 10)
+    assert target_of(supervisor) == sent
     assert control.command_count == 2
-    await supervisor.stop()
 
 
 async def test_force_ignores_deadband(stack):
@@ -110,8 +132,37 @@ async def test_stop_holds_position_and_park_drives_home(stack):
     CLOCK.advance(100)
     assert (await control.readback()).azimuth_deg == pytest.approx(30 - 2)
     await control.park()
-    CLOCK.advance(1000)
     assert target_of(supervisor) == AzEl(azimuth_deg=0, elevation_deg=0)
+    assert control.commanded is None
+
+
+async def test_command_after_stop_sends_even_within_the_old_deadband(stack):
+    control, supervisor = stack
+    await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)
+    await control.stop()
+    assert control.commanded is None
+    assert await control.command(AzEl(azimuth_deg=100.5, elevation_deg=10), 10)
+    assert target_of(supervisor) == AzEl(azimuth_deg=102.5, elevation_deg=9)
+
+
+async def test_fault_forgets_the_last_command(stack):
+    control, _ = stack
+    await control.command(AzEl(azimuth_deg=100, elevation_deg=10), 10)
+    await control.fault("stalled")
+    assert control.commanded is None
+
+
+async def test_lower_stops_clamp_both_axes(stack):
+    control, supervisor = stack
+    await control.force(AzEl(azimuth_deg=-1, elevation_deg=-0.5))
+    assert target_of(supervisor) == AzEl(azimuth_deg=1, elevation_deg=0)
+
+
+async def test_rejects_a_device_that_is_not_a_rotator():
+    config = DeviceConfig(name="rig", driver="sim", roles=["rotator"])
+    supervisor = DeviceSupervisor(config, SimRadio, index=0)
+    with pytest.raises(TypeError, match="not a rotator"):
+        RotatorControl(supervisor, config, TrackerConfig())
 
 
 async def test_name_and_caps(stack):

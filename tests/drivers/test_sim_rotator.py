@@ -114,3 +114,8 @@ async def test_sim_rotator_backward_clock_does_not_double_count(rotator, clock):
     assert (await rotator.get_position()).azimuth_deg == pytest.approx(0)
     clock.now = 1000.0
     assert (await rotator.get_position()).azimuth_deg == pytest.approx(0)
+
+
+async def test_sim_rotator_target_reports_last_commanded_position(rotator):
+    await rotator.set_position(AzEl(azimuth_deg=500, elevation_deg=20))
+    assert rotator.target == AzEl(azimuth_deg=450, elevation_deg=20)
