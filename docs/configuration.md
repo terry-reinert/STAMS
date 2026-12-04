@@ -198,8 +198,8 @@ A downlink receiver that is not the primary downlink is tuned as a follower.
 | `filter` | `1` | IF filter, `1`, `2`, or `3`, sent with every mode change |
 
 The model sets coverage: `ic9100` covers 1.8 to 54, 144 to 148, and 430 to 450 MHz and
-transmits and receives at once in satellite mode; `ic7410` and `generic` cover 1.8 to
-54 MHz. Narrow it further with `coverage`. See `docs/drivers.md` for the frames each
+transmits and receives at once in satellite mode; `ic7410` covers 1.8 to 54 MHz, and
+`generic` covers 0.1 to 60 MHz and has no data mode. Narrow it further with `coverage`. See `docs/drivers.md` for the frames each
 call sends.
 
 An IC-9100 holding both roles, receiving on MAIN and transmitting on SUB in satellite

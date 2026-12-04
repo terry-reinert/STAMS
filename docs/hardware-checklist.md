@@ -179,7 +179,27 @@ Expected: the MAIN display moves to 145.900 MHz and the SUB display to 435.300 M
 the radio's dial still tunes MAIN afterwards. If the wrong band moves, stop here and
 recheck the menu settings.
 
-### 4. Track an FM satellite
+### 4. Confirm the transmit band, then key up
+
+Do this before any other key-up. Connect a dummy load to the SUB band's antenna
+connector, or set the radio to its lowest power.
+
+1. Turn satellite mode on at the radio, as STAMS does for a pass that uses both bands.
+2. Confirm the TX indicator sits on the SUB band, not on MAIN. STAMS receives on MAIN
+   and transmits on SUB; if the indicator is on MAIN, stop here.
+3. With `ptt_policy = "manual"` in `stams.toml`, key up briefly through the API and
+   unkey at once, watching the SUB band's power meter:
+
+```sh
+curl -X POST http://127.0.0.1:8730/api/v1/devices/ic9100/ptt -H 'content-type: application/json' -d '{"on": true}'
+curl -X POST http://127.0.0.1:8730/api/v1/devices/ic9100/ptt -H 'content-type: application/json' -d '{"on": false}'
+```
+
+Expected: the radio transmits on SUB at low power or into the dummy load, and stops on
+the second command. Set `ptt_policy` back to `"never"` unless the station is meant to
+key up.
+
+### 5. Track an FM satellite
 
 Start one pass of an FM satellite with `stams track <NORAD>`, then run `stams status`
 several times during the pass.

@@ -1,6 +1,7 @@
 """Tests for the icom_civ radio driver, against a byte-exact fake CI-V rig on loopback."""
 
 import logging
+import time
 from importlib.metadata import entry_points
 
 import pytest
@@ -27,14 +28,6 @@ READ_FREQ = bytes.fromhex("FEFE7CE003FD")
 READ_MODE = bytes.fromhex("FEFE7CE004FD")
 
 
-class Sleeps:
-    def __init__(self) -> None:
-        self.calls: list[float] = []
-
-    async def __call__(self, seconds: float) -> None:
-        self.calls.append(seconds)
-
-
 @pytest.fixture
 async def make_rig():
     rigs: list[FakeCivRig] = []
@@ -56,24 +49,18 @@ async def rig(make_rig):
 
 
 @pytest.fixture
-def sleeps() -> Sleeps:
-    return Sleeps()
-
-
-@pytest.fixture
-async def make_radio(sleeps):
+async def make_radio():
     radios: list[IcomCivRadio] = []
 
     async def make(
         rig: FakeCivRig, *, connect: bool = True, timeout_s: float = 0.2, **overrides
     ) -> IcomCivRadio:
         settings = IcomCivSettings(port=rig.url, timeout_s=timeout_s, **overrides)
-        radio = IcomCivRadio("rig", settings, sleep=sleeps)
+        radio = IcomCivRadio("rig", settings)
         radios.append(radio)
         if connect:
             await radio.connect()
             rig.received.clear()
-            sleeps.calls.clear()
         return radio
 
     yield make
@@ -141,8 +128,14 @@ def test_ic9100_capabilities():
     assert set(caps.modes) == set(Mode)
 
 
-@pytest.mark.parametrize("model", [CivModel.IC7410, CivModel.GENERIC])
-def test_hf_capabilities(model):
+@pytest.mark.parametrize(
+    ("model", "band", "modes"),
+    [
+        (CivModel.IC7410, mhz(1.8, 54), set(Mode)),
+        (CivModel.GENERIC, mhz(0.1, 60), set(Mode) - {Mode.DATA}),
+    ],
+)
+def test_hf_capabilities(model, band, modes):
     caps = IcomCivRadio("rig", IcomCivSettings(port="/dev/null", model=model)).capabilities
     assert (caps.full_duplex, caps.sat_mode, caps.ptt, caps.vfo_readback, caps.subtone) == (
         False,
@@ -151,7 +144,8 @@ def test_hf_capabilities(model):
         True,
         True,
     )
-    assert caps.coverage == {Role.UPLINK: [mhz(1.8, 54)], Role.DOWNLINK: [mhz(1.8, 54)]}
+    assert caps.coverage == {Role.UPLINK: [band], Role.DOWNLINK: [band]}
+    assert set(caps.modes) == modes
 
 
 async def test_connect_reads_the_id_and_close_is_idempotent(rig, make_radio):
@@ -190,13 +184,10 @@ async def test_connect_to_a_missing_port_raises_oserror(make_radio, rig):
     assert radio.health().state is DeviceState.FAULTED
 
 
-async def test_ic9100_set_frequency_on_sub_selects_sub_then_returns_to_main(
-    rig, make_radio, sleeps
-):
+async def test_ic9100_set_frequency_on_sub_selects_sub_then_returns_to_main(rig, make_radio):
     radio = await make_radio(rig)
     await radio.set_frequency(Vfo.SUB, 145_850_000)
     assert rig.received == SUB_SET_145850
-    assert sleeps.calls == [0.05, 0.05, 0.05]
     assert radio.health().last_value == "sub=145850000"
 
 
@@ -285,7 +276,6 @@ async def test_ic7410_uses_vfo_a_and_b(make_rig, make_radio):
         "FEFE80E0050000402800FD",
         "FEFE80E00700FD",
         "FEFE80E0050000412800FD",
-        "FEFE80E00700FD",
         "FEFE80E0050000422800FD",
     )
     assert radio.health().last_value == "a=28420000 b=28400000"
@@ -339,11 +329,40 @@ async def test_ic7410_set_mode_data_sends_the_data_flag(make_rig, make_radio):
 
 async def test_generic_set_mode_sends_no_data_flag(rig, make_radio):
     radio = await make_radio(rig, model=CivModel.GENERIC)
-    await radio.set_mode(Vfo.A, Mode.DATA)
+    await radio.set_mode(Vfo.A, Mode.USB)
     await radio.set_mode(Vfo.B, Mode.LSB)
     assert rig.received == frames(
         "FEFE7CE00700FD", "FEFE7CE0060101FD", "FEFE7CE00701FD", "FEFE7CE0060001FD"
     )
+
+
+async def test_generic_rejects_data_mode_before_any_write(rig, make_radio):
+    radio = await make_radio(rig, model=CivModel.GENERIC)
+    with pytest.raises(CommandRejected, match="DATA"):
+        await radio.set_mode(Vfo.A, Mode.DATA)
+    assert rig.received == []
+
+
+async def test_consecutive_main_reads_select_main_once(make_rig, make_radio):
+    rig = await make_rig(replies={READ_FREQ: bytes.fromhex("FEFEE07C030000804501FD")})
+    radio = await make_radio(rig)
+    await radio.get_frequency(Vfo.MAIN)
+    rig.received.clear()
+    await radio.get_frequency(Vfo.MAIN)
+    await radio.get_frequency(Vfo.MAIN)
+    assert rig.received == [READ_FREQ, READ_FREQ]
+    rig.received.clear()
+    await radio.get_frequency(Vfo.SUB)
+    assert rig.received == frames("FEFE7CE007D1FD", "FEFE7CE003FD", "FEFE7CE007D0FD")
+
+
+async def test_reconnecting_forgets_the_selected_band(rig, make_radio):
+    radio = await make_radio(rig)
+    await radio.set_frequency(Vfo.MAIN, 145_800_000)
+    await radio.connect()
+    rig.received.clear()
+    await radio.set_frequency(Vfo.MAIN, 145_800_000)
+    assert rig.received == frames("FEFE7CE007D0FD", "FEFE7CE0050000804501FD")
 
 
 @pytest.mark.parametrize(
@@ -389,13 +408,53 @@ async def test_set_ptt(rig, make_radio, on, frame):
 async def test_set_subtone_sends_tenths_of_hertz_in_bcd(rig, make_radio, hz, frame):
     radio = await make_radio(rig)
     await radio.set_subtone(hz)
-    assert rig.received == frames(frame)
+    assert rig.received == frames("FEFE7CE007D0FD", frame, "FEFE7CE0164201FD")
 
 
-async def test_clearing_the_subtone_sends_nothing(rig, make_radio):
+BOTH = RoleAssignment(
+    roles=[Role.UPLINK, Role.DOWNLINK], vfos={Role.DOWNLINK: Vfo.MAIN, Role.UPLINK: Vfo.SUB}
+)
+UPLINK_ONLY = RoleAssignment(roles=[Role.UPLINK], vfos={Role.UPLINK: Vfo.CURRENT})
+
+
+async def test_ic9100_both_roles_tone_goes_on_sub(rig, make_radio):
     radio = await make_radio(rig)
+    await radio.configure(BOTH)
+    rig.received.clear()
+    await radio.set_subtone(67.0)
     await radio.set_subtone(None)
-    assert rig.received == []
+    assert rig.received == frames(
+        "FEFE7CE007D1FD",
+        "FEFE7CE01B00000670FD",
+        "FEFE7CE0164201FD",
+        "FEFE7CE007D0FD",
+        "FEFE7CE007D1FD",
+        "FEFE7CE0164200FD",
+        "FEFE7CE007D0FD",
+    )
+
+
+async def test_ic9100_single_role_tone_goes_on_main(rig, make_radio):
+    radio = await make_radio(rig)
+    await radio.configure(UPLINK_ONLY)
+    rig.received.clear()
+    await radio.set_subtone(88.5)
+    await radio.set_subtone(None)
+    assert rig.received == frames(
+        "FEFE7CE007D0FD", "FEFE7CE01B00000885FD", "FEFE7CE0164201FD", "FEFE7CE0164200FD"
+    )
+
+
+async def test_ic7410_uplink_on_b_gets_the_tone(make_rig, make_radio):
+    rig = await make_rig(0x80)
+    radio = await make_radio(rig, model=CivModel.IC7410)
+    with pytest.raises(NotImplementedError):
+        await radio.configure(RoleAssignment(roles=[Role.UPLINK], vfos={Role.UPLINK: Vfo.B}))
+    await radio.set_subtone(67.0)
+    await radio.set_subtone(None)
+    assert rig.received == frames(
+        "FEFE80E00701FD", "FEFE80E01B00000670FD", "FEFE80E0164201FD", "FEFE80E0164200FD"
+    )
 
 
 @pytest.mark.parametrize("hz", [66.9, 254.2, -1.0])
@@ -429,6 +488,17 @@ async def test_hf_configure_is_not_implemented(make_rig, make_radio, model):
     with pytest.raises(NotImplementedError):
         await radio.configure(assignment)
     assert rig.received == []
+
+
+async def test_endless_transceive_without_a_reply_times_out_within_the_limit(make_rig, make_radio):
+    rig = await make_rig(transceive=[TRANSCEIVE])
+    radio = await make_radio(rig, timeout_s=0.1)
+    rig.stream_transceive = True
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="no reply"):
+        await radio.set_ptt(False)
+    assert time.monotonic() - started < 0.5
+    assert radio.health().state is DeviceState.FAULTED
 
 
 async def test_silent_rig_after_connect_times_out_and_faults(rig, make_radio):

@@ -156,6 +156,8 @@ class FakeCivRig:
         echo: When true, each request is written back before anything else, as a bus with
             an echoing adapter does.
         silent: When true, requests are recorded but never answered.
+        stream_transceive: When true, the first request is never answered; the
+            transceive frames are sent over and over instead, until the link closes.
     """
 
     def __init__(
@@ -171,6 +173,7 @@ class FakeCivRig:
         self.received: list[bytes] = []
         self.echo = False
         self.silent = False
+        self.stream_transceive = False
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
 
@@ -203,9 +206,21 @@ class FakeCivRig:
                 self.received.append(request)
                 if self.silent:
                     continue
+                if self.stream_transceive:
+                    await self._stream(writer)
+                    return
                 reply = self.replies.get(request, self._default_reply(request))
                 prefix = request if self.echo else b""
                 writer.write(prefix + b"".join(self.transceive) + reply)
                 await writer.drain()
         except asyncio.IncompleteReadError, ConnectionError:
+            return
+
+    async def _stream(self, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                writer.write(b"".join(self.transceive))
+                await writer.drain()
+                await asyncio.sleep(0.001)
+        except OSError:
             return

@@ -223,9 +223,11 @@ the driver in `src/stams/drivers/icom_civ.py` sends them.
 | --- | --- | --- | --- | --- | --- | --- |
 | `ic9100` | `0x7C` | 1.8 to 54, 144 to 148, 430 to 450 MHz | yes | `16 5A` | MAIN `07 D0`, SUB `07 D1` | `1A 06` |
 | `ic7410` | `0x80` | 1.8 to 54 MHz | no | no | A `07 00`, B `07 01` | `1A 06` |
-| `generic` | `0x7C` | 1.8 to 54 MHz | no | no | A `07 00`, B `07 01` | no |
+| `generic` | `0x7C` | 0.1 to 60 MHz | no | no | A `07 00`, B `07 01` | no |
 
-Every model has PTT, frequency readback, and subtone, and offers every mode. Operators
+Every model has PTT, frequency readback, and subtone. `ic9100` and `ic7410` offer every
+mode; `generic` offers every mode except data, which it has no flag for, and raises
+`CommandRejected` for data before anything is written. Operators
 narrow coverage with the device's `coverage` setting, as for any driver. A frequency
 outside coverage raises `CommandRejected` before anything is written.
 
@@ -246,11 +248,18 @@ bytes, two digits per byte, least significant byte first: 145.800 MHz is
 | `set_mode` | `07 <vfo>`, then `06 <mode> <filter>`, then `1A 06 01` for data or `1A 06 00` otherwise on models with the data flag |
 | `get_mode` | `07 <vfo>`, then `04`, reading the mode byte |
 | `set_ptt` | `1C 00 01` or `1C 00 00` |
-| `set_subtone` | `1B 00` with three BCD bytes of tenths of a hertz, big-endian: 67.0 Hz is `00 06 70` |
+| `set_subtone` | On the uplink band: `1B 00` with three BCD bytes of tenths of a hertz, big-endian (67.0 Hz is `00 06 70`), then `16 42 01`; `None` sends `16 42 00` |
 | `configure` | `16 5A 01` when the radio holds both roles, `16 5A 00` for one; `ic9100` only |
 
-Every command on SUB is followed by `07 D0`, so MAIN stays selected and the radio's
-dial tunes MAIN between commands. Mode bytes are `00` LSB, `01` USB, `02` AM, `03` CW,
+The driver remembers the selected band and writes `07 <vfo>` only when the selection
+changes, so repeated commands on one band send no `07`. The memory is cleared at every
+`connect()`. Every command on SUB is followed by `07 D0`, so MAIN stays selected and the
+radio's dial tunes MAIN between commands.
+
+The uplink band for `set_subtone` comes from the last `configure` call: SUB when the
+radio holds both roles, else the VFO of its one role, and the current VFO before any
+`configure`. With both roles on an IC-9100, a 67.0 Hz tone is
+`07 D1; 1B 00 00 06 70; 16 42 01; 07 D0`, so the tone is set on the transmit band. Mode bytes are `00` LSB, `01` USB, `02` AM, `03` CW,
 `05` FM, and `07` CW-R; data is USB with the data flag on.
 
 A pass in satellite mode on an IC-9100, downlink on MAIN and uplink on SUB, follows this
@@ -260,10 +269,10 @@ sequence:
 16 5A 01; 07 D0; 05 down; 06 mode; 07 D1; 05 up; 06 mode; 07 D0
 ```
 
-On the wire every `05` and `06` is preceded by its own `07` select, each `06` is
-followed by `1A 06 00`, and each SUB command by `07 D0`.
+On the wire each `06` is followed by `1A 06 00`, and each SUB command by `07 D0`, so a
+second SUB command selects SUB again.
 
-After each write the driver waits 50 ms, then reads frames until one arrives from the
+After each write the driver reads frames until one arrives from the
 radio's address to `E0` within `timeout_s`. `FB` is success and `FA` raises
 `CommandRejected`. A frame echoing the request, as some adapters return what the
 controller wrote, is skipped. So is a frame to any other address, such as a transceive
@@ -277,10 +286,12 @@ another address, and with `TimeoutError` when the radio does not answer.
 
 Notes:
 
-- CI-V has no command that clears a tone, so `set_subtone(None)` sends nothing and the
-  radio keeps its tone setting. `1B 00` sets the tone frequency only; switch the tone
-  on at the radio. Tones outside 67.0 to 254.1 Hz raise `CommandRejected`.
-- `get_mode` does not read the `1A 06` data flag, so a data mode reads back as USB.
+- `set_subtone(hz)` switches the tone encoder on with `16 42 01` after setting the
+  frequency, and `set_subtone(None)` switches it off with `16 42 00`, leaving the tone
+  frequency as it was. Tones outside 67.0 to 254.1 Hz raise `CommandRejected`.
+- `get_mode` does not read the `1A 06` data flag, so a data mode reads back as USB. A
+  mode STAMS has no name for, such as RTTY or DV, raises `CommandRejected`, so the
+  device stays connected instead of faulting.
 - `configure` raises `NotImplementedError` on `ic7410` and `generic`; the radio control
   layer ignores it.
 - On `ic9100`, the driver warns once per connection when SUB reads back more than

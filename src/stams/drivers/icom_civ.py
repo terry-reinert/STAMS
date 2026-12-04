@@ -27,7 +27,6 @@ from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.radio import FrequencyRange, Mode, RadioCapabilities, Role, RoleAssignment, Vfo
 
 _log = logging.getLogger("stams.drivers.icom_civ")
-WRITE_SETTLE_S = 0.05
 REPLY_CHUNK_BYTES = 64
 DRAIN_TIMEOUT_S = 0.005
 SUB_DRIFT_HZ = 1000
@@ -43,10 +42,12 @@ _SAT_MODE = b"\x16\x5a"
 _DATA_MODE = b"\x1a\x06"
 _SET_TONE = b"\x1b\x00"
 _PTT = b"\x1c\x00"
+_TONE_ENCODER = b"\x16\x42"
 
 _MAIN, _SUB, _VFO_A, _VFO_B = 0xD0, 0xD1, 0x00, 0x01
 _SIDE_NAMES = {_MAIN: "main", _SUB: "sub", _VFO_A: "a", _VFO_B: "b"}
 _HF_MHZ = ((1.8, 54.0),)
+_GENERIC_MHZ = ((0.1, 60.0),)
 _A_B_SELECT = {Vfo.A: _VFO_A, Vfo.B: _VFO_B, Vfo.MAIN: _VFO_A, Vfo.CURRENT: _VFO_A, Vfo.SUB: _VFO_B}
 
 
@@ -66,6 +67,7 @@ class _Profile:
     data_flag: bool
     coverage_mhz: tuple[tuple[float, float], ...]
     select: dict[Vfo, int]
+    modes: tuple[Mode, ...] = tuple(Mode)
 
 
 _PROFILES = {
@@ -90,8 +92,9 @@ _PROFILES = {
         full_duplex=False,
         sat_mode=False,
         data_flag=False,
-        coverage_mhz=_HF_MHZ,
+        coverage_mhz=_GENERIC_MHZ,
         select=_A_B_SELECT,
+        modes=tuple(mode for mode in Mode if mode is not Mode.DATA),
     ),
 }
 
@@ -132,24 +135,18 @@ class IcomCivRadio:
     """Icom transceiver driven through CI-V frames on a serial port.
 
     Each command first drains pending input for up to ``DRAIN_TIMEOUT_S`` (5 ms), then
-    waits ``WRITE_SETTLE_S`` (50 ms) after the write before reading the reply.
+    reads until the radio's reply arrives. The selected band is remembered, so ``07`` is
+    written only when the selection changes.
     """
 
     settings_model = IcomCivSettings
 
-    def __init__(
-        self,
-        name: str,
-        settings: BaseModel,
-        *,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
-    ) -> None:
+    def __init__(self, name: str, settings: BaseModel) -> None:
         """Create the driver; the port is not opened until :meth:`connect`.
 
         Args:
             name: Device name from the station configuration.
             settings: An :class:`IcomCivSettings` instance.
-            sleep: Awaitable delay used after each write; tests inject a recorder.
 
         Raises:
             TypeError: If ``settings`` is not an :class:`IcomCivSettings`.
@@ -158,7 +155,6 @@ class IcomCivRadio:
             raise TypeError(f"{name}: expected IcomCivSettings, got {type(settings).__name__}")
         self.name = name
         self._settings = settings
-        self._sleep = sleep
         self._address = settings.resolved_address
         self._model = settings.model
         self._profile = _PROFILES[settings.model]
@@ -172,13 +168,15 @@ class IcomCivRadio:
             ptt=True,
             vfo_readback=True,
             subtone=True,
-            modes=list(Mode),
+            modes=list(self._profile.modes),
             min_step_hz=1,
             coverage={role: list(self._ranges) for role in (Role.UPLINK, Role.DOWNLINK)},
         )
         self._serial: serialx.AsyncSerial | None = None
         self._frequencies: dict[str, int] = {}
         self._sub_set_hz: int | None = None
+        self._selected: int | None = None
+        self._uplink_vfo = Vfo.CURRENT
         self._warned_sub = False
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
@@ -249,7 +247,6 @@ class IcomCivRadio:
         request = build_frame(self._address, command, data)
         await self._discard_pending_input()
         await self._port().write(request)
-        await self._sleep(WRITE_SETTLE_S)
         reply = await self._read_reply(request, command[0])
         if reply.cmd == NG:
             raise CommandRejected(f"{self.name}: radio refused {_describe(request)}")
@@ -261,21 +258,28 @@ class IcomCivRadio:
             raise OSError(f"{self.name}: malformed reply to {command.hex().upper()}: {reply}")
         return reply
 
+    async def _select(self, side: int) -> None:
+        if side == self._selected:
+            return
+        self._selected = None
+        await self._send(bytes((_SELECT, side)))
+        self._selected = side
+
     async def _on_vfo[T](self, vfo: Vfo, call: Callable[[], Awaitable[T]]) -> T:
-        """Select ``vfo``, run ``call``, and on SUB select MAIN again afterwards.
+        """Select ``vfo`` if it is not selected, run ``call``, and after SUB select MAIN.
 
         MAIN stays selected so the radio's dial keeps tuning MAIN between commands.
         """
         side = self._profile.select[vfo]
-        await self._send(bytes((_SELECT, side)))
+        await self._select(side)
         if side != _SUB:
             return await call()
         try:
             result = await call()
         except CommandRejected:
-            await self._send(bytes((_SELECT, _MAIN)))
+            await self._select(_MAIN)
             raise
-        await self._send(bytes((_SELECT, _MAIN)))
+        await self._select(_MAIN)
         return result
 
     async def _check_id(self) -> None:
@@ -300,6 +304,7 @@ class IcomCivRadio:
         self._frequencies = {}
         self._sub_set_hz = None
         self._warned_sub = False
+        self._selected = None
         serial: serialx.AsyncSerial | None = None
         try:
             serial = serialx.async_serial_for_url(
@@ -413,6 +418,10 @@ class IcomCivRadio:
     async def get_mode(self, vfo: Vfo) -> Mode:
         """Return the VFO operating mode; a data mode reads as USB.
 
+        A mode STAMS has no name for, such as RTTY or DV, raises ``CommandRejected`` on
+        purpose: the radio answered correctly, so the device stays connected instead of
+        faulting.
+
         Raises:
             CommandRejected: If the reported mode has no STAMS equivalent.
             OSError: If the reply carries no mode byte.
@@ -431,7 +440,15 @@ class IcomCivRadio:
         return mode
 
     async def set_mode(self, vfo: Vfo, mode: Mode) -> None:
-        """Set the VFO mode with the configured filter, and the data flag where it exists."""
+        """Set the VFO mode with the configured filter, and the data flag where it exists.
+
+        Raises:
+            CommandRejected: If the model does not offer ``mode``; nothing is written.
+        """
+        if mode not in self._profile.modes:
+            raise CommandRejected(
+                f"{self.name}: mode {mode.name} is not supported by the {self._model} model"
+            )
 
         async def write() -> None:
             await self._send(_SET_MODE, bytes((MODE_BYTES[mode], self._settings.filter)))
@@ -445,31 +462,50 @@ class IcomCivRadio:
         await self._guarded(lambda: self._send(_PTT, b"\x01" if on else b"\x00"))
 
     async def set_subtone(self, hz: float | None) -> None:
-        """Set the CTCSS tone frequency on the selected VFO; ``None`` sends nothing.
+        """Set the CTCSS tone on the uplink band and switch the tone encoder on.
 
-        CI-V has no command that clears a tone, so ``None`` leaves the radio's tone as it is.
+        The uplink band is the one :meth:`configure` was last given: SUB when the radio
+        holds both roles, else the VFO of its one role, and the current VFO before any
+        assignment. ``hz`` sends ``1B 00`` with the tone then ``16 42 01``; ``None`` sends
+        ``16 42 00``, switching the encoder off.
 
         Raises:
             CommandRejected: If ``hz`` is outside 67.0 to 254.1 Hz; nothing is written.
         """
         if hz is None:
+            await self._guarded(lambda: self._on_vfo(self._uplink_vfo, self._tone_off))
             return
         tenths = round(hz * 10)
         low, high = CTCSS_TENTHS
         if not low <= tenths <= high:
             raise CommandRejected(f"{self.name}: {hz} Hz is outside CTCSS 67.0 to 254.1 Hz")
         data = bytes.fromhex(f"{tenths:06d}")
-        await self._guarded(lambda: self._send(_SET_TONE, data))
+
+        async def tone_on() -> None:
+            await self._send(_SET_TONE, data)
+            await self._send(_TONE_ENCODER, b"\x01")
+
+        await self._guarded(lambda: self._on_vfo(self._uplink_vfo, tone_on))
+
+    async def _tone_off(self) -> None:
+        await self._send(_TONE_ENCODER, b"\x00")
 
     async def configure(self, assignment: RoleAssignment) -> None:
         """Turn satellite mode on when the radio holds both roles, and off for one.
 
+        Also records the uplink band :meth:`set_subtone` uses: SUB for both roles, else
+        the VFO of the one role. The band is recorded on every model.
+
         Raises:
             NotImplementedError: If the model has no satellite mode.
         """
+        both = {Role.UPLINK, Role.DOWNLINK} <= set(assignment.roles)
+        if both:
+            self._uplink_vfo = Vfo.SUB
+        else:
+            self._uplink_vfo = next(iter(assignment.vfos.values()), Vfo.CURRENT)
         if not self._profile.sat_mode:
             raise NotImplementedError(f"{self.name}: {self._model} has no satellite mode")
-        both = {Role.UPLINK, Role.DOWNLINK} <= set(assignment.roles)
         await self._guarded(lambda: self._send(_SAT_MODE, b"\x01" if both else b"\x00"))
 
     def health(self) -> DeviceHealth:
