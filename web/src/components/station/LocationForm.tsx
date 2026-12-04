@@ -29,6 +29,23 @@ function complete(draft: Draft): boolean {
   return [draft.latitude, draft.longitude, draft.elevation].every((text) => text.trim() !== "");
 }
 
+const NOT_A_NUMBER = "must be a number";
+
+/** An error for each numeric field whose text is not a finite number, keyed as the API names it. */
+function numberErrors(draft: Draft): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!Number.isFinite(Number(draft.latitude))) {
+    errors["latitude"] = NOT_A_NUMBER;
+  }
+  if (!Number.isFinite(Number(draft.longitude))) {
+    errors["longitude"] = NOT_A_NUMBER;
+  }
+  if (!Number.isFinite(Number(draft.elevation))) {
+    errors["elevation_m"] = NOT_A_NUMBER;
+  }
+  return errors;
+}
+
 function LocationFields({ location }: { location: Location | null }) {
   const patchSettings = useSettingsPatch();
   const [draft, setDraft] = useState(() => draftOf(location));
@@ -37,8 +54,12 @@ function LocationFields({ location }: { location: Location | null }) {
   const field = (key: keyof Draft) => (value: string) => setDraft({ ...draft, [key]: value });
 
   const save = async () => {
+    const invalid = numberErrors(draft);
+    setErrors(invalid);
+    if (Object.keys(invalid).length > 0) {
+      return;
+    }
     setBusy(true);
-    setErrors({});
     try {
       await patchSettings({
         location: {

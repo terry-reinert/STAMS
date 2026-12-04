@@ -72,6 +72,18 @@ function blank(draft: Draft): boolean {
   return [draft.bind, draft.tickRate, draft.horizon].some((text) => text.trim() === "");
 }
 
+/** An error for each numeric field whose text is not a finite number. */
+function numberErrors(draft: Draft): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (!Number.isFinite(Number(draft.tickRate))) {
+    errors["tick_rate_hz"] = "must be a number";
+  }
+  if (!Number.isFinite(Number(draft.horizon))) {
+    errors["scheduler.horizon_hours"] = "must be a number";
+  }
+  return errors;
+}
+
 function ServerFields({ settings }: { settings: Settings }) {
   const patchSettings = useSettingsPatch();
   const [draft, setDraft] = useState(() => draftOf(settings));
@@ -81,8 +93,12 @@ function ServerFields({ settings }: { settings: Settings }) {
   const set = (change: Partial<Draft>) => setDraft({ ...draft, ...change });
 
   const save = async () => {
+    const invalid = numberErrors(draft);
+    setErrors(invalid);
+    if (Object.keys(invalid).length > 0) {
+      return;
+    }
     setBusy(true);
-    setErrors({});
     try {
       await patchSettings(changes);
     } catch (err) {

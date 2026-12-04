@@ -115,3 +115,19 @@ it("describes a select by its field error", async () => {
     "unsupported dial",
   );
 });
+
+it("sends nothing and shows the field error for a stored tick rate that is not a number", async () => {
+  const fetchMock = stubSnapshot({
+    settings: { ...stationSettings, tick_rate_hz: "fast" } as unknown as Settings,
+  });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <ServerForm />
+    </StationProvider>,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("Tick rate (Hz)")).toHaveAccessibleDescription("must be a number"),
+  );
+  expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([]);
+});

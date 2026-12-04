@@ -55,3 +55,20 @@ it("places a 422 under the field it names", async () => {
     ),
   );
 });
+
+it("sends nothing and shows the field error for a stored latitude that is not a number", async () => {
+  const stored = { name: "Home", latitude: "north", longitude: -1.9, elevation_m: 120 };
+  const fetchMock = stubSnapshot({
+    settings: { location: stored, devices: [], roles: { preference: {} } } as unknown as Settings,
+  });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <LocationForm />
+    </StationProvider>,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(screen.getByLabelText("Latitude")).toHaveAccessibleDescription("must be a number"),
+  );
+  expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([]);
+});
