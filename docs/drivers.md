@@ -68,6 +68,9 @@ and classifies what they raise.
 Anything else includes bugs in your driver, so a stray `KeyError` reconnects the
 device. Validate input and raise `CommandRejected` before touching the link.
 
+The tracker may also fault a device through the supervisor when the stall watchdog
+trips; the device is then closed and reconnected like a link fault.
+
 ## Testing a driver
 
 Test against a byte-exact fake of the device's wire protocol rather than mocking

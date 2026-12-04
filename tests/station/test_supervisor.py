@@ -265,3 +265,29 @@ async def test_stop_after_reconnect_task_failure_still_cleans_up(caplog):
     await sup.stop()
     assert sup.health.state is DeviceState.DISCONNECTED
     assert "reconnect task failed" in caplog.text
+
+
+async def test_supervisor_fault_reconnects_with_backoff():
+    delays: list[float] = []
+    connected = asyncio.Event()
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    sup = make(sleep=fake_sleep)
+    await sup.start()
+    sup.on_health(lambda _n, h: connected.set() if h.state is DeviceState.CONNECTED else None)
+    await sup.fault("stalled")
+    assert sup.health.state is DeviceState.FAULTED
+    assert sup.health.message == "stalled"
+    assert driver_of(sup).closed == 1
+    await asyncio.wait_for(connected.wait(), timeout=1)
+    await sup.stop()
+    assert delays == [1]
+
+
+async def test_supervisor_fault_is_a_no_op_when_not_connected():
+    sup = make()
+    await sup.fault("stalled")
+    assert sup.health.state is DeviceState.DISCONNECTED
+    assert driver_of(sup).closed == 0
