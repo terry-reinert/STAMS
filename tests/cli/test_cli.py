@@ -1010,10 +1010,25 @@ def test_schedule_prints_table() -> None:
     assert result.exit_code == 0, result.output
     for text in ("AOS (UTC)", "SATELLITE", "MAX EL", "STATUS", "REASON"):
         assert text in result.stdout
-    assert "2026-12-03 18:00" in result.stdout
+    assert "2026-12-03T18:00:00Z" in result.stdout
     assert "62.4" in result.stdout
     assert "queued" in result.stdout
     assert "overlaps ISS" in result.stdout
+
+
+def test_schedule_aos_cell_feeds_force_aos() -> None:
+    aos = datetime(2026, 12, 3, 18, 0, 37, tzinfo=UTC)
+    row = {**make_row(), "aos": aos.isoformat()}
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=[row])
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row(status="forced"))
+        table = runner.invoke(app, ["schedule"])
+        printed = re.search(r"\d{4}-\d\d-\d\dT\S+", table.stdout)
+        assert printed is not None, table.stdout
+        result = runner.invoke(app, ["schedule", "force", "25544", "--aos", printed.group()])
+    assert result.exit_code == 0, result.output
+    sent = datetime.fromisoformat(json.loads(route.calls.last.request.content)["aos"])
+    assert sent == aos
 
 
 def test_schedule_json_passthrough() -> None:
