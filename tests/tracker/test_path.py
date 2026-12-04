@@ -68,6 +68,12 @@ def test_descending_north_crossing_overlaps():
     assert [plan.commanded(a, 0).azimuth_deg for a in (10, 0, 350)] == [370, 360, 350]
 
 
+def test_subnormal_azimuth_after_zero_stays_in_the_window():
+    azimuths = [0.0, 0.0, 0.0, 1.9332871471908664e-160, 359.0]
+    plan = plan_path(azimuths, [0.0] * 5, G5500, 75)
+    assert [plan.commanded(a, 0).azimuth_deg for a in azimuths] == [360, 360, 360, 360, 359]
+
+
 def test_flip_that_would_cross_the_stop_falls_back_to_normal():
     plan = plan_path([170, 175, 180, 185, 190], [10, 60, 80, 60, 10], AZ360_FLIP, 75)
     assert plan.mode is PathMode.NORMAL
@@ -100,6 +106,7 @@ def tracks(draw):
 
 
 @given(tracks())
+@example(([0.0, 0.0, 0.0, 1.9332871471908664e-160, 359.0], [0.0] * 5))
 @example(([358.0, 359.0, 0.0, 1.0, 2.0], [80.0] * 5))
 @example(([2.0, 1.0, 0.0, 359.0, 358.0], [80.0] * 5))
 @example(([178.0, 179.0, 180.0, 181.0, 182.0], [80.0] * 5))

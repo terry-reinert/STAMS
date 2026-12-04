@@ -7,6 +7,7 @@ from stams.drivers.rotator import AzEl, RotatorCapabilities
 
 FULL_TURN_DEG = 360.0
 FLIP_ELEVATION_MAX_DEG = 180.0
+_EPS_DEG = 1e-9
 
 
 class PathMode(StrEnum):
@@ -64,18 +65,24 @@ def unwrap(azimuths_deg: list[float]) -> list[float]:
 
 
 def _crosses_360(track: list[float]) -> bool:
-    return min(track) < 0 or max(track) >= FULL_TURN_DEG
+    return min(track) < 0 or max(track) >= FULL_TURN_DEG - _EPS_DEG
 
 
 def _wrap_window(azimuths_deg: list[float], track: list[float]) -> float | None:
     """Return the overlap window for a track, or None when it never crosses 360.
 
-    The window is the azimuth of the track's maximum sample, taken from the input
-    rather than ``max(track) % 360`` so roundoff cannot exclude that sample.
+    The window is the largest raw azimuth among the samples on the far side of
+    north, so roundoff in ``unwrap`` cannot leave a sibling sample outside it.
     """
     if not _crosses_360(track):
         return None
-    return azimuths_deg[track.index(max(track))] % FULL_TURN_DEG
+    shift = FULL_TURN_DEG if min(track) < 0 else 0.0
+    far_side = [
+        azimuth % FULL_TURN_DEG
+        for azimuth, value in zip(azimuths_deg, track, strict=True)
+        if value + shift >= FULL_TURN_DEG - _EPS_DEG
+    ]
+    return max(far_side)
 
 
 def plan_path(
