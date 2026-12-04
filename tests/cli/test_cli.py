@@ -263,6 +263,7 @@ def make_status(
         "f_up_radio": radio_hz[1],
         "retune_count": 0,
         "tuning": "full",
+        "origin": "manual",
     }
 
 
@@ -272,7 +273,8 @@ def local(iso: str) -> str:
 
 def state_line(status: dict[str, Any], rotator: str = "rot") -> str:
     aos, los = local(status["aos"]), local(status["los"])
-    return f"Tracking ISS: {status['state']}, AOS {aos}, LOS {los}, rotator {rotator}"
+    state = f"{status['state']} ({status['origin']})"
+    return f"Tracking ISS: {state}, AOS {aos}, LOS {los}, rotator {rotator}"
 
 
 def test_track_posts_the_satellite_and_prints_the_state_line() -> None:
@@ -891,3 +893,111 @@ def test_track_accepts_the_aos_as_printed_by_passes() -> None:
         result = runner.invoke(app, ["track", "25544", "--aos", printed])
     assert result.exit_code == 0, result.output
     assert json.loads(route.calls.last.request.content)["aos"] == expected
+
+
+def make_row(
+    name: str = "ISS", norad_id: int = 25544, status: str = "queued", reason: str | None = None
+) -> dict[str, Any]:
+    return {**make_pass(name), "norad_id": norad_id, "status": status, "reason": reason}
+
+
+def test_schedule_prints_table() -> None:
+    rows = [make_row(), make_row("AO-7", 7530, "skipped", "overlaps ISS")]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        result = runner.invoke(app, ["schedule"])
+    assert result.exit_code == 0, result.output
+    for text in ("AOS (UTC)", "SATELLITE", "MAX EL", "STATUS", "REASON"):
+        assert text in result.stdout
+    assert "2026-12-03 18:00" in result.stdout
+    assert "62.4" in result.stdout
+    assert "queued" in result.stdout
+    assert "overlaps ISS" in result.stdout
+
+
+def test_schedule_json_passthrough() -> None:
+    rows = [make_row()]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        result = runner.invoke(app, ["--json", "schedule"])
+    assert json.loads(result.stdout) == rows
+
+
+def test_schedule_force_sends_request() -> None:
+    row = make_row(status="forced")
+    with respx.mock:
+        route = respx.post(f"{BASE}/schedule/force").respond(json=row)
+        result = runner.invoke(
+            app, ["schedule", "force", "25544", "--aos", "2026-12-03T18:00:00+00:00"]
+        )
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {
+        "norad_id": 25544,
+        "aos": "2026-12-03T18:00:00+00:00",
+        "forced": True,
+    }
+    assert "forced" in result.stdout
+
+
+def test_schedule_force_without_aos_picks_the_first_open_pass() -> None:
+    later = {**make_row(), "aos": "2026-12-03T20:00:00+00:00"}
+    rows = [
+        make_row(status="done"),
+        make_row("AO-7", 7530),
+        {**make_row(status="running"), "aos": "2026-12-03T19:00:00+00:00"},
+        later,
+    ]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        route = respx.post(f"{BASE}/schedule/force").respond(json=later)
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content)["aos"] == later["aos"]
+
+
+def test_schedule_unforce_picks_first_open_pass() -> None:
+    rows = [make_row(status="done"), make_row(status="forced")]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "unforce", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {
+        "norad_id": 25544,
+        "aos": rows[1]["aos"],
+        "forced": False,
+    }
+
+
+def test_schedule_force_without_an_open_pass_fails() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=[make_row(status="done")])
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 1
+    assert "no open pass of satellite 25544" in result.output
+    assert not route.called
+
+
+@pytest.mark.parametrize(("word", "flag"), [("on", True), ("off", False)])
+def test_auto_patches_settings(word: str, flag: bool) -> None:
+    with respx.mock:
+        route = respx.patch(f"{BASE}/settings").respond(json={})
+        result = runner.invoke(app, ["auto", word])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content) == {"scheduler": {"auto": flag}}
+    assert result.stdout.strip() == f"auto {word}"
+
+
+def test_auto_rejects_other_words() -> None:
+    result = runner.invoke(app, ["auto", "maybe"])
+    assert result.exit_code == 2
+
+
+def test_status_shows_origin() -> None:
+    status = {**make_status("tracking"), "origin": "scheduler"}
+    with respx.mock:
+        respx.get(f"{BASE}/track").respond(json=status)
+        result = runner.invoke(app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "tracking (scheduler)," in result.stdout

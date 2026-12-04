@@ -7,6 +7,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,6 +26,7 @@ from stams.cli.server import (
 )
 from stams.config import default_data_dir, save_settings
 from stams.drivers.radio import Mode, Vfo
+from stams.scheduler.schedule import ScheduleStatus
 from stams.service import Service
 from stams.tracker.status import ACTIVE_STATES, TrackState
 
@@ -33,11 +35,16 @@ STALE_FOOTNOTE = "* elements older than 30 days"
 NO_TRACK = "No track running."
 
 app = typer.Typer(no_args_is_help=True, help="Control a STAMS satellite ground station.")
+schedule = typer.Typer(
+    help="Show the pass schedule, and force or withdraw passes.",
+    invoke_without_command=True,
+)
 sats = typer.Typer(no_args_is_help=True, help="List satellites and choose which are tracked.")
 sources = typer.Typer(no_args_is_help=True, help="Inspect and control orbital data sources.")
 devices = typer.Typer(no_args_is_help=True, help="List and test radios and rotators.")
 rotor = typer.Typer(no_args_is_help=True, help="Point a rotator.")
 radio = typer.Typer(no_args_is_help=True, help="Tune a radio.")
+app.add_typer(schedule, name="schedule")
 app.add_typer(sats, name="sats")
 app.add_typer(sources, name="sources")
 app.add_typer(devices, name="devices")
@@ -190,8 +197,9 @@ def _render_track(status: dict[str, Any]) -> None:
         typer.echo(f"Last track {status['name']}: {status['state']}, {status['reason']}")
         return
     line = (
-        f"Tracking {status['name']}: {status['state']}, AOS {_local(status['aos'])}, "
-        f"LOS {_local(status['los'])}, rotator {status['rotator'] or 'none'}"
+        f"Tracking {status['name']}: {status['state']} ({status['origin']}), "
+        f"AOS {_local(status['aos'])}, LOS {_local(status['los'])}, "
+        f"rotator {status['rotator'] or 'none'}"
     )
     if status["f_down_radio"] is not None:
         line += f", down {status['f_down_radio']} Hz"
@@ -306,6 +314,94 @@ def history(
     with _api(ctx) as api:
         data = api.get("/history", limit=limit)
     _emit(ctx, data, _render_history)
+
+
+def _utc(value: str) -> str:
+    return datetime.fromisoformat(value).astimezone(UTC).strftime("%Y-%m-%d %H:%M")
+
+
+def _render_schedule(data: list[dict[str, Any]]) -> None:
+    rows = [
+        [
+            _utc(r["aos"]),
+            r["name"],
+            f"{r['max_elevation_deg']:.1f}",
+            r["status"],
+            r["reason"] or "",
+        ]
+        for r in data
+    ]
+    columns = ["AOS (UTC)", "SATELLITE", "MAX EL", "STATUS", "REASON"]
+    _print_table("Pass schedule", columns, rows)
+
+
+@schedule.callback()
+@_handled
+def schedule_table(ctx: typer.Context) -> None:
+    """Show the pass schedule: each predicted pass and what the scheduler will do with it."""
+    if ctx.invoked_subcommand is not None:
+        return
+    with _api(ctx) as api:
+        data = api.get("/schedule")
+    _emit(ctx, data, _render_schedule)
+
+
+def _force(ctx: typer.Context, norad_id: int, aos: str | None, forced: bool) -> None:
+    with _api(ctx) as api:
+        if aos is None:
+            rows = api.get("/schedule")
+            open_rows = [
+                r
+                for r in rows
+                if r["norad_id"] == norad_id
+                and ScheduleStatus(r["status"]) not in {ScheduleStatus.DONE, ScheduleStatus.RUNNING}
+            ]
+            if not open_rows:
+                typer.echo(f"error: no open pass of satellite {norad_id}", err=True)
+                raise typer.Exit(1)
+            aos = open_rows[0]["aos"]
+        body = {**_aos_body(norad_id, aos), "forced": forced}
+        data = api.post("/schedule/force", body)
+    _emit(ctx, data, lambda row: _render_schedule([row]))
+
+
+AosOption = Annotated[
+    str | None,
+    typer.Option(
+        help="AOS of the pass, ISO 8601; local time when it has no offset. "
+        "Defaults to the satellite's first pass that is not running or done."
+    ),
+]
+
+
+@schedule.command("force")
+@_handled
+def schedule_force(ctx: typer.Context, norad_id: Norad, aos: AosOption = None) -> None:
+    """Track a pass even when the scheduler would skip it."""
+    _force(ctx, norad_id, aos, forced=True)
+
+
+@schedule.command("unforce")
+@_handled
+def schedule_unforce(ctx: typer.Context, norad_id: Norad, aos: AosOption = None) -> None:
+    """Withdraw the force from a pass."""
+    _force(ctx, norad_id, aos, forced=False)
+
+
+class Switch(StrEnum):
+    """The words ``stams auto`` accepts."""
+
+    ON = "on"
+    OFF = "off"
+
+
+@app.command()
+@_handled
+def auto(ctx: typer.Context, switch: Annotated[Switch, typer.Argument(help="on or off.")]) -> None:
+    """Turn unattended tracking of scheduled passes on or off."""
+    with _api(ctx) as api:
+        data = api.patch("/settings", {"scheduler": {"auto": switch is Switch.ON}})
+    _emit(ctx, data, lambda _: typer.echo(f"auto {switch}"))
 
 
 @sats.command("list")

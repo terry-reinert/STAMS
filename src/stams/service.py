@@ -951,8 +951,11 @@ class Service:
         """Return the scheduler's last resolved table, sorted by AOS.
 
         Raises:
+            LocationUnset: The station location is not set.
             RuntimeError: The service is not started.
         """
+        if self.observer is None:
+            raise LocationUnset
         return self.scheduler.table
 
     async def force_pass(self, norad_id: int, aos: datetime, forced: bool) -> ScheduledPass:

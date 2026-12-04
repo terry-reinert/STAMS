@@ -15,6 +15,7 @@ import stams
 from stams.api import (
     routes_catalog,
     routes_events,
+    routes_schedule,
     routes_settings,
     routes_sources,
     routes_station,
@@ -25,6 +26,7 @@ from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
 from stams.predict.observer import LocationUnset
+from stams.scheduler.scheduler import PassNotInTable, ScheduleRejected
 from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.station.station import PttForbidden
 from stams.station.supervisor import DeviceUnavailable
@@ -133,6 +135,8 @@ def create_app(service: Service, bind_host: str = "127.0.0.1") -> FastAPI:
     app.add_exception_handler(TrackBusy, _conflict)
     app.add_exception_handler(TrackIdle, _conflict)
     app.add_exception_handler(PassNotFound, _not_found)
+    app.add_exception_handler(ScheduleRejected, _conflict)
+    app.add_exception_handler(PassNotInTable, _not_found)
     app.add_exception_handler(TransponderNotFound, _not_found)
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(CommandRejected, _rejected)
@@ -140,6 +144,7 @@ def create_app(service: Service, bind_host: str = "127.0.0.1") -> FastAPI:
         routes_catalog,
         routes_station,
         routes_track,
+        routes_schedule,
         routes_sources,
         routes_settings,
         routes_events,
