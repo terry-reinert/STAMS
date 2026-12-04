@@ -350,6 +350,25 @@ async def test_running_forced_pass_is_not_preempted_by_a_later_forced_pass(env):
     assert await env.skipped() == [(ISS, p.aos, reason)]
 
 
+async def test_unforce_while_waiting_for_the_lock_does_not_preempt(env):
+    first = so50(T0 + timedelta(hours=1))
+    forced = iss(first.los + timedelta(seconds=60))
+    can(env, first, forced)
+    await env.tick_at(first.aos - LEAD)
+    await env.scheduler.force(ISS, forced.aos, True)
+    env.clock.set(forced.aos - LEAD)
+    async with env.lock:
+        tick = asyncio.create_task(env.scheduler.tick())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert not tick.done()
+        await env.scheduler.force(ISS, forced.aos, False)
+    async with asyncio.timeout(5):
+        await tick
+    assert env.tracker.stopped == []
+    assert env.tracker.started == [(SO50, first.aos, TrackOrigin.SCHEDULER)]
+
+
 async def test_forced_pass_waits_for_a_manual_track(env):
     manual = so50(T0 + timedelta(hours=1), minutes=30)
     forced = iss(manual.aos + timedelta(minutes=5))
@@ -818,6 +837,19 @@ async def test_tick_exception_does_not_stop_run(env, caplog, monkeypatch):
     assert env.row(p).status is S.SKIPPED
     await env.scheduler.stop()
     await env.scheduler.stop()
+
+
+async def test_stop_keeps_the_callers_cancellation(env):
+    env.scheduler = env.make(sleep=BoundedSleep(0))
+    env.scheduler.start()
+    await asyncio.sleep(0)
+    stopper = asyncio.create_task(env.scheduler.stop())
+    await asyncio.sleep(0)
+    assert not stopper.done()
+    stopper.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopper
+    assert stopper.cancelled()
 
 
 async def test_passes_past_los_leave_the_table(env):

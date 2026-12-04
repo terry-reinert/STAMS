@@ -267,7 +267,11 @@ class Scheduler:
         self._task = asyncio.create_task(self.run(), name="scheduler")
 
     async def stop(self) -> None:
-        """Cancel the task ``start`` created and wait for it to end."""
+        """Cancel the task ``start`` created and wait for it to end.
+
+        Raises:
+            asyncio.CancelledError: The caller was cancelled while waiting.
+        """
         self._stopping = True
         task, self._task = self._task, None
         if task is None:
@@ -275,6 +279,9 @@ class Scheduler:
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise asyncio.CancelledError
 
     def _prediction_due(self, now: datetime) -> bool:
         if self._dirty is not None or self._last_predicted is None:
@@ -418,11 +425,18 @@ class Scheduler:
         )
 
     async def _dispatch(self, due: ScheduledPass) -> None:
-        """Start, hold, or preempt for the due pass, deciding on fresh tracker status.
+        """Start, hold, or preempt for the due pass, deciding on a table resolved anew.
 
-        A pass whose LOS passed while waiting for the lock is skipped as over.
+        The table is resolved again once the lock is held, so a pass unforced or skipped
+        while waiting is left alone. A pass whose LOS passed while waiting is skipped as
+        over.
         """
         async with self._lock:
+            self._resolve()
+            current = next((r for r in self._table if pass_key(r) == pass_key(due)), None)
+            if current is None or current.status not in _CONTENDERS:
+                return
+            due = current
             if self._now() >= due.los:
                 await self._skip(due, PASS_OVER_REASON)
                 return
