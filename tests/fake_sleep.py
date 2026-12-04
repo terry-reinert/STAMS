@@ -21,3 +21,21 @@ class BoundedSleep:
         await asyncio.sleep(0)
         if self.calls > self._ticks:
             await asyncio.Event().wait()
+
+
+class ParkTickSleep:
+    """Park the tracker's tick sleep and return at once for any longer wait.
+
+    The service bounds its wait for a tick at two tick periods, so a track never ticks
+    on its own while that wait still ends at once.
+    """
+
+    def __init__(self, tick_period: float = 1.0) -> None:
+        """Park any sleep of at most ``tick_period`` seconds."""
+        self._tick_period = tick_period
+
+    async def __call__(self, seconds: float) -> None:
+        """Wait until cancelled for a tick-period sleep; otherwise yield and return."""
+        if seconds <= self._tick_period:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)

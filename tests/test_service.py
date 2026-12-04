@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -32,9 +32,9 @@ from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES, TRANSPONDER_SOURCES
 from stams.tracker.history import PassHistory, PassRecord
-from stams.tracker.status import TrackBusy, TrackIdle, TrackState
+from stams.tracker.status import TrackBusy, TrackIdle, TrackState, TrackStatus
 from tests.catalog.test_store import make_transponder
-from tests.fake_sleep import BoundedSleep
+from tests.fake_sleep import BoundedSleep, ParkTickSleep
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -86,7 +86,7 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 def make_service(data_dir: Path, client: httpx.AsyncClient) -> Service:
-    return Service(data_dir, http_client=client, now=lambda: NOW, tracker_sleep=BoundedSleep())
+    return Service(data_dir, http_client=client, now=lambda: NOW, tracker_sleep=ParkTickSleep())
 
 
 async def test_start_creates_default_toml_when_missing(
@@ -1052,12 +1052,12 @@ async def started_at(
     client: httpx.AsyncClient,
     now: datetime,
     toml: str,
-    sleep: BoundedSleep | None = None,
+    sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> Service:
     data_dir.mkdir(exist_ok=True)
     (data_dir / "stams.toml").write_text(toml)
     service = Service(
-        data_dir, http_client=client, now=lambda: now, tracker_sleep=sleep or BoundedSleep()
+        data_dir, http_client=client, now=lambda: now, tracker_sleep=sleep or ParkTickSleep()
     )
     await service.start()
     await load_elements(service)
@@ -1139,8 +1139,19 @@ async def test_stop_track_racing_service_stop_does_nothing(
 FO_29 = 24278
 
 
+async def ticking_until_done(service: Service, call: Awaitable[TrackStatus]) -> TrackStatus:
+    """Await ``call`` while ticking the tracker, as its run loop would."""
+    task = asyncio.ensure_future(call)
+    while not task.done():
+        await service.tracker.tick()
+        await asyncio.sleep(0)
+    return await task
+
+
 async def tracking_iss(
-    tmp_path: Path, client: httpx.AsyncClient, toml: str = TWO_DEVICES
+    tmp_path: Path,
+    client: httpx.AsyncClient,
+    toml: str = TWO_DEVICES,
 ) -> tuple[Service, list[str]]:
     """Start a service two minutes into the first ISS pass, with two ISS transponders."""
     service = await started_at(tmp_path, client, NOW, toml)
@@ -1181,7 +1192,26 @@ async def test_start_track_refuses_an_unknown_transponder(
         await service.stop()
 
 
-async def test_set_dial_moves_the_downlink_from_the_next_tick(
+async def test_set_dial_replies_with_the_retuned_radio_frequencies(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    service, _ = await tracking_iss(tmp_path, client)
+    try:
+        await service.start_track(25544, None)
+        await service.tracker.tick()
+        before = service.track_status()
+        assert before.f_down_sat is not None and before.f_down_radio is not None
+
+        status = await ticking_until_done(service, service.set_dial(before.f_down_sat + 1000))
+
+        assert status.f_down_sat == before.f_down_sat + 1000
+        assert status.f_down_radio != before.f_down_radio
+        assert status == service.track_status()
+    finally:
+        await service.stop()
+
+
+async def test_set_dial_replies_at_once_when_no_tick_completes(
     tmp_path: Path, client: httpx.AsyncClient
 ) -> None:
     service, _ = await tracking_iss(tmp_path, client)
@@ -1192,10 +1222,8 @@ async def test_set_dial_moves_the_downlink_from_the_next_tick(
         assert centre is not None
 
         status = await service.set_dial(centre + 1000)
-        assert status.f_down_sat == centre
-        await service.tracker.tick()
 
-        assert service.track_status().f_down_sat == centre + 1000
+        assert status.f_down_sat == centre
     finally:
         await service.stop()
 
@@ -1247,10 +1275,8 @@ async def test_set_calibration_persists_an_override_and_applies_it_live(
         before = service.track_status()
         assert before.f_down_radio is not None and before.f_up_radio is not None
 
-        await service.set_calibration(700, -600)
-        await service.tracker.tick()
+        after = await ticking_until_done(service, service.set_calibration(700, -600))
 
-        after = service.track_status()
         assert after.f_down_radio == before.f_down_radio + 700
         assert after.f_up_radio == before.f_up_radio - 600
         [iss] = [s for s in load_settings(service.settings_path).satellites if s.norad_id == 25544]
