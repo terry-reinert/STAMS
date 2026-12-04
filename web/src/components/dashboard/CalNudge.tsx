@@ -3,8 +3,9 @@ import { Button } from "@/components/ui/button";
 const STEPS = [-100, -10, 10, 100];
 
 interface CalNudgeProps {
-  down: number;
-  up: number;
+  /** Current offsets in hertz; null when the transponder has none set. */
+  down: number | null;
+  up: number | null;
   disabled?: boolean;
   onChange: (down: number, up: number) => void;
 }
@@ -20,7 +21,7 @@ function Side({
   onStep,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   disabled: boolean;
   onStep: (step: number) => void;
 }) {
@@ -38,7 +39,7 @@ function Side({
           {stepLabel(step)}
         </Button>
       ))}
-      <span className="num ml-1 text-xs text-muted">{value} Hz</span>
+      <span className="num ml-1 text-xs text-muted">{value === null ? "—" : `${value} Hz`}</span>
     </div>
   );
 }
@@ -50,9 +51,14 @@ export function CalNudge({ down, up, disabled = false, onChange }: CalNudgeProps
         label="CAL DN"
         value={down}
         disabled={disabled}
-        onStep={(s) => onChange(down + s, up)}
+        onStep={(s) => onChange((down ?? 0) + s, up ?? 0)}
       />
-      <Side label="CAL UP" value={up} disabled={disabled} onStep={(s) => onChange(down, up + s)} />
+      <Side
+        label="CAL UP"
+        value={up}
+        disabled={disabled}
+        onStep={(s) => onChange(down ?? 0, (up ?? 0) + s)}
+      />
     </div>
   );
 }

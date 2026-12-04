@@ -4,7 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { Look, SatelliteOut, TrackStatus, Transponder } from "@/api/types";
 import { LivePanel } from "@/components/dashboard/LivePanel";
-import { bodiesPatched, requestsWith, stubSnapshot } from "@/test/fixtures";
+import { StationProvider, useStation } from "@/store";
+import { bodiesPatched, fakeConnector, requestsWith, stubSnapshot } from "@/test/fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -50,14 +51,38 @@ const tracking = {
   cal_up_hz: 0,
 } as unknown as TrackStatus;
 
+function StoreLive({ onDismiss }: { onDismiss: () => void }) {
+  const { state } = useStation();
+  return state.track === null ? null : (
+    <LivePanel track={state.track} satellite={satellite} path={path} onDismiss={onDismiss} />
+  );
+}
+
 function mount(track: TrackStatus, onDismiss = vi.fn()) {
-  const fetchMock = stubSnapshot();
-  render(<LivePanel track={track} satellite={satellite} path={path} onDismiss={onDismiss} />);
+  const fetchMock = stubSnapshot({ track });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <StoreLive onDismiss={onDismiss} />
+    </StationProvider>,
+  );
   return { fetchMock, onDismiss };
 }
 
-it("shows the live numbers, offsets, and state", () => {
+/** Answer each calibration patch with the track carrying the offsets it sent. */
+function echoCalibration(fetchMock: ReturnType<typeof vi.fn>): void {
+  const base = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+    if (url !== "/api/v1/track/calibration") {
+      return base(url, init);
+    }
+    const sent = JSON.parse(String(init?.body)) as { cal_down_hz: number; cal_up_hz: number };
+    return Promise.resolve(new Response(JSON.stringify({ ...tracking, ...sent })));
+  });
+}
+
+it("shows the live numbers, offsets, and state", async () => {
   mount(tracking);
+  await screen.findByText("145.950.000");
   expect(screen.getByText("145.950.000")).toBeInTheDocument();
   expect(screen.getByText("−2.7 kHz")).toBeInTheDocument();
   expect(screen.getByText("+8.1 kHz")).toBeInTheDocument();
@@ -71,19 +96,21 @@ it("shows the live numbers, offsets, and state", () => {
   expect(screen.getByTestId("sky-marker")).toBeInTheDocument();
 });
 
-it("shows a dash for frequencies that are not tuned", () => {
+it("shows a dash for frequencies that are not tuned", async () => {
   mount({ ...tracking, f_down_sat: null, f_down_radio: null, f_up_sat: null, f_up_radio: null });
+  await screen.findByText("TRACKING");
   expect(screen.getAllByText("—")).toHaveLength(2);
 });
 
-it("lists the followers", () => {
+it("lists the followers", async () => {
   mount({ ...tracking, followers: ["a", "b"] });
-  expect(screen.getByText("followers: a, b")).toBeInTheDocument();
+  expect(await screen.findByText("followers: a, b")).toBeInTheDocument();
 });
 
 it("patches the calibration with the nudged downlink offset", async () => {
   const { fetchMock } = mount(tracking);
-  await userEvent.click(screen.getAllByRole("button", { name: "+10" })[0] as HTMLElement);
+  echoCalibration(fetchMock);
+  await userEvent.click((await screen.findAllByRole("button", { name: "+10" }))[0] as HTMLElement);
   await waitFor(() =>
     expect(bodiesPatched(fetchMock, "/api/v1/track/calibration")).toEqual([
       { cal_down_hz: 10, cal_up_hz: 0 },
@@ -91,27 +118,56 @@ it("patches the calibration with the nudged downlink offset", async () => {
   );
 });
 
+it("builds a second nudge on the first reply without waiting for a tick", async () => {
+  const { fetchMock } = mount(tracking);
+  echoCalibration(fetchMock);
+  const plus10 = (await screen.findAllByRole("button", { name: "+10" }))[0] as HTMLElement;
+  await userEvent.click(plus10);
+  await waitFor(() => expect(screen.getByText("10 Hz")).toBeInTheDocument());
+  await userEvent.click(plus10);
+  await waitFor(() =>
+    expect(bodiesPatched(fetchMock, "/api/v1/track/calibration")).toEqual([
+      { cal_down_hz: 10, cal_up_hz: 0 },
+      { cal_down_hz: 20, cal_up_hz: 0 },
+    ]),
+  );
+});
+
+it("shows a dash for an unset calibration", async () => {
+  mount({ ...tracking, cal_down_hz: null, cal_up_hz: null });
+  await screen.findByText("CAL DN");
+  expect(screen.queryByText("0 Hz")).not.toBeInTheDocument();
+  expect(screen.getAllByText("—")).toHaveLength(2);
+});
+
+it("hides the nudges when tuning is off or the pass has ended", async () => {
+  mount({ ...tracking, tuning: "off" });
+  await screen.findByText("TRACKING");
+  expect(screen.queryByText("CAL DN")).not.toBeInTheDocument();
+});
+
 it("stops the track", async () => {
   const { fetchMock } = mount(tracking);
-  await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
   await waitFor(() => expect(requestsWith(fetchMock, "DELETE", "/api/v1/track")).toBe(1));
 });
 
 it("offers park and dismiss after the pass ends", async () => {
   const { fetchMock, onDismiss } = mount({ ...tracking, state: "done", reason: "pass complete" });
-  expect(screen.getByText("pass complete")).toBeInTheDocument();
+  expect(await screen.findByText("pass complete")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  expect(screen.queryByText("CAL DN")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Park" }));
   await waitFor(() => expect(requestsWith(fetchMock, "POST", "/api/v1/devices/rot/park")).toBe(1));
   await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
   expect(onDismiss).toHaveBeenCalled();
 });
 
-it("counts the LOS down every second", () => {
-  vi.useFakeTimers();
+it("counts the LOS down every second", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(new Date("2026-12-03T12:00:00Z"));
   mount({ ...tracking, los: "2026-12-03T12:10:00Z" });
-  expect(screen.getByText("LOS 10m 0s")).toBeInTheDocument();
+  expect(await screen.findByText("LOS 10m 0s")).toBeInTheDocument();
   act(() => {
     vi.advanceTimersByTime(1000);
   });
@@ -120,16 +176,17 @@ it("counts the LOS down every second", () => {
 });
 
 it("ignores nudges while a calibration is pending", async () => {
+  const { fetchMock } = mount(tracking);
   let resolvePatch: ((response: Response) => void) | null = null;
-  const fetchMock = vi.fn(
-    () =>
-      new Promise<Response>((resolve) => {
-        resolvePatch = resolve;
-      }),
+  const base = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((url: string, init?: RequestInit) =>
+    url === "/api/v1/track/calibration"
+      ? new Promise<Response>((resolve) => {
+          resolvePatch = resolve;
+        })
+      : base(url, init),
   );
-  vi.stubGlobal("fetch", fetchMock);
-  render(<LivePanel track={tracking} satellite={satellite} path={path} onDismiss={vi.fn()} />);
-  const plus10 = screen.getAllByRole("button", { name: "+10" })[0] as HTMLElement;
+  const plus10 = (await screen.findAllByRole("button", { name: "+10" }))[0] as HTMLElement;
   await userEvent.click(plus10);
   await waitFor(() => expect(plus10).toBeDisabled());
   await userEvent.click(plus10);

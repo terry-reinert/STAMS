@@ -8,6 +8,7 @@ import { SkyPlot } from "@/components/dashboard/SkyPlot";
 import { Button } from "@/components/ui/button";
 import { formatCountdown, formatDeg, formatHzOffset, formatMhz } from "@/lib/format";
 import { reportError } from "@/lib/toast";
+import { useStation } from "@/store";
 
 interface LivePanelProps {
   track: TrackStatus;
@@ -198,14 +199,30 @@ function SkyColumn({ track, path }: { track: TrackStatus; path: Look[] }) {
   );
 }
 
-export function LivePanel({ track, satellite, path, onDismiss }: LivePanelProps) {
+function Calibration({ track }: { track: TrackStatus }) {
+  const { setTrack } = useStation();
   const [calibrating, setCalibrating] = useState(false);
+  if (!ACTIVE_STATES.has(track.state) || track.tuning === "off") {
+    return null;
+  }
   const calibrate = (down: number, up: number) => {
     setCalibrating(true);
-    patch("/track/calibration", { cal_down_hz: down, cal_up_hz: up })
+    patch<TrackStatus>("/track/calibration", { cal_down_hz: down, cal_up_hz: up })
+      .then(setTrack)
       .catch(reportError)
       .finally(() => setCalibrating(false));
   };
+  return (
+    <CalNudge
+      down={track.cal_down_hz}
+      up={track.cal_up_hz}
+      disabled={calibrating}
+      onChange={calibrate}
+    />
+  );
+}
+
+export function LivePanel({ track, satellite, path, onDismiss }: LivePanelProps) {
   const transponder = satellite?.transponders.find((t) => t.uuid === track.transponder_uuid);
   return (
     <section className="flex flex-col gap-3 border border-border bg-panel p-4">
@@ -218,12 +235,7 @@ export function LivePanel({ track, satellite, path, onDismiss }: LivePanelProps)
         </div>
       </div>
       {track.reason !== null && <p className="text-sm text-muted">{track.reason}</p>}
-      <CalNudge
-        down={track.cal_down_hz ?? 0}
-        up={track.cal_up_hz ?? 0}
-        disabled={calibrating || !ACTIVE_STATES.has(track.state) || track.tuning === "off"}
-        onChange={calibrate}
-      />
+      <Calibration track={track} />
       <div className="flex gap-2">
         <Actions track={track} onDismiss={onDismiss} />
       </div>

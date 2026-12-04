@@ -12,6 +12,7 @@ type Action =
   | { type: "event"; event: StationEvent }
   | { type: "snapshot"; track: TrackStatus; devices: DeviceOut[]; sources: SourceStatus[] }
   | { type: "devices"; devices: DeviceOut[] }
+  | { type: "track"; track: TrackStatus }
   | { type: "connected"; connected: boolean };
 
 function keyed<T>(items: T[], key: (item: T) => string): Record<string, T> {
@@ -33,6 +34,8 @@ function reduce(state: StationState, action: Action): StationState {
       };
     case "devices":
       return { ...state, devices: keyed(action.devices, byDeviceName) };
+    case "track":
+      return { ...state, track: action.track };
     case "connected":
       return { ...state, connected: action.connected };
   }
@@ -42,6 +45,8 @@ interface StationContext {
   state: StationState;
   settings: Settings | null;
   refresh: () => Promise<void>;
+  /** Replace the track status with an API reply that no event announces. */
+  setTrack: (track: TrackStatus) => void;
   reloadSettings: () => Promise<void>;
 }
 
@@ -78,6 +83,8 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     dispatch({ type: "snapshot", track, devices, sources });
   }, [reloadSettings]);
 
+  const setTrack = useCallback((track: TrackStatus) => dispatch({ type: "track", track }), []);
+
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
@@ -110,5 +117,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
     ]).catch(reportError);
   }, [state.settingsVersion, reloadSettings]);
 
-  return <Context value={{ state, settings, refresh, reloadSettings }}>{children}</Context>;
+  return (
+    <Context value={{ state, settings, refresh, setTrack, reloadSettings }}>{children}</Context>
+  );
 }
