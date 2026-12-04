@@ -107,6 +107,15 @@ who can reach that port move the rotator, retune radios, and change settings.
 STAMS prints a warning at startup when you do this. Keep it on loopback and put an
 authenticating proxy or an SSH tunnel in front of it if you need remote access.
 
+Because the API has no authentication, a web page open in your browser could
+otherwise send a request to the station, such as parking the rotator, without any
+preflight. STAMS refuses every request that is not GET, HEAD, or OPTIONS, and every
+WebSocket handshake, with `403` when its `Origin` header names a different host or
+port than its `Host` header. A request with no `Origin` is refused only when
+`Sec-Fetch-Site` is `cross-site`. Clients that send neither header, such as `curl` and
+the `stams` command line, are not affected. A reverse proxy in front of STAMS must pass
+the original `Host` header through, or the browser's own requests will be refused.
+
 ## `[[devices]]`
 
 One table per radio or rotator.

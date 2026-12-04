@@ -19,6 +19,7 @@ from stams.api import (
     routes_station,
     routes_track,
 )
+from stams.api.origin import OriginGuard
 from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
@@ -115,6 +116,7 @@ def create_app(service: Service) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.service = service
+    app.add_middleware(OriginGuard)
     app.add_exception_handler(ConfigError, _config_error)
     app.add_exception_handler(PttForbidden, _ptt_forbidden)
     app.add_exception_handler(DeviceUnavailable, _conflict)
