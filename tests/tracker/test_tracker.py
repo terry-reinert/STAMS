@@ -1275,6 +1275,118 @@ async def test_failed_configure_is_retried_after_the_retry_interval(
     assert tracker.status.state is TrackState.PREPOSITIONING
 
 
+async def power_cycle(rig: Rig, name: str) -> None:
+    """Fault a radio's supervisor and wait for it to reconnect."""
+    supervisor = rig.station.supervisor(name)
+    reconnected = asyncio.Event()
+
+    async def instant(_delay: float) -> None:
+        return None
+
+    # The station builds its supervisors with the default backoff sleep and has no way to
+    # pass another, so the reconnect delay is replaced here to keep the test instant.
+    supervisor._sleep = instant
+    supervisor.on_health(
+        lambda _n, h: reconnected.set() if h.state is DeviceState.CONNECTED else None
+    )
+    await supervisor.fault("power cycled")
+    await asyncio.wait_for(reconnected.wait(), timeout=1)
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_reconnected_radio_is_configured_again_before_it_is_tuned(rig, fm_satellite, p):
+    tracker, rig_radio, sdr = rig.tracker, rig.radio("rig"), rig.radio("sdr")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    assert configures(rig_radio) == ["configure downlink=MAIN uplink=SUB"]
+    before = len(rig_radio.commands)
+
+    await power_cycle(rig, "rig")
+    await rig.tick_every_second(1)
+
+    assert rig_radio.commands[before : before + 4] == [
+        "configure downlink=MAIN uplink=SUB",
+        "set_mode MAIN FM",
+        "set_mode SUB FM",
+        "set_subtone 67.0",
+    ]
+    while tracker.status.state in {TrackState.TRACKING, TrackState.PARKING}:
+        await rig.tick_every_second(1)
+    assert any(c.startswith("set_frequency") for c in rig_radio.commands[before + 4 :])
+    assert configures(rig_radio) == ["configure downlink=MAIN uplink=SUB"] * 2
+    assert configures(sdr) == ["configure downlink=CURRENT"]
+    assert rig.events.of("track.alert") == []
+    assert tracker.status.state is TrackState.DONE
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_reconnected_radio_on_another_frequency_is_retuned_not_followed(rig, fm_satellite, p):
+    tracker, rig_radio = rig.tracker, rig.radio("rig")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    before = len(rig_radio.commands)
+
+    rig_radio.turn_dial(Vfo.MAIN, 300_000)
+    rig_radio.turn_dial(Vfo.SUB, -40_000)
+    await power_cycle(rig, "rig")
+    await rig.tick_every_second(1)
+
+    status = tracker.status
+    assert status.look is not None
+    rr = status.look.range_rate_m_s
+    assert (status.f_down_sat, status.f_up_sat) == (DOWN_HZ, UP_HZ)
+    step = tracker._radio_step
+    assert step is not None and step.last is not None
+    assert step.last.intent is None
+    assert rig_radio.commands[before:] == [
+        "configure downlink=MAIN uplink=SUB",
+        "set_mode MAIN FM",
+        "set_mode SUB FM",
+        "set_subtone 67.0",
+        f"set_frequency MAIN {to_radio_downlink(DOWN_HZ, rr)}",
+        f"set_frequency SUB {to_radio_uplink(UP_HZ, rr)}",
+    ]
+    assert rig.events.of("track.alert") == []
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_failed_reconfigure_alerts_once_and_rests_the_radio(rig, fm_satellite, p):
+    tracker, rig_radio, sdr = rig.tracker, rig.radio("rig"), rig.radio("sdr")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.max_time)
+    await rig.tick_every_second(5)
+    configured = rig_radio.configure
+    refusals = [CommandRejected("rig: sat mode refused")] * 2
+
+    async def configure_twice_refused(assignment: Any) -> None:
+        if refusals:
+            raise refusals.pop()
+        await configured(assignment)
+
+    rig_radio.configure = configure_twice_refused
+    rig_radio.turn_dial(Vfo.MAIN, 300_000)
+    await power_cycle(rig, "rig")
+    before, sdr_sends = len(rig_radio.commands), len(set_frequencies(sdr))
+
+    await rig.tick_every_second(2 * int(RADIO_RETRY_S))
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert alerts == [{"reason": "rig: sat mode refused", "device": "rig", "norad_id": 25544}]
+    assert refusals == []
+    assert rig_radio.commands[before:] == []
+    assert len(set_frequencies(sdr)) > sdr_sends
+    assert tracker.status.state is TrackState.TRACKING
+
+    await rig.tick_every_second(1)
+    assert rig_radio.commands[before] == "configure downlink=MAIN uplink=SUB"
+    await rig.tick_every_second(30)
+    assert any(c.startswith("set_frequency") for c in rig_radio.commands[before:])
+    assert len(rig.events.of("track.alert")) == 1
+    assert tracker.status.state is TrackState.TRACKING
+    assert tracker.status.f_down_sat == DOWN_HZ
+
+
 @pytest.mark.parametrize("settings", [RADIO_SETTINGS])
 async def test_radio_removed_mid_pass_is_alerted_and_the_pass_goes_on(rig, fm_satellite, p):
     tracker = rig.tracker

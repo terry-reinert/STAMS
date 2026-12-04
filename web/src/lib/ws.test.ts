@@ -79,10 +79,12 @@ describe("connectEvents", () => {
     expect(onEvent).not.toHaveBeenCalled();
   });
 
-  it("reports disconnected on error", () => {
+  it("leaves the status to the close handler when an error arrives", () => {
     const { onStatus } = connect();
+    latest().onopen?.();
     latest().onerror?.();
-    expect(onStatus).toHaveBeenLastCalledWith("disconnected");
+    expect(onStatus).toHaveBeenLastCalledWith("connected");
+    expect(onStatus).toHaveBeenCalledTimes(1);
   });
 
   it("sends a ping every interval once open", () => {
@@ -186,6 +188,20 @@ describe("liveness watchdog", () => {
     expect(FakeSocket.instances).toHaveLength(2);
     vi.advanceTimersByTime(60000);
     expect(silent.sent).toEqual(['{"type":"ping"}']);
+  });
+
+  it("closes and retries a socket that never opens", () => {
+    const { onStatus } = connect();
+    const stuck = latest();
+    vi.advanceTimersByTime(39999);
+    expect(stuck.closed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(stuck.closed).toBe(true);
+    expect(stuck.onclose).toBeNull();
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenLastCalledWith("disconnected");
+    vi.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
   });
 
   it("keeps a socket open while messages keep arriving", () => {

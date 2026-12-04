@@ -100,12 +100,31 @@ with a patch that gives all four keys, such as
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `bind` | `"127.0.0.1:8730"` | `HOST:PORT` to listen on. An IPv6 host needs brackets, as in `[::1]:8730`. |
+| `allowed_hosts` | `[]` | Extra hostnames or addresses a request may name in its `Host` header, such as `["station.lan"]`. |
 
 The `--bind` option of `stams serve` overrides this value. The control API has no
 authentication. Binding a non-loopback address, such as `0.0.0.0:8730`, lets anyone
 who can reach that port move the rotator, retune radios, and change settings.
 STAMS prints a warning at startup when you do this. Keep it on loopback and put an
 authenticating proxy or an SSH tunnel in front of it if you need remote access.
+
+Because the API has no authentication, a web page open in your browser could
+otherwise send a request to the station, such as parking the rotator, without any
+preflight. STAMS refuses every request that is not GET, HEAD, or OPTIONS, and every
+WebSocket handshake, with `403` when its `Origin` header names a different host or
+port than its `Host` header. A request with no `Origin` is refused only when
+`Sec-Fetch-Site` is `cross-site`. Clients that send neither header, such as `curl` and
+the `stams` command line, are not affected. A reverse proxy in front of STAMS must pass
+the original `Host` header through, or the browser's own requests will be refused.
+
+A page can also rebind its own domain name to the station's address, which makes its
+`Origin` and `Host` agree and lets it read responses. To stop that, every request and
+WebSocket handshake, `GET` included, is refused with `403` unless the hostname in its
+`Host` header is `localhost`, `127.0.0.1`, `::1`, the host of `bind`, or listed in
+`allowed_hosts`. The port, letter case, and a trailing dot are ignored, and changes to
+`allowed_hosts` apply without a restart. When `bind` is a wildcard such as `0.0.0.0` and
+`allowed_hosts` is empty, any `Host` is accepted and only the `Origin` check applies, so
+that station is exposed to DNS rebinding until you set `allowed_hosts`.
 
 ## `[[devices]]`
 
@@ -412,6 +431,14 @@ missing. Both work from arming until LOS; once the rotator is parking they answe
 A dial frequency must be greater than 0 and, for a transponder with downlink edges,
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
 answers 422 naming the field.
+
+A radio that refuses or fails a command during a pass is logged, reported once per
+pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
+goes on with the other radios. A radio that reconnects during a pass, for example
+after a power cycle, gets its role, mode, and tone commands again before it is next
+tuned. Whatever frequency it comes back on is not taken as a dial turn: it is set
+back to the Doppler-corrected frequency. A failed reconfigure is handled like any
+other radio failure.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
