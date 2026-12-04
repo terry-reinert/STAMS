@@ -12,6 +12,8 @@ class FakeRotctld:
         received: Every request line received, with its newline stripped.
         silent: When true, requests are read but never answered.
         close_without_rprt: When true, the connection is closed on the first request.
+        stream_junk: When true, endless non-RPRT lines are sent in answer to a request.
+        line_ending: Line terminator used in replies.
     """
 
     def __init__(self, replies: dict[str, str] | None = None) -> None:
@@ -19,6 +21,8 @@ class FakeRotctld:
         self.received: list[bytes] = []
         self.silent = False
         self.close_without_rprt = False
+        self.stream_junk = False
+        self.line_ending = "\n"
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
 
@@ -46,6 +50,20 @@ class FakeRotctld:
                 return
             if self.silent:
                 continue
+            if self.stream_junk:
+                await self._stream_junk(writer)
+                return
             command = line.decode().strip().removeprefix("+")
-            writer.write(self.replies.get(command, "RPRT -1\n").encode())
+            reply = self.replies.get(command, "RPRT -1\n")
+            writer.write(reply.replace("\n", self.line_ending).encode())
             await writer.drain()
+
+    @staticmethod
+    async def _stream_junk(writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                writer.write(b"Junk: 1\n")
+                await writer.drain()
+                await asyncio.sleep(0)
+        except OSError:
+            return

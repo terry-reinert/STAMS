@@ -123,7 +123,8 @@ A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique
 and each `driver` must be an installed plugin; the server refuses to start otherwise.
 
-The bundled driver is `sim`, available as both a radio and a rotator. Run
+The bundled drivers are `sim`, available as both a radio and a rotator, and `hamlib_rot`,
+a rotator reached through a Hamlib `rotctld` daemon. Run
 `GET /api/v1/schema/drivers` for the settings of every installed driver.
 
 Simulated radio settings:
@@ -140,6 +141,29 @@ Simulated rotator settings:
 | `slew_deg_s` | `6.0` | Slew rate on each axis, greater than 0 |
 | `az_max_deg` | `450` | Highest reachable azimuth |
 | `el_max_deg` | `180` | Highest reachable elevation |
+
+`hamlib_rot` rotator settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `host` | `127.0.0.1` | Host running `rotctld` |
+| `port` | `4533` | `rotctld` TCP port, 1 to 65535 |
+| `timeout_s` | `2.0` | Timeout for each connect and request, greater than 0 |
+| `az_min_deg` | `0` | Lowest azimuth accepted |
+| `az_max_deg` | `450` | Highest azimuth accepted |
+| `el_min_deg` | `0` | Lowest elevation accepted |
+| `el_max_deg` | `180` | Highest elevation accepted |
+
+```toml
+[[devices]]
+name = "g5500"
+driver = "hamlib_rot"
+roles = ["rotator"]
+
+[devices.settings]
+host = "127.0.0.1"
+port = 4533
+```
 
 ## `[roles.preference]`
 

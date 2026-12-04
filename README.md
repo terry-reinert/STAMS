@@ -1,9 +1,9 @@
 # STAMS
 
 Satellite Tracking and Monitoring Station, a service for amateur radio satellite
-ground stations. This is phase 1: pass prediction, the satellite catalog, device
-selection, and the HTTP API and command line, with simulated radios and rotators.
-Control of real hardware comes in later phases.
+ground stations: pass prediction, the satellite catalog, device selection, and the HTTP
+API and command line. Rotators can be driven through a Hamlib `rotctld` daemon; radios
+are simulated so far, and control of real radios comes later.
 
 ## What it does today
 
@@ -33,7 +33,7 @@ Control of real hardware comes in later phases.
 - Rotator tracking during a pass and unattended, scheduled passes
 - Telemetry ingest from external decoders
 - Icom radios over CI-V
-- Hamlib-compatible rigs and rotators
+- Hamlib-compatible rigs through `rigctld`
 - Rotators with a GS-232 interface
 - SDR applications that accept rigctl-style tuning commands
 

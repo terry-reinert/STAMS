@@ -36,6 +36,7 @@ class HamlibClient:
             OSError: If the daemon is unreachable.
             TimeoutError: If the connection is not made within the timeout.
         """
+        await self.close()
         async with asyncio.timeout(self._timeout_s):
             self._reader, self._writer = await asyncio.open_connection(self._host, self._port)
 
@@ -48,7 +49,7 @@ class HamlibClient:
         try:
             async with asyncio.timeout(self._timeout_s):
                 await writer.wait_closed()
-        except OSError, TimeoutError:
+        except OSError:
             pass  # the link is being discarded; a failed goodbye changes nothing
 
     async def request(self, command: str) -> dict[str, str]:
@@ -58,11 +59,12 @@ class HamlibClient:
             command: Command and arguments without the leading ``+``, such as ``P 10.0 5.0``.
 
         Returns:
-            The reply's key and value lines. The echoed command header is dropped.
+            Every ``Key: value`` line of the reply. The echoed command header is a line like
+            any other, so it appears as a key too.
 
         Raises:
             ConnectionError: If not connected, or the peer closes before ``RPRT``.
-            TimeoutError: If a write or read exceeds the timeout.
+            TimeoutError: If the whole exchange takes longer than the timeout.
             NotImplementedError: If the daemon reports the command unsupported.
             OSError: If the daemon reports a link error.
             CommandRejected: For any other non-zero ``RPRT`` code.
@@ -72,19 +74,17 @@ class HamlibClient:
         async with asyncio.timeout(self._timeout_s):
             self._writer.write(f"+{command}\n".encode())
             await self._writer.drain()
-        lines: list[str] = []
-        while True:
-            line = await self._read_line()
-            match = _RPRT.fullmatch(line)
-            if match:
-                self._raise_for_code(int(match.group(1)), command)
-                return _parse_pairs(lines[1:])
-            lines.append(line)
+            lines: list[str] = []
+            while True:
+                line = await self._read_line(self._reader)
+                match = _RPRT.fullmatch(line)
+                if match:
+                    self._raise_for_code(int(match.group(1)), command)
+                    return _parse_pairs(lines)
+                lines.append(line)
 
-    async def _read_line(self) -> str:
-        assert self._reader is not None
-        async with asyncio.timeout(self._timeout_s):
-            raw = await self._reader.readline()
+    async def _read_line(self, reader: asyncio.StreamReader) -> str:
+        raw = await reader.readline()
         if not raw:
             raise ConnectionError(f"{self._name}: connection closed before RPRT")
         return raw.decode(errors="replace").strip()

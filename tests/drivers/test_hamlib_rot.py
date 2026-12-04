@@ -161,3 +161,12 @@ async def test_calls_before_connect_raise(server):
 def test_entry_point_registered():
     points = {ep.name: ep.value for ep in entry_points(group="stams.rotators")}
     assert points["hamlib_rot"] == "stams.drivers.hamlib_rot:HamlibRotator"
+
+
+async def test_rounding_to_wire_precision_happens_before_range_check(server):
+    rotator = make_rotator(server, az_max_deg=359.99)
+    await rotator.connect()
+    with pytest.raises(CommandRejected):
+        await rotator.set_position(AzEl(azimuth_deg=359.98, elevation_deg=0))
+    await rotator.close()
+    assert server.received == [b"+p\n"]

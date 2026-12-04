@@ -111,16 +111,17 @@ class HamlibRotator:
             CommandRejected: If ``target`` is outside the configured limits; nothing is sent.
         """
         caps = self.capabilities
+        az = round(target.azimuth_deg, 1)
+        el = round(target.elevation_deg, 1)
         if not (
-            caps.az_min_deg <= target.azimuth_deg <= caps.az_max_deg
-            and caps.el_min_deg <= target.elevation_deg <= caps.el_max_deg
+            caps.az_min_deg <= az <= caps.az_max_deg and caps.el_min_deg <= el <= caps.el_max_deg
         ):
             raise CommandRejected(
-                f"{self.name}: az={target.azimuth_deg:.1f} el={target.elevation_deg:.1f} is "
+                f"{self.name}: az={az:.1f} el={el:.1f} is "
                 f"outside az {caps.az_min_deg:g}..{caps.az_max_deg:g} "
                 f"el {caps.el_min_deg:g}..{caps.el_max_deg:g}"
             )
-        command = f"P {target.azimuth_deg:.1f} {target.elevation_deg:.1f}"
+        command = f"P {az:.1f} {el:.1f}"
         await self._guarded(lambda: self._client.request(command))
 
     async def stop(self) -> None:
