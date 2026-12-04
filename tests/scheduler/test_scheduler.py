@@ -91,6 +91,7 @@ class FakeTracker:
         self.started: list[tuple[int, datetime, TrackOrigin]] = []
         self.stopped: list[str] = []
         self.busy = 0
+        self.attempts = 0
         self.error: Exception | None = None
         self._ids = itertools.count(first_pass_id)
 
@@ -103,6 +104,7 @@ class FakeTracker:
         origin: TrackOrigin = TrackOrigin.MANUAL,
     ) -> TrackStatus:
         assert satellite.norad_id == p.norad_id
+        self.attempts += 1
         if self.busy:
             self.busy -= 1
             raise TrackBusy
@@ -432,6 +434,23 @@ async def test_start_failure_marks_the_pass_skipped(env):
     assert len(await env.skipped()) == 1
 
 
+async def test_unexpected_start_error_is_tried_once_and_recorded(env, caplog):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = RuntimeError("database is locked")
+    await env.tick_at(p.aos - LEAD)
+    reason = "start failed: database is locked"
+    assert (env.row(p).status, env.row(p).reason) == (S.SKIPPED, reason)
+    assert await env.skipped() == [(ISS, p.aos, reason)]
+    for _ in range(3):
+        env.clock.advance(1)
+        await env.scheduler.tick()
+    assert env.tracker.attempts == 1
+    assert len(await env.skipped()) == 1
+    failures = [r for r in caplog.records if r.name == "stams.scheduler" and r.exc_info]
+    assert len(failures) == 1
+
+
 async def test_start_failure_survives_a_new_prediction(env):
     p = iss(T0 + timedelta(hours=1))
     can(env, p)
@@ -690,6 +709,30 @@ async def test_manual_track_of_a_table_pass_shows_running_then_done(env):
     env.tracker.set_state(TrackState.DONE)
     await env.tick_at(T0 + timedelta(minutes=2))
     assert env.row(p).status is S.DONE
+
+
+async def test_manual_track_keeps_its_row_when_prediction_shifts(env):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    await env.scheduler.tick()
+    assert env.row(p).status is S.QUEUED
+    env.tracker.status = track_status(TrackState.TRACKING, p, 5)
+    await env.tick_at(p.aos - LEAD - 10 * SECOND)
+    assert env.row(p).status is S.RUNNING
+    shifted = iss(p.aos + 3 * SECOND)
+    can(env, shifted)
+    env.scheduler.invalidate("catalog")
+    await env.tick_at(p.aos)
+    assert [pass_key(r) for r in env.scheduler.table] == [pass_key(shifted)]
+    assert env.row(shifted).status is S.RUNNING
+    env.tracker.set_state(TrackState.ABORTED)
+    await env.tick_at(p.aos + SECOND)
+    assert env.row(shifted).status is S.DONE
+    for _ in range(3):
+        env.clock.advance(60)
+        await env.scheduler.tick()
+    assert env.tracker.attempts == 0
+    assert await env.skipped() == []
 
 
 async def test_force_unknown_pass_is_rejected(env):

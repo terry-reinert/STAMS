@@ -344,7 +344,12 @@ class Scheduler:
         return pass_key(match) if match is not None else None
 
     def _observe_tracker(self, status: TrackStatus) -> None:
-        """Note the running pass, and mark the one seen running before as finished."""
+        """Note the running pass, and mark the one seen running before as finished.
+
+        A running pass the scheduler did not start, a manual track, is remembered by its pass
+        id once it matches a row, so a new prediction carries it over as it does the
+        scheduler's own.
+        """
         active = status.state in ACTIVE_STATES
         seen = self._seen
         if seen is not None and (not active or status.pass_id != seen.pass_id):
@@ -354,6 +359,15 @@ class Scheduler:
             self._seen = None
         if active:
             self._seen = status
+            self._remember(status)
+
+    def _remember(self, status: TrackStatus) -> None:
+        """Map an active track's pass id to its row the first time it matches one."""
+        if status.pass_id is None or status.pass_id in self._started:
+            return
+        key = self._key_of(status)
+        if key is not None:
+            self._started[status.pass_id] = key
 
     def _resolve(self) -> None:
         """Resolve the table; a pass skipped for good stays out of overlaps.
@@ -458,6 +472,10 @@ class Scheduler:
             return
         except (LocationUnset, KeyError, CommandRejected) as err:
             await self._skip(due, _start_failure(err))
+            return
+        except Exception as err:
+            _LOG.exception("scheduler could not start %s at %s", due.name, due.aos.isoformat())
+            await self._skip(due, f"start failed: {err}")
             return
         key = pass_key(due)
         self._held.pop(key, None)
