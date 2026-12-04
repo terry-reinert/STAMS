@@ -55,6 +55,7 @@ Applying a change restarts only what the change touches:
 | `[[sources]]` | The source refresh loop is rebuilt with the new sources |
 | `[[devices]]` | Only devices whose table was added, removed, or changed reconnect; the others stay connected |
 | `[roles.preference]` | Used for the next role selection; no device reconnects |
+| `[tracker]` | Used from the next track; a running track keeps the values it started with |
 | `[server]` | Saved; takes effect after a restart |
 
 Every other setting takes effect immediately.
@@ -275,6 +276,9 @@ park, for example because its home is outside its limits, still ends the pass
 `completed`, with reason `park refused: <message>`.
 
 ## `[tracker]`
+
+These settings are read once when a track starts. A change applies from the next
+track; a track already running keeps the values it started with.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
