@@ -15,9 +15,9 @@ starts the pass that is due. Every row of the table has one status:
 - ``done``: it was started once and has ended.
 
 A queued or forced pass is due from its lead time before AOS until its LOS, and starts
-when the tracker is free. A forced pass stops an automatic track to start; a queued pass
-waits for one to finish. A manual track is never stopped: a pass waits for it, and is
-skipped if it is still waiting at its LOS.
+when the tracker is free. A forced pass stops an automatic track to start, unless that
+track is a forced pass too; a queued pass waits for one to finish. A manual track is
+never stopped: a pass waits for it, and is skipped if it is still waiting at its LOS.
 """
 
 import asyncio

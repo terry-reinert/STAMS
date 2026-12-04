@@ -433,7 +433,7 @@ The scheduler keeps a table of the passes of every enabled satellite over
 `horizon_hours`, with a status for each. It predicts them again every 30 minutes, and
 at once when the catalog, the location, the satellite list, or the `[scheduler]` settings
 change. `stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside
-each pass that is not queued or running. Every change is published as a
+each pass that is a candidate or skipped. Every change is published as a
 `schedule.updated` event.
 
 | Status | Meaning |
@@ -457,6 +457,8 @@ written when its AOS arrives.
 The scheduler starts a pass `lead_seconds` before its AOS. A queued pass waits for a
 running manual track and for a rotator that is still parking. A forced pass stops an
 automatic track that is running, recorded `aborted` with reason `preempted by <satellite>`.
+A running forced pass is never stopped this way: a later forced pass that overlaps it is
+`skipped` with reason `overlaps <satellite> (forced, earlier)`.
 The scheduler never stops a manual track; a pass still waiting for one at its LOS is
 `skipped`. An operator can stop an automatic pass to track another with `POST
 /api/v1/track` and `preempt: true`, or `stams track --preempt`; it is recorded `aborted`

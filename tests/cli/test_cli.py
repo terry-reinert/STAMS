@@ -939,7 +939,14 @@ def test_schedule_force_sends_request() -> None:
     assert "forced" in result.stdout
 
 
-def test_schedule_force_without_aos_picks_the_first_open_pass() -> None:
+def set_cli_now(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
+    monkeypatch.setattr("stams.cli.main._now", lambda: now)
+
+
+def test_schedule_force_without_aos_picks_the_first_open_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_cli_now(monkeypatch, datetime(2026, 12, 3, 17, 0, tzinfo=UTC))
     later = {**make_row(), "aos": "2026-12-03T20:00:00+00:00"}
     rows = [
         make_row(status="done"),
@@ -953,6 +960,37 @@ def test_schedule_force_without_aos_picks_the_first_open_pass() -> None:
         result = runner.invoke(app, ["schedule", "force", "25544"])
     assert result.exit_code == 0, result.output
     assert json.loads(route.calls.last.request.content)["aos"] == later["aos"]
+
+
+def test_schedule_force_without_aos_passes_over_an_ended_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_cli_now(monkeypatch, datetime(2026, 12, 3, 18, 30, tzinfo=UTC))
+    later = {
+        **make_row(),
+        "aos": "2026-12-03T20:00:00+00:00",
+        "los": "2026-12-03T20:10:05+00:00",
+    }
+    rows = [make_row(status="queued"), make_row(status="skipped", reason="overlaps AO-7"), later]
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=rows)
+        route = respx.post(f"{BASE}/schedule/force").respond(json=later)
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(route.calls.last.request.content)["aos"] == later["aos"]
+
+
+def test_schedule_force_without_aos_fails_when_every_pass_has_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_cli_now(monkeypatch, datetime(2026, 12, 3, 18, 10, 5, tzinfo=UTC))
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=[make_row(status="queued")])
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "force", "25544"])
+    assert result.exit_code == 1
+    assert "no open pass of satellite 25544" in result.output
+    assert not route.called
 
 
 def test_schedule_unforce_picks_the_forced_pass() -> None:

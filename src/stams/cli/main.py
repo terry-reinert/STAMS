@@ -346,22 +346,40 @@ def schedule_table(ctx: typer.Context) -> None:
     _emit(ctx, data, _render_schedule)
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+_FORCEABLE = frozenset(
+    {
+        ScheduleStatus.CANDIDATE,
+        ScheduleStatus.QUEUED,
+        ScheduleStatus.SKIPPED,
+        ScheduleStatus.FORCED,
+    }
+)
+
+
+def _open(row: dict[str, Any], now: datetime) -> bool:
+    """Whether a row is a pass a force can still target: not started and not yet over."""
+    started = ScheduleStatus(row["status"]) not in _FORCEABLE
+    return not started and datetime.fromisoformat(row["los"]) > now
+
+
 def _pick_aos(rows: list[dict[str, Any]], norad_id: int, forced: bool) -> str:
-    """Return the AOS of the pass a force or unforce without ``--aos`` targets."""
-    if forced:
-        wanted = {
-            ScheduleStatus.CANDIDATE,
-            ScheduleStatus.QUEUED,
-            ScheduleStatus.SKIPPED,
-            ScheduleStatus.FORCED,
-        }
-        kind = "open"
-    else:
-        wanted = {ScheduleStatus.FORCED}
-        kind = "forced"
+    """Return the AOS of the pass a force or unforce without ``--aos`` targets.
+
+    A force targets the satellite's first pass that is not running, done, or over; an
+    unforce targets its first forced pass.
+    """
+    now = _now()
     for r in rows:
-        if r["norad_id"] == norad_id and ScheduleStatus(r["status"]) in wanted:
+        if r["norad_id"] != norad_id:
+            continue
+        is_forced = ScheduleStatus(r["status"]) is ScheduleStatus.FORCED
+        if _open(r, now) if forced else is_forced:
             return r["aos"]
+    kind = "open" if forced else "forced"
     typer.echo(f"error: no {kind} pass of satellite {norad_id}", err=True)
     raise typer.Exit(1)
 
@@ -379,7 +397,7 @@ AosOption = Annotated[
     str | None,
     typer.Option(
         help="AOS of the pass, ISO 8601; local time when it has no offset. "
-        "Defaults to the satellite's first pass that is not running or done."
+        "Defaults to the satellite's first pass that is not running, done, or over."
     ),
 ]
 
