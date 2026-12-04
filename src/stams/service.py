@@ -1,4 +1,4 @@
-"""Composition root: loads settings and wires the catalog, sources, station, tracker, and events."""
+"""Composition root: wires the catalog, sources, station, tracker, scheduler, and events."""
 
 import asyncio
 import logging
@@ -35,6 +35,8 @@ from stams.errors import ConfigError
 from stams.predict.observer import LocationUnset, Observer
 from stams.predict.passes import Pass, find_passes, pass_points
 from stams.predict.propagate import Look, satellite_from_elements
+from stams.scheduler.schedule import ScheduledPass
+from stams.scheduler.scheduler import Scheduler
 from stams.settings_watch import UNREADABLE, FileStamp, same_content, stamp_file, stamp_written
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
 from stams.sources.refresh import RefreshLoop
@@ -209,7 +211,10 @@ def observer_for(location: Location | None) -> Observer | None:
 
 
 class Service:
-    """Owns the database, catalog, sources, station, tracker, and event hub for one data directory.
+    """Owns the database, catalog, sources, station, tracker, scheduler, and event hub.
+
+    One service serves one data directory. The scheduler predicts again whenever the
+    location, the satellites, the scheduler settings, or the catalog change.
 
     Attributes:
         settings: Current validated settings; replaced on every update.
@@ -230,7 +235,7 @@ class Service:
     _fetcher: PoliteFetcher
     http_client: httpx.AsyncClient
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only injected clocks and sleeps for tests
         self,
         data_dir: Path,
         *,
@@ -238,6 +243,7 @@ class Service:
         http_client: httpx.AsyncClient | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         tracker_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        scheduler_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """Create a stopped service.
 
@@ -248,18 +254,21 @@ class Service:
                 and closes it on ``stop``; an injected client is never closed.
             now: Clock returning the current UTC time.
             tracker_sleep: Awaitable sleep the tracker waits on between ticks.
+            scheduler_sleep: Awaitable sleep the scheduler waits on between ticks.
         """
         self._data_dir = data_dir
         self._settings_path = settings_path or data_dir / "stams.toml"
         self._injected_client = http_client
         self._now = now
         self._tracker_sleep = tracker_sleep
+        self._scheduler_sleep = scheduler_sleep
         self.events = EventHub()
         self._db: aiosqlite.Connection | None = None
         self._station: Station | None = None
         self._history_db: aiosqlite.Connection | None = None
         self._history: PassHistory | None = None
         self._tracker: Tracker | None = None
+        self._scheduler: Scheduler | None = None
         self._refresh_task: asyncio.Task[None] | None = None
         self._watch_task: asyncio.Task[None] | None = None
         self._owns_client = False
@@ -278,7 +287,9 @@ class Service:
             raise RuntimeError("service not started")
 
     async def start(self) -> None:
-        """Load settings, open the databases, and start the station, tracker, refresh, and watcher.
+        """Load settings, open the databases, and start every part of the service.
+
+        The station, tracker, refresh loop, scheduler, and settings watcher are started.
 
         A WARNING is logged when the station location is not set.
 
@@ -304,6 +315,7 @@ class Service:
             self._station = self._build_station()
             await self._station.start()
             await self._start_tracker(self._station)
+            self._start_scheduler()
             self._watch_task = asyncio.create_task(self._watch_forever())
             self._started = True
         except BaseException:
@@ -332,6 +344,21 @@ class Service:
             monotonic=time.monotonic,
             sleep=self._tracker_sleep,
         )
+
+    def _start_scheduler(self) -> None:
+        """Build the scheduler over the tracker and pass history, and start its loop."""
+        self._scheduler = Scheduler(
+            catalog=self.catalog,
+            observer=lambda: self.observer,
+            tracker=lambda: self.tracker,
+            history=self.history,
+            events=self.events,
+            settings=lambda: self.settings,
+            lock=self._update_lock,
+            now=self._now,
+            sleep=self._scheduler_sleep,
+        )
+        self._scheduler.start()
 
     def _load_settings(self) -> None:
         if self._settings_path.exists():
@@ -392,6 +419,17 @@ class Service:
         return self._tracker
 
     @property
+    def scheduler(self) -> Scheduler:
+        """The pass scheduler.
+
+        Raises:
+            RuntimeError: The service has not been started.
+        """
+        if self._scheduler is None:
+            raise RuntimeError("service is not started; call start() first")
+        return self._scheduler
+
+    @property
     def history(self) -> PassHistory:
         """The record of tracked passes.
 
@@ -422,20 +460,29 @@ class Service:
             self.events.publish(
                 {"type": "catalog.updated", "data": {"source": status.name, "records": stored}}
             )
+            if self._scheduler is not None:
+                self._scheduler.invalidate("catalog")
 
     async def stop(self) -> None:
-        """Stop the tracker, refresh loop, and station, then close the databases and client.
+        """Stop the scheduler, tracker, refresh loop, and station, then close the databases.
 
-        A running track is aborted with the reason ``service stopping``. Safe to call more
-        than once. Waits for a settings update in progress to finish. An injected HTTP
-        client is left open.
+        The scheduler stops first, so it cannot start a pass during shutdown. A running
+        track is aborted with the reason ``service stopping``. Safe to call more than once.
+        Waits for a settings update in progress to finish. An injected HTTP client is left
+        open.
         """
         async with self._update_lock:
             self._started = False
             try:
+                await self._stop_scheduler()
                 await self._stop_tracker()
             finally:
                 await self._stop_loops_and_station()
+
+    async def _stop_scheduler(self) -> None:
+        scheduler, self._scheduler = self._scheduler, None
+        if scheduler is not None:
+            await scheduler.stop()
 
     async def _stop_tracker(self) -> None:
         tracker, self._tracker = self._tracker, None
@@ -605,8 +652,9 @@ class Service:
         ``location`` rebuilds the observer, ``sources`` rebuilds the refresh loop, and
         ``devices`` restarts only devices whose configuration differs, first stopping a
         running track that uses any of them: its rotator, uplink, downlink, or a
-        follower. Every other section, ``roles``
-        included, is read live and needs no restart.
+        follower. ``location``, ``satellites``, and ``scheduler`` mark the scheduler's
+        predictions dirty. Every other section, ``roles`` included, is read live and needs
+        no restart.
         """
         new = prepared.settings
         changed = changed_keys(self.settings, new)
@@ -619,6 +667,8 @@ class Service:
         if "devices" in changed:
             await self._release_replaced_devices(prepared.station)
             await self.station.replace_devices(prepared.station)
+        if self._scheduler is not None and {"location", "satellites", "scheduler"} & set(changed):
+            self._scheduler.invalidate("settings")
         if changed:
             self.events.publish({"type": "settings.changed", "data": {"changed": changed}})
 
@@ -896,6 +946,34 @@ class Service:
             self._require_started()
             satellite, p = await self._find_pass(norad_id, aos)
             return await self.tracker.preposition(satellite, p)
+
+    def schedule(self) -> list[ScheduledPass]:
+        """Return the scheduler's last resolved table, sorted by AOS.
+
+        Raises:
+            RuntimeError: The service is not started.
+        """
+        return self.scheduler.table
+
+    async def force_pass(self, norad_id: int, aos: datetime, forced: bool) -> ScheduledPass:
+        """Force a pass to be tracked, or withdraw that.
+
+        Args:
+            norad_id: Satellite catalog number.
+            aos: Acquisition of signal of the pass, matched within one second.
+            forced: True to force the pass, False to withdraw the force.
+
+        Returns:
+            The pass's row after resolving the table again.
+
+        Raises:
+            PassNotInTable: No row of the table matches the satellite and AOS.
+            ScheduleRejected: The pass is not trackable, already started, over, or
+                skipped for good.
+            RuntimeError: The service is not started.
+        """
+        self._require_started()
+        return await self.scheduler.force(norad_id, aos, forced)
 
     def track_status(self) -> TrackStatus:
         """Return what the tracker is doing; ``idle`` before the first track.
