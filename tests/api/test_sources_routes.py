@@ -67,7 +67,7 @@ async def test_static_files_served_at_root_when_web_build_exists(
     (dist / "index.html").write_text("<h1>stams</h1>")
     monkeypatch.setattr("stams.api.app.WEB_DIST", dist)
     transport = httpx.ASGITransport(app=create_app(service))
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         assert "<h1>stams</h1>" in (await client.get("/")).text
         assert (await client.get("/api/v1/sources")).status_code == 200
 

@@ -276,6 +276,7 @@ export interface DopplerConfig {
 
 export interface ServerConfig {
   bind: string;
+  allowed_hosts: string[];
 }
 
 export interface Settings {

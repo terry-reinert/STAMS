@@ -18,7 +18,7 @@ def no_web_build() -> None:
 
 async def test_built_ui_is_served_with_its_assets(service: Service) -> None:
     transport = httpx.ASGITransport(app=create_app(service))
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         index = (await client.get("/")).text
         assert '<div id="root">' in index
         scripts = re.findall(r'src="(/assets/[^"]+\.js)"', index)

@@ -130,7 +130,8 @@ Confirm all of these:
 - The rotator pre-positions before AOS and the antennas follow the satellite.
 - No stall is reported in the pass record.
 - At LOS the tracker parks the rotator. Because the controller has no park command, the
-  rotator moves to `home_az_deg` and `home_el_deg`, which default to 0 and 0.
+  rotator moves to `home_az_deg` and `home_el_deg`, which default to 0 and 0. The pass
+  record reads `parked` only once the readback is within `stall_deg` of home.
 
 ## 7. Record the result
 

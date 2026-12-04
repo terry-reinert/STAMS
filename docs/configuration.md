@@ -100,12 +100,31 @@ with a patch that gives all four keys, such as
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `bind` | `"127.0.0.1:8730"` | `HOST:PORT` to listen on. An IPv6 host needs brackets, as in `[::1]:8730`. |
+| `allowed_hosts` | `[]` | Extra hostnames or addresses a request may name in its `Host` header, such as `["station.lan"]`. |
 
 The `--bind` option of `stams serve` overrides this value. The control API has no
 authentication. Binding a non-loopback address, such as `0.0.0.0:8730`, lets anyone
 who can reach that port move the rotator, retune radios, and change settings.
 STAMS prints a warning at startup when you do this. Keep it on loopback and put an
 authenticating proxy or an SSH tunnel in front of it if you need remote access.
+
+Because the API has no authentication, a web page open in your browser could
+otherwise send a request to the station, such as parking the rotator, without any
+preflight. STAMS refuses every request that is not GET, HEAD, or OPTIONS, and every
+WebSocket handshake, with `403` when its `Origin` header names a different host or
+port than its `Host` header. A request with no `Origin` is refused only when
+`Sec-Fetch-Site` is `cross-site`. Clients that send neither header, such as `curl` and
+the `stams` command line, are not affected. A reverse proxy in front of STAMS must pass
+the original `Host` header through, or the browser's own requests will be refused.
+
+A page can also rebind its own domain name to the station's address, which makes its
+`Origin` and `Host` agree and lets it read responses. To stop that, every request and
+WebSocket handshake, `GET` included, is refused with `403` unless the hostname in its
+`Host` header is `localhost`, `127.0.0.1`, `::1`, the host of `bind`, or listed in
+`allowed_hosts`. The port, letter case, and a trailing dot are ignored, and changes to
+`allowed_hosts` apply without a restart. When `bind` is a wildcard such as `0.0.0.0` and
+`allowed_hosts` is empty, any `Host` is accepted and only the `Origin` check applies, so
+that station is exposed to DNS rebinding until you set `allowed_hosts`.
 
 ## `[[devices]]`
 
@@ -381,11 +400,25 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 | `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator |
 | `park_at_los` | `true` | Whether the tracker parks the rotator at loss of signal |
 
-At loss of signal with `park_at_los` set, the tracker sends one park command. The pass
-is recorded `completed` with reason `parked` as soon as the rotator accepts it; STAMS
-does not follow the readback while the rotator drives home. A rotator that refuses the
-park, for example because its home is outside its limits, still ends the pass
-`completed`, with reason `park refused: <message>`.
+At loss of signal with `park_at_los` set, the tracker sends one park command and stays
+`parking` while the rotator drives home, reading it back every tick. When the driver
+reports its home, as a move to `home_az_deg` and `home_el_deg` does, the readback feeds
+the stall watchdog: the pass is recorded `completed` with reason `parked` once the
+readback is within `stall_deg` of home, and `aborted` with the watchdog's reason if the
+rotator stalls or stops answering on the way. A rotator that refuses the park, for
+example because its home is outside its limits, still ends the pass `completed`, with
+reason `park refused: <message>`.
+
+A native park that does not report its home is verified by motion alone. The pass is
+`parked` once a readback has moved more than `stall_min_motion_deg` from where the park
+started and the readbacks over the following 2 s span less than that on both axes. If no
+readback moves that far within `stall_seconds`, the pass ends `completed` with reason
+`park unverified: no motion in <stall_seconds> s` and a warning in the log. STAMS cannot
+tell a rotator that was already home from a jammed one, so this is not an abort. A
+native park that moves and then jams short of home is still recorded `parked`, because
+motion alone cannot tell that from arriving home. A park that moves to a configured
+home, as `gs232` always does and `hamlib_rot` does when the daemon has no park command,
+is preferred because the tracker can follow it home.
 
 ## `[tracker]`
 
@@ -412,6 +445,14 @@ missing. Both work from arming until LOS; once the rotator is parking they answe
 A dial frequency must be greater than 0 and, for a transponder with downlink edges,
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
 answers 422 naming the field.
+
+A radio that refuses or fails a command during a pass is logged, reported once per
+pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
+goes on with the other radios. A radio that reconnects during a pass, for example
+after a power cycle, gets its role, mode, and tone commands again before it is next
+tuned. Whatever frequency it comes back on is not taken as a dial turn: it is set
+back to the Doppler-corrected frequency. A failed reconfigure is handled like any
+other radio failure.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

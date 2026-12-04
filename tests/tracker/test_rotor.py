@@ -161,6 +161,19 @@ async def test_stop_holds_position_and_park_drives_home(stack):
     assert (await control.readback()).azimuth_deg == pytest.approx(30 - 2)
     await control.park()
     assert target_of(supervisor) == AzEl(azimuth_deg=0, elevation_deg=0)
+    assert control.commanded == AzEl(azimuth_deg=-2, elevation_deg=1)
+
+
+class UnknownHomeSim(ClockedSim):
+    async def park(self) -> None:
+        await self.set_position(AzEl(azimuth_deg=0, elevation_deg=0))
+
+
+async def test_park_with_an_unknown_home_forgets_the_last_command(make_stack):
+    control, supervisor = await make_stack(driver_cls=UnknownHomeSim)
+    await control.force(AzEl(azimuth_deg=100, elevation_deg=10))
+    await control.park()
+    assert target_of(supervisor) == AzEl(azimuth_deg=0, elevation_deg=0)
     assert control.commanded is None
 
 

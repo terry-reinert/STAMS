@@ -1,12 +1,15 @@
 """Tests for the ``stams`` command line interface."""
 
 import asyncio
+import csv
+import io
 import json
 import logging
 import re
 import tomllib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +19,7 @@ import respx
 import uvicorn
 from typer.testing import CliRunner
 
-from stams.catalog.models import ElementSet
+from stams.catalog.models import ElementSet, Transponder
 from stams.catalog.store import CatalogStore
 from stams.cli.main import app
 from stams.cli.server import configure_logging
@@ -604,8 +607,18 @@ def test_serve_warns_on_non_loopback_bind(tmp_path: Path, fake_uvicorn: _FakeUvi
         "Warning: STAMS has no authentication; binding to 0.0.0.0 exposes "
         "control of your station to the network." in result.stderr
     )
+    assert "exposed to DNS rebinding" in result.stderr
     assert fake_uvicorn.calls[0]["host"] == "0.0.0.0"
     assert fake_uvicorn.calls[0]["port"] == 8730
+
+
+def test_serve_omits_rebinding_warning_when_hosts_are_listed(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn
+) -> None:
+    (tmp_path / "stams.toml").write_text('[server]\nallowed_hosts = ["station.lan"]\n')
+    result = runner.invoke(app, ["serve", "--bind", "0.0.0.0:8730", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert "DNS rebinding" not in result.stderr
 
 
 def test_serve_names_the_web_ui_when_it_is_built(
@@ -746,6 +759,28 @@ async def demo_selection(data_dir: Path) -> tuple[int, dict[int, str | None]]:
         finally:
             await service.stop()
     return len(stored), picks
+
+
+def bundled_norad_ids() -> list[int]:
+    csv_text = (resources.files("stams") / "demo_elements.csv").read_text(encoding="utf-8")
+    return [int(row["NORAD_CAT_ID"]) for row in csv.DictReader(io.StringIO(csv_text))]
+
+
+@pytest.mark.parametrize("norad_id", bundled_norad_ids())
+def test_demo_seeds_transponders_for_every_bundled_satellite(
+    tmp_path: Path, fake_uvicorn: _FakeUvicorn, norad_id: int
+) -> None:
+    result = runner.invoke(app, ["demo", "--data-dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+
+    async def stored() -> list[Transponder]:
+        db = await open_db(tmp_path / "stams.db")
+        try:
+            return await CatalogStore(db).transponders_for(norad_id)
+        finally:
+            await db.close()
+
+    assert asyncio.run(stored())
 
 
 def test_demo_seeds_transponders_and_selection_works(

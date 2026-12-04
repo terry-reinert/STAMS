@@ -20,6 +20,7 @@ from stams.api import (
     routes_station,
     routes_track,
 )
+from stams.api.origin import OriginGuard, allowed_host_names
 from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
@@ -85,7 +86,7 @@ async def _location_unset(request: Request, exc: Exception) -> JSONResponse:
     return _error(409, [FieldError(field="location", message=str(exc)).model_dump()])
 
 
-def create_app(service: Service) -> FastAPI:
+def create_app(service: Service, bind_host: str = "127.0.0.1") -> FastAPI:
     """Build the HTTP and WebSocket application around ``service``.
 
     The lifespan starts the service unless it is already started, and stops it on
@@ -93,6 +94,9 @@ def create_app(service: Service) -> FastAPI:
 
     Args:
         service: The service every route reads from.
+        bind_host: Host the server listens on; it, loopback, and ``server.allowed_hosts``
+            are the hosts a request may name, and a wildcard bind with no
+            ``allowed_hosts`` accepts any.
 
     Returns:
         The application; API docs are at ``/api/docs``.
@@ -118,6 +122,10 @@ def create_app(service: Service) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.service = service
+    app.add_middleware(
+        OriginGuard,
+        allowed_hosts=lambda: allowed_host_names(bind_host, service.settings.server.allowed_hosts),
+    )
     app.add_exception_handler(ConfigError, _config_error)
     app.add_exception_handler(PttForbidden, _ptt_forbidden)
     app.add_exception_handler(DeviceUnavailable, _conflict)

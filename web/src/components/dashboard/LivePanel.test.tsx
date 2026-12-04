@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { Look, SatelliteOut, TrackStatus, Transponder } from "@/api/types";
 import { LivePanel } from "@/components/dashboard/LivePanel";
-import { StationProvider, useStation } from "@/store";
+import { StationProvider, useTrack } from "@/store";
 import { bodiesPatched, fakeConnector, requestsWith, stubSnapshot } from "@/test/fixtures";
 import type { Snapshot } from "@/test/fixtures";
 
@@ -54,9 +54,9 @@ const tracking = {
 } as unknown as TrackStatus;
 
 function StoreLive({ onDismiss }: { onDismiss: () => void }) {
-  const { state } = useStation();
-  return state.track === null ? null : (
-    <LivePanel track={state.track} satellite={satellite} path={path} onDismiss={onDismiss} />
+  const track = useTrack();
+  return track === null ? null : (
+    <LivePanel track={track} satellite={satellite} path={path} onDismiss={onDismiss} />
   );
 }
 

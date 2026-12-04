@@ -152,3 +152,10 @@ def test_from_config_uses_the_tracker_stall_thresholds():
     assert not StallWatchdog.from_config(config).observe(
         0.0, commanded, AzEl(azimuth_deg=97.5, elevation_deg=0)
     )
+
+
+def test_arrived_is_within_stall_deg_on_both_axes():
+    dog = _dog()
+    assert dog.arrived(_pos(0), _pos(5, -5))
+    assert not dog.arrived(_pos(0), _pos(5.1))
+    assert not dog.arrived(_pos(0), _pos(0, 5.1))

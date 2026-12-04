@@ -217,6 +217,23 @@ class Flaky(SimRotator):
         await super().set_position(target)
 
 
+class UnknownHome(SimRotator):
+    """A sim rotator with a native park that does not say where home is."""
+
+    async def park(self) -> None:
+        await self.set_position(AzEl(azimuth_deg=0, elevation_deg=0))
+
+
+class LateStart(SimRotator):
+    """A native park with an unreported home that holds still until ``begin`` is called."""
+
+    async def park(self) -> None:
+        await self.stop()
+
+    async def begin(self) -> None:
+        await self.set_position(AzEl(azimuth_deg=0, elevation_deg=0))
+
+
 class Gated(SimRotator):
     """A sim rotator whose readback waits for ``gate`` once it is set."""
 
@@ -345,6 +362,17 @@ class Rig:
         await self.tracker.tick()
         assert self.tracker.status.state is TrackState.PREPOSITIONING
 
+    async def to_parking(self, satellite: Satellite, p: Pass) -> None:
+        """Track the last minute of a pass and reach LOS, where the tracker starts parking."""
+        await self.tracker.start(satellite, p)
+        self.clock.set(p.los - timedelta(minutes=1))
+        await self.tick()
+        while self.clock.now() < p.los:
+            await self.tick_every_second(1)
+        assert self.tracker.status.state is TrackState.PARKING
+        readback = self.tracker.status.readback
+        assert readback is not None and readback.azimuth_deg > 30
+
     async def tick(self) -> None:
         """Tick once, collecting events so a long pass cannot fill the subscriber queue."""
         await self.tracker.tick()
@@ -423,8 +451,11 @@ async def test_full_pass_prepositions_tracks_and_parks(rig, satellite, p):
     await tracker.tick()
     assert tracker.status.state is TrackState.PARKING
     await tracker.tick()
-    assert tracker.status.state is TrackState.DONE and tracker.status.reason == "parked"
+    assert tracker.status.state is TrackState.PARKING
     assert sim.target == AzEl(azimuth_deg=0, elevation_deg=0)
+    while tracker.status.state is TrackState.PARKING:
+        await rig.tick_every_second(1)
+    assert tracker.status.state is TrackState.DONE and tracker.status.reason == "parked"
 
     assert [e["type"] for e in events][:2] == ["track.state", "track.state"]
     states = [e["data"]["state"] for e in events.of("track.state")]
@@ -951,6 +982,165 @@ async def test_refused_park_completes_the_pass(rig, satellite, p):
     assert record.outcome_reason == "park refused: home outside limits"
 
 
+HOME = AzEl(azimuth_deg=0, elevation_deg=0)
+
+
+def separation(a: AzEl, b: AzEl) -> float:
+    return max(abs(a.azimuth_deg - b.azimuth_deg), abs(a.elevation_deg - b.elevation_deg))
+
+
+async def test_park_ends_parked_only_once_the_readback_reaches_home(rig, satellite, p):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    assert tracker.status.commanded == HOME
+    readbacks: list[AzEl] = []
+    while tracker.status.state is TrackState.PARKING:
+        await rig.tick_every_second(1)
+        assert tracker.status.readback is not None
+        readbacks.append(tracker.status.readback)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    stall_deg = rig.settings.tracker.stall_deg
+    assert len(readbacks) > 2
+    assert all(separation(r, HOME) > stall_deg for r in readbacks[:-1])
+    assert separation(readbacks[-1], HOME) <= stall_deg
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.outcome_reason) == ("completed", "parked")
+
+
+async def test_jam_during_park_aborts_with_the_watchdog_reason(rig, satellite, p):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    assert tracker.status.readback is not None
+    assert separation(tracker.status.readback, HOME) > rig.settings.tracker.stall_deg
+    rig.sim.jam()
+    await rig.tick_every_second(15)
+    assert tracker.status.state is TrackState.PARKING
+    await rig.tick_every_second(1)
+
+    reason = "no progress toward az 0.0 el 0.0 for 15 s"
+    assert tracker.status.state is TrackState.ABORTED
+    assert tracker.status.reason == reason
+    assert rig.station.supervisor(ROTOR).health.state is DeviceState.FAULTED
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert alerts == [{"reason": reason, "rotator": ROTOR, "norad_id": 25544}]
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.outcome_reason) == ("aborted", reason)
+
+
+AZ_OFFSET = 10.0
+
+
+def az_offset_settings() -> Settings:
+    settings = make_settings()
+    rotator = settings.devices[0].model_copy(update={"az_offset_deg": AZ_OFFSET})
+    return settings.model_copy(update={"devices": [rotator]})
+
+
+@pytest.mark.parametrize("settings", [az_offset_settings()])
+async def test_park_with_an_azimuth_offset_ends_at_home_in_the_antenna_frame(rig, satellite, p):
+    tracker = rig.tracker
+    assert rig.settings.tracker.stall_deg < AZ_OFFSET
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    home = AzEl(azimuth_deg=-AZ_OFFSET, elevation_deg=0)
+    assert tracker.status.commanded == home
+    while tracker.status.state is TrackState.PARKING:
+        await rig.tick_every_second(1)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    assert tracker.status.readback is not None
+    assert separation(tracker.status.readback, home) <= rig.settings.tracker.stall_deg
+    assert rig.sim.target == HOME
+
+
+async def park_readbacks(rig: Rig, step_seconds: float) -> list[tuple[float, AzEl]]:
+    """Tick every ``step_seconds`` while parking; return each readback with its time."""
+    readbacks: list[tuple[float, AzEl]] = []
+    while rig.tracker.status.state is TrackState.PARKING:
+        rig.clock.advance(step_seconds)
+        await rig.tick()
+        assert rig.tracker.status.readback is not None
+        readbacks.append((rig.clock.monotonic(), rig.tracker.status.readback))
+    return readbacks
+
+
+def assert_settled_after_motion(readbacks: list[tuple[float, AzEl]], min_motion: float) -> None:
+    """The last 2 s of readbacks are home and still; earlier ones were moving toward it."""
+    end = readbacks[-1][0]
+    dwell = [r for t, r in readbacks if t >= end - 2]
+    assert readbacks[-1][1] == HOME
+    assert all(separation(r, HOME) < min_motion for r in dwell)
+    assert any(separation(r, HOME) > min_motion for _, r in readbacks[: -len(dwell)])
+
+
+@pytest.mark.parametrize("driver_cls", [UnknownHome])
+async def test_park_with_unknown_home_ends_once_the_readback_settles(rig, satellite, p):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    assert tracker.status.commanded is None
+    readbacks = await park_readbacks(rig, 1)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    assert_settled_after_motion(readbacks, rig.settings.tracker.stall_min_motion_deg)
+
+
+@pytest.mark.parametrize("driver_cls", [UnknownHome])
+async def test_park_with_unknown_home_at_a_fast_tick_waits_for_the_dwell(rig, satellite, p):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    readbacks = await park_readbacks(rig, 0.2)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    assert_settled_after_motion(readbacks, rig.settings.tracker.stall_min_motion_deg)
+
+
+@pytest.mark.parametrize("driver_cls", [LateStart])
+async def test_park_with_unknown_home_waits_for_a_late_start(rig, satellite, p):
+    tracker, sim = rig.tracker, rig.sim
+    assert isinstance(sim, LateStart)
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    await rig.tick_every_second(10)
+    assert tracker.status.state is TrackState.PARKING
+    await sim.begin()
+    readbacks = await park_readbacks(rig, 1)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    assert_settled_after_motion(readbacks, rig.settings.tracker.stall_min_motion_deg)
+
+
+@pytest.mark.parametrize("driver_cls", [UnknownHome])
+async def test_jammed_park_with_unknown_home_ends_unverified(rig, satellite, p, caplog):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    rig.sim.jam()
+    await rig.tick_every_second(14)
+    assert tracker.status.state is TrackState.PARKING
+    await rig.tick_every_second(1)
+
+    reason = "park unverified: no motion in 15 s"
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == reason
+    assert rig.station.supervisor(ROTOR).health.state is DeviceState.CONNECTED
+    assert rig.events.of("track.alert") == []
+    assert reason in caplog.text
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.outcome_reason) == ("completed", reason)
+
+
 async def test_pass_sampling_runs_off_the_event_loop(rig, satellite, p, monkeypatch):
     threads: list[threading.Thread] = []
     sample = track_module.pass_points
@@ -1273,6 +1463,118 @@ async def test_failed_configure_is_retried_after_the_retry_interval(
     assert len(configures(working)) == 1
     assert len(rig.events.of("track.alert")) == 1
     assert tracker.status.state is TrackState.PREPOSITIONING
+
+
+async def power_cycle(rig: Rig, name: str) -> None:
+    """Fault a radio's supervisor and wait for it to reconnect."""
+    supervisor = rig.station.supervisor(name)
+    reconnected = asyncio.Event()
+
+    async def instant(_delay: float) -> None:
+        return None
+
+    # The station builds its supervisors with the default backoff sleep and has no way to
+    # pass another, so the reconnect delay is replaced here to keep the test instant.
+    supervisor._sleep = instant
+    supervisor.on_health(
+        lambda _n, h: reconnected.set() if h.state is DeviceState.CONNECTED else None
+    )
+    await supervisor.fault("power cycled")
+    await asyncio.wait_for(reconnected.wait(), timeout=1)
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_reconnected_radio_is_configured_again_before_it_is_tuned(rig, fm_satellite, p):
+    tracker, rig_radio, sdr = rig.tracker, rig.radio("rig"), rig.radio("sdr")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    assert configures(rig_radio) == ["configure downlink=MAIN uplink=SUB"]
+    before = len(rig_radio.commands)
+
+    await power_cycle(rig, "rig")
+    await rig.tick_every_second(1)
+
+    assert rig_radio.commands[before : before + 4] == [
+        "configure downlink=MAIN uplink=SUB",
+        "set_mode MAIN FM",
+        "set_mode SUB FM",
+        "set_subtone 67.0",
+    ]
+    while tracker.status.state in {TrackState.TRACKING, TrackState.PARKING}:
+        await rig.tick_every_second(1)
+    assert any(c.startswith("set_frequency") for c in rig_radio.commands[before + 4 :])
+    assert configures(rig_radio) == ["configure downlink=MAIN uplink=SUB"] * 2
+    assert configures(sdr) == ["configure downlink=CURRENT"]
+    assert rig.events.of("track.alert") == []
+    assert tracker.status.state is TrackState.DONE
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_reconnected_radio_on_another_frequency_is_retuned_not_followed(rig, fm_satellite, p):
+    tracker, rig_radio = rig.tracker, rig.radio("rig")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick_every_second(5)
+    before = len(rig_radio.commands)
+
+    rig_radio.turn_dial(Vfo.MAIN, 300_000)
+    rig_radio.turn_dial(Vfo.SUB, -40_000)
+    await power_cycle(rig, "rig")
+    await rig.tick_every_second(1)
+
+    status = tracker.status
+    assert status.look is not None
+    rr = status.look.range_rate_m_s
+    assert (status.f_down_sat, status.f_up_sat) == (DOWN_HZ, UP_HZ)
+    step = tracker._radio_step
+    assert step is not None and step.last is not None
+    assert step.last.intent is None
+    assert rig_radio.commands[before:] == [
+        "configure downlink=MAIN uplink=SUB",
+        "set_mode MAIN FM",
+        "set_mode SUB FM",
+        "set_subtone 67.0",
+        f"set_frequency MAIN {to_radio_downlink(DOWN_HZ, rr)}",
+        f"set_frequency SUB {to_radio_uplink(UP_HZ, rr)}",
+    ]
+    assert rig.events.of("track.alert") == []
+
+
+@pytest.mark.parametrize("settings", [RADIO_SETTINGS])
+async def test_failed_reconfigure_alerts_once_and_rests_the_radio(rig, fm_satellite, p):
+    tracker, rig_radio, sdr = rig.tracker, rig.radio("rig"), rig.radio("sdr")
+    await tracker.start(fm_satellite, p)
+    rig.clock.set(p.max_time)
+    await rig.tick_every_second(5)
+    configured = rig_radio.configure
+    refusals = [CommandRejected("rig: sat mode refused")] * 2
+
+    async def configure_twice_refused(assignment: Any) -> None:
+        if refusals:
+            raise refusals.pop()
+        await configured(assignment)
+
+    rig_radio.configure = configure_twice_refused
+    rig_radio.turn_dial(Vfo.MAIN, 300_000)
+    await power_cycle(rig, "rig")
+    before, sdr_sends = len(rig_radio.commands), len(set_frequencies(sdr))
+
+    await rig.tick_every_second(2 * int(RADIO_RETRY_S))
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert alerts == [{"reason": "rig: sat mode refused", "device": "rig", "norad_id": 25544}]
+    assert refusals == []
+    assert rig_radio.commands[before:] == []
+    assert len(set_frequencies(sdr)) > sdr_sends
+    assert tracker.status.state is TrackState.TRACKING
+
+    await rig.tick_every_second(1)
+    assert rig_radio.commands[before] == "configure downlink=MAIN uplink=SUB"
+    await rig.tick_every_second(30)
+    assert any(c.startswith("set_frequency") for c in rig_radio.commands[before:])
+    assert len(rig.events.of("track.alert")) == 1
+    assert tracker.status.state is TrackState.TRACKING
+    assert tracker.status.f_down_sat == DOWN_HZ
 
 
 @pytest.mark.parametrize("settings", [RADIO_SETTINGS])
