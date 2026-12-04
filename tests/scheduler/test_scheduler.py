@@ -25,6 +25,7 @@ from stams.predict.observer import LocationUnset, Observer
 from stams.predict.passes import Pass
 from stams.scheduler.schedule import ScheduledPass, ScheduleStatus, pass_key
 from stams.scheduler.scheduler import (
+    PREDICT_RETRY_SECONDS,
     REPREDICT_SECONDS,
     PassNotInTable,
     Scheduler,
@@ -128,6 +129,7 @@ class FakePredict:
     def __init__(self) -> None:
         self.calls = 0
         self.fail = 0
+        self.fail_for: set[int] = set()
         self.canned: dict[int, list[Pass]] | None = None
         self.on_call: Callable[[], None] | None = None
         self._real = predict_passes.find_passes
@@ -146,6 +148,8 @@ class FakePredict:
         if self.fail:
             self.fail -= 1
             raise RuntimeError("prediction failed")
+        if satellite.norad_id in self.fail_for:
+            raise RuntimeError(f"prediction failed for {satellite.norad_id}")
         if self.canned is None:
             return self._real(observer, satellite, start, horizon, min_elevation_deg)
         return list(self.canned.get(satellite.norad_id, []))
@@ -822,7 +826,7 @@ async def test_invalidate_during_prediction_is_kept(env):
     assert env.predict.calls == 4
 
 
-async def test_failed_prediction_keeps_the_table_and_waits_to_retry(env, caplog):
+async def test_failed_prediction_keeps_the_table_and_retries_after_a_minute(env, caplog):
     p = iss(T0 + timedelta(minutes=10))
     can(env, p)
     await env.scheduler.tick()
@@ -833,13 +837,126 @@ async def test_failed_prediction_keeps_the_table_and_waits_to_retry(env, caplog)
         await env.tick_at(failed_at)
         assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
         calls = env.predict.calls
-        await env.tick_at(failed_at + timedelta(seconds=REPREDICT_SECONDS - 1))
+        await env.tick_at(failed_at + timedelta(seconds=PREDICT_RETRY_SECONDS - 1))
         assert env.predict.calls == calls
-        await env.tick_at(failed_at + timedelta(seconds=REPREDICT_SECONDS))
-        assert env.predict.calls == calls + 2
+        await env.tick_at(failed_at + timedelta(seconds=PREDICT_RETRY_SECONDS))
+        assert env.predict.calls == calls + 1
+        await env.tick_at(failed_at + timedelta(seconds=2 * PREDICT_RETRY_SECONDS))
+        assert env.predict.calls == calls + 1
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert errors[0].exc_info is not None
+
+
+async def test_one_failing_satellite_keeps_the_others_and_is_retried(env, caplog):
+    first = iss(T0 + timedelta(hours=1))
+    second = so50(T0 + timedelta(hours=3))
+    can(env, first, second)
+    env.predict.fail_for = {SO50}
+    with caplog.at_level(logging.ERROR, logger="stams.scheduler"):
+        await env.scheduler.tick()
+    assert [pass_key(r) for r in env.scheduler.table] == [pass_key(first)]
+    assert "27607" in caplog.records[-1].getMessage()
+    env.predict.fail_for = set()
+    env.clock.advance(PREDICT_RETRY_SECONDS - 1)
+    await env.scheduler.tick()
+    assert env.predict.calls == 2
+    env.clock.advance(1)
+    await env.scheduler.tick()
+    assert env.predict.calls == 3
+    assert [pass_key(r) for r in env.scheduler.table] == [pass_key(first), pass_key(second)]
+
+
+async def test_failed_satellite_keeps_its_previous_passes(env):
+    p = so50(T0 + timedelta(hours=3))
+    can(env, iss(T0 + timedelta(hours=1)), p)
+    await env.scheduler.tick()
+    env.predict.fail_for = {SO50}
+    env.scheduler.invalidate("catalog")
+    await env.scheduler.tick()
+    assert env.row(p).status is S.QUEUED
+
+
+async def test_whole_prediction_failure_is_retried_after_a_minute(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    failures = [RuntimeError("observer unavailable")]
+    observer = Observer.from_location(STATION)
+
+    def flaky() -> Observer:
+        if failures:
+            raise failures.pop()
+        return observer
+
+    env.scheduler = env.make(observer=flaky)
+    await env.scheduler.tick()
+    assert env.scheduler.table == []
+    env.clock.advance(PREDICT_RETRY_SECONDS)
+    await env.scheduler.tick()
+    assert len(env.scheduler.table) == 1
+
+
+async def test_clock_stepped_back_still_repredicts(env):
+    can(env, iss(T0 + timedelta(hours=3)))
+    times = [T0]
+    env.scheduler = env.make(now=lambda: times[0])
+    await env.scheduler.tick()
+    times[0] = T0 - timedelta(seconds=REPREDICT_SECONDS - 1)
+    await env.scheduler.tick()
+    assert env.predict.calls == 2
+    times[0] = T0 - timedelta(seconds=REPREDICT_SECONDS)
+    await env.scheduler.tick()
+    assert env.predict.calls == 4
+
+
+async def test_failed_skip_write_does_not_block_the_due_pass(env, caplog, monkeypatch):
+    loser = iss(T0 + timedelta(hours=1))
+    winner = so50(loser.aos + timedelta(minutes=3))
+    can(env, loser, winner)
+    await env.scheduler.tick()
+    real_skip = env.history.skip
+    failing = [True]
+
+    async def flaky_skip(p: Pass, reason: str) -> int:
+        if failing[0]:
+            raise RuntimeError("database is locked")
+        return await real_skip(p, reason)
+
+    monkeypatch.setattr(env.history, "skip", flaky_skip)
+    with caplog.at_level(logging.ERROR, logger="stams.scheduler"):
+        await env.tick_at(winner.aos - LEAD)
+        assert env.tracker.started == [(SO50, winner.aos, TrackOrigin.SCHEDULER)]
+        await env.tick_at(winner.aos - LEAD + SECOND)
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].exc_info is not None
+    assert env.row(loser).status is S.SKIPPED
+    failing[0] = False
+    await env.tick_at(winner.aos - LEAD + 2 * SECOND)
+    assert await env.skipped() == [(ISS, loser.aos, env.row(loser).reason)]
+
+
+async def test_failed_start_skip_write_is_written_at_its_aos(env, monkeypatch):
+    p = iss(T0 + timedelta(hours=1))
+    can(env, p)
+    env.tracker.error = CommandRejected("rotator busy")
+    real_skip = env.history.skip
+    failing = [True]
+
+    async def flaky_skip(q: Pass, reason: str) -> int:
+        if failing[0]:
+            raise RuntimeError("disk full")
+        return await real_skip(q, reason)
+
+    monkeypatch.setattr(env.history, "skip", flaky_skip)
+    await env.tick_at(p.aos - LEAD)
+    assert env.row(p).status is S.SKIPPED
+    failing[0] = False
+    await env.tick_at(p.aos - SECOND)
+    assert await env.skipped() == []
+    await env.tick_at(p.aos)
+    await env.tick_at(p.aos + SECOND)
+    assert await env.skipped() == [(ISS, p.aos, "rotator busy")]
+    assert env.tracker.attempts == 1
 
 
 async def test_periodic_repredict_after_interval(env):
@@ -853,31 +970,28 @@ async def test_periodic_repredict_after_interval(env):
     assert env.predict.calls == 4
 
 
-async def test_tick_exception_does_not_stop_run(env, caplog, monkeypatch):
+async def test_tick_exception_does_not_stop_run(env, caplog):
     p = iss(T0 + timedelta(minutes=1))
     can(env, p)
-    env.tracker.error = CommandRejected("rotator busy")
-    failures = [RuntimeError("history write failed")]
-    real_skip = env.history.skip
+    failures = [RuntimeError("tracker unavailable")]
 
-    async def failing_skip(p: Pass, reason: str) -> int:
+    def tracker() -> FakeTracker:
         if failures:
             raise failures.pop()
-        return await real_skip(p, reason)
+        return env.tracker
 
-    monkeypatch.setattr(env.history, "skip", failing_skip)
     sleep = BoundedSleep(3)
-    env.scheduler = env.make(sleep=sleep)
+    env.scheduler = env.make(sleep=sleep, tracker=tracker)
     with caplog.at_level(logging.ERROR, logger="stams.scheduler"):
         env.scheduler.start()
         async with asyncio.timeout(5):
             while sleep.calls <= 3:
                 await asyncio.sleep(0)
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert len(errors) == 1
+    assert [r.getMessage() for r in errors] == ["scheduler tick failed"]
     assert errors[0].exc_info is not None
     assert env.predict.calls == 2
-    assert env.row(p).status is S.SKIPPED
+    assert env.tracker.started == [(ISS, p.aos, TrackOrigin.SCHEDULER)]
     await env.scheduler.stop()
     await env.scheduler.stop()
 
