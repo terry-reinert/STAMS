@@ -869,12 +869,32 @@ async def test_one_failing_satellite_keeps_the_others_and_is_retried(env, caplog
 
 async def test_failed_satellite_keeps_its_previous_passes(env):
     p = so50(T0 + timedelta(hours=3))
-    can(env, iss(T0 + timedelta(hours=1)), p)
+    old = iss(T0 + timedelta(hours=1))
+    can(env, old, p)
     await env.scheduler.tick()
+    new = iss(old.aos + timedelta(hours=2))
+    can(env, new, p)
     env.predict.fail_for = {SO50}
     env.scheduler.invalidate("catalog")
     await env.scheduler.tick()
+    assert [pass_key(r) for r in env.scheduler.table] == [pass_key(new), pass_key(p)]
     assert env.row(p).status is S.QUEUED
+
+
+async def test_failing_satellite_logs_once_per_streak(env, caplog):
+    can(env, iss(T0 + timedelta(hours=1)), so50(T0 + timedelta(hours=3)))
+    env.predict.fail_for = {SO50}
+    with caplog.at_level(logging.DEBUG, logger="stams.scheduler"):
+        await env.scheduler.tick()
+        env.clock.advance(PREDICT_RETRY_SECONDS)
+        await env.scheduler.tick()
+        env.predict.fail_for = set()
+        env.clock.advance(PREDICT_RETRY_SECONDS)
+        await env.scheduler.tick()
+    records = [r for r in caplog.records if "27607" in r.getMessage()]
+    assert [r.levelno for r in records] == [logging.ERROR, logging.DEBUG, logging.INFO]
+    assert records[0].exc_info is not None
+    assert "recovered" in records[2].getMessage()
 
 
 async def test_whole_prediction_failure_is_retried_after_a_minute(env):
@@ -922,17 +942,39 @@ async def test_failed_skip_write_does_not_block_the_due_pass(env, caplog, monkey
         return await real_skip(p, reason)
 
     monkeypatch.setattr(env.history, "skip", flaky_skip)
-    with caplog.at_level(logging.ERROR, logger="stams.scheduler"):
+    with caplog.at_level(logging.INFO, logger="stams.scheduler"):
         await env.tick_at(winner.aos - LEAD)
         assert env.tracker.started == [(SO50, winner.aos, TrackOrigin.SCHEDULER)]
-        await env.tick_at(winner.aos - LEAD + SECOND)
+        assert env.row(loser).status is S.SKIPPED
+        failing[0] = False
+        await env.tick_at(winner.aos - LEAD + timedelta(seconds=PREDICT_RETRY_SECONDS))
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1
     assert errors[0].exc_info is not None
-    assert env.row(loser).status is S.SKIPPED
-    failing[0] = False
-    await env.tick_at(winner.aos - LEAD + 2 * SECOND)
+    assert "recorded" in caplog.records[-1].getMessage()
     assert await env.skipped() == [(ISS, loser.aos, env.row(loser).reason)]
+
+
+async def test_failed_skip_write_is_retried_once_a_minute(env, monkeypatch):
+    loser = iss(T0 + timedelta(hours=1))
+    winner = so50(loser.aos + timedelta(minutes=3))
+    can(env, loser, winner)
+    await env.scheduler.tick()
+    attempts: list[datetime] = []
+
+    async def failing_skip(p: Pass, reason: str) -> int:
+        attempts.append(env.clock.now())
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(env.history, "skip", failing_skip)
+    await env.tick_at(loser.aos)
+    for _ in range(int(PREDICT_RETRY_SECONDS) - 1):
+        env.clock.advance(1)
+        await env.scheduler.tick()
+    assert attempts == [loser.aos]
+    env.clock.advance(1)
+    await env.scheduler.tick()
+    assert attempts == [loser.aos, loser.aos + timedelta(seconds=PREDICT_RETRY_SECONDS)]
 
 
 async def test_failed_start_skip_write_is_written_at_its_aos(env, monkeypatch):

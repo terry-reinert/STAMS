@@ -13,7 +13,7 @@ table has one status:
 - ``skipped``: not to be tracked: it lost an overlap, its start failed, or a manual track
   held the station until its LOS. A skipped pass is written to the pass history once,
   when its AOS arrives, or at once when its start failed; a failed write is logged once
-  and tried again each tick from its AOS.
+  and tried again a minute later, from its AOS.
 - ``running``: the tracker is running it.
 - ``done``: it was started once and has ended.
 
@@ -180,7 +180,8 @@ class Scheduler:
         self._last_predicted: datetime | None = None
         self._retry_from: datetime | None = None
         self._unpredicted: frozenset[int] | None = None
-        self._unwritten: set[PassKey] = set()
+        self._failing: set[int] = set()
+        self._unwritten: dict[PassKey, datetime] = {}
         self._published: list[tuple[PassKey, ScheduleStatus, str | None]] | None = None
         self._task: asyncio.Task[None] | None = None
         self._stopping = False
@@ -238,7 +239,7 @@ class Scheduler:
                 raise ScheduleRejected("pass already skipped")
             if self._failed.pop(key, None) is not None:
                 self._recorded.discard(key)
-                self._unwritten.discard(key)
+                self._unwritten.pop(key, None)
             self._forced.add(key)
         else:
             self._forced.discard(key)
@@ -325,7 +326,7 @@ class Scheduler:
             only = self._unpredicted
         else:
             return None
-        self._retry_from = None
+        self._retry_from, self._unpredicted = None, None
         try:
             found, satellites, failed = await self._predict(now, only)
         except Exception:
@@ -359,18 +360,43 @@ class Scheduler:
         for satellite in satellites:
             if satellite.elements is None or (only is not None and satellite.norad_id not in only):
                 continue
-            try:
-                found += await asyncio.to_thread(
-                    predict_passes.find_passes, observer, satellite, now, horizon, 0.0
+            passes = await self._predict_one(observer, satellite, now, horizon)
+            if passes is None:
+                failed.add(satellite.norad_id)
+            else:
+                found += passes
+        return found, {s.norad_id: s for s in satellites}, failed
+
+    async def _predict_one(
+        self, observer: Observer, satellite: Satellite, now: datetime, horizon: timedelta
+    ) -> list[Pass] | None:
+        """Predict one satellite; return None when it fails.
+
+        The first failure of a streak is logged with its traceback, each repeat at debug,
+        and the first success after a streak at info.
+        """
+        norad_id = satellite.norad_id
+        try:
+            passes = await asyncio.to_thread(
+                predict_passes.find_passes, observer, satellite, now, horizon, 0.0
+            )
+        except Exception as err:
+            if norad_id in self._failing:
+                _LOG.debug(
+                    "pass prediction for %s (%d) failed again: %s", satellite.name, norad_id, err
                 )
-            except Exception:
+            else:
+                self._failing.add(norad_id)
                 _LOG.exception(
                     "pass prediction failed for %s (%d); keeping its previous passes",
                     satellite.name,
-                    satellite.norad_id,
+                    norad_id,
                 )
-                failed.add(satellite.norad_id)
-        return found, {s.norad_id: s for s in satellites}, failed
+            return None
+        if norad_id in self._failing:
+            self._failing.discard(norad_id)
+            _LOG.info("pass prediction for %s (%d) recovered", satellite.name, norad_id)
+        return passes
 
     def _adopt(self, fresh: list[Pass], satellites: dict[int, Satellite]) -> None:
         """Replace the predictions, carrying each remembered pass over to its new key."""
@@ -378,7 +404,14 @@ class Scheduler:
         self._forced = {moves[k] for k in self._forced if k in moves}
         self._finished = {moves[k] for k in self._finished if k in moves}
         self._recorded = {moves[k] for k in self._recorded if k in moves}
-        self._unwritten = {moves[k] for k in self._unwritten if k in moves}
+        for key in self._unwritten.keys() - moves.keys():
+            _LOG.warning(
+                "giving up recording skipped pass %d at %s: no longer predicted",
+                key[0],
+                key[1].isoformat(),
+            )
+        self._unwritten = {moves[k]: t for k, t in self._unwritten.items() if k in moves}
+        self._failing &= satellites.keys()
         self._failed = {moves[k]: r for k, r in self._failed.items() if k in moves}
         self._lost = {moves[k]: r for k, r in self._lost.items() if k in moves}
         self._started = {i: moves[k] for i, k in self._started.items() if k in moves}
@@ -470,28 +503,36 @@ class Scheduler:
                 row.status is ScheduleStatus.SKIPPED
                 and row.aos <= now
                 and pass_key(row) not in self._recorded
+                and self._write_due(pass_key(row), now)
             ):
                 await self._write_skip(row, row.reason or "skipped")
+
+    def _write_due(self, key: PassKey, now: datetime) -> bool:
+        failed_at = self._unwritten.get(key)
+        if failed_at is None:
+            return True
+        return abs(now - failed_at).total_seconds() >= PREDICT_RETRY_SECONDS
 
     async def _write_skip(self, p: ScheduledPass, reason: str) -> None:
         """Write one skip to the history; a failed write is logged once and retried later.
 
-        A pass whose write failed stays unrecorded, so ``_write_skips`` tries it again on
-        each tick from its AOS.
+        A pass whose write failed stays unrecorded, so ``_write_skips`` tries it again
+        ``PREDICT_RETRY_SECONDS`` after each failure, from its AOS.
         """
         key = pass_key(p)
         try:
             await self._history.skip(p, reason)
         except Exception:
             if key not in self._unwritten:
-                self._unwritten.add(key)
                 _LOG.exception(
                     "could not record skipped pass %s at %s; retrying",
                     p.name,
                     p.aos.isoformat(),
                 )
+            self._unwritten[key] = self._now()
             return
-        self._unwritten.discard(key)
+        if self._unwritten.pop(key, None) is not None:
+            _LOG.info("recorded skipped pass %s at %s after retrying", p.name, p.aos.isoformat())
         self._recorded.add(key)
 
     async def _expire_held(self, now: datetime) -> None:
@@ -575,7 +616,7 @@ class Scheduler:
     async def _skip(self, p: ScheduledPass, reason: str) -> None:
         """Mark a pass skipped by the scheduler itself and record it in the history now.
 
-        A failed write is retried from the pass's AOS.
+        A failed write is retried from the pass's AOS, once every ``PREDICT_RETRY_SECONDS``.
         """
         self._failed[pass_key(p)] = reason
         await self._write_skip(p, reason)
