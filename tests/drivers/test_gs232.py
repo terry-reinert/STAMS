@@ -32,11 +32,11 @@ class Timeouts:
 
     def __init__(self, generous: int = 0) -> None:
         self.delays: list[float] = []
-        self._generous = generous
+        self.generous = generous
 
     def __call__(self, delay: float) -> asyncio.Timeout:
         self.delays.append(delay)
-        return asyncio.timeout(5 if len(self.delays) <= self._generous else 0)
+        return asyncio.timeout(5 if len(self.delays) <= self.generous else 0)
 
 
 @pytest.fixture
@@ -318,11 +318,13 @@ async def test_late_reply_to_stop_does_not_answer_next_c2(peer, sleeps):
 
 
 async def test_reconnect_after_fault_opens_a_fresh_link(peer, sleeps):
-    rotator = await connected(peer, sleeps, Timeouts(generous=2))
+    timeouts = Timeouts(generous=2)
+    rotator = await connected(peer, sleeps, timeouts)
     peer.replies.clear()
     with pytest.raises(TimeoutError):
         await rotator.get_position()
     await rotator.close()
+    timeouts.generous = len(timeouts.delays) + 2
     peer.replies[b"C2\r"] = B_REPLY
     peer.received.clear()
     await rotator.connect()
