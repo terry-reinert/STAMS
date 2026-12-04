@@ -276,6 +276,7 @@ async def test_ic7410_uses_vfo_a_and_b(make_rig, make_radio):
         "FEFE80E0050000402800FD",
         "FEFE80E00700FD",
         "FEFE80E0050000412800FD",
+        "FEFE80E00700FD",
         "FEFE80E0050000422800FD",
     )
     assert radio.health().last_value == "a=28420000 b=28400000"
@@ -343,26 +344,26 @@ async def test_generic_rejects_data_mode_before_any_write(rig, make_radio):
     assert rig.received == []
 
 
-async def test_consecutive_main_reads_select_main_once(make_rig, make_radio):
+async def test_every_main_read_selects_main_first(make_rig, make_radio):
     rig = await make_rig(replies={READ_FREQ: bytes.fromhex("FEFEE07C030000804501FD")})
     radio = await make_radio(rig)
     await radio.get_frequency(Vfo.MAIN)
-    rig.received.clear()
     await radio.get_frequency(Vfo.MAIN)
-    await radio.get_frequency(Vfo.MAIN)
-    assert rig.received == [READ_FREQ, READ_FREQ]
+    select_main = bytes.fromhex("FEFE7CE007D0FD")
+    assert rig.received == [select_main, READ_FREQ, select_main, READ_FREQ]
     rig.received.clear()
     await radio.get_frequency(Vfo.SUB)
     assert rig.received == frames("FEFE7CE007D1FD", "FEFE7CE003FD", "FEFE7CE007D0FD")
 
 
-async def test_reconnecting_forgets_the_selected_band(rig, make_radio):
+async def test_main_after_sub_selects_main_again(rig, make_radio):
     radio = await make_radio(rig)
-    await radio.set_frequency(Vfo.MAIN, 145_800_000)
-    await radio.connect()
-    rig.received.clear()
-    await radio.set_frequency(Vfo.MAIN, 145_800_000)
-    assert rig.received == frames("FEFE7CE007D0FD", "FEFE7CE0050000804501FD")
+    await radio.set_frequency(Vfo.SUB, 145_850_000)
+    await radio.set_frequency(Vfo.MAIN, 435_000_000)
+    assert rig.received == [
+        *SUB_SET_145850,
+        *frames("FEFE7CE007D0FD", "FEFE7CE0050000003504FD"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -441,7 +442,11 @@ async def test_ic9100_single_role_tone_goes_on_main(rig, make_radio):
     await radio.set_subtone(88.5)
     await radio.set_subtone(None)
     assert rig.received == frames(
-        "FEFE7CE007D0FD", "FEFE7CE01B00000885FD", "FEFE7CE0164201FD", "FEFE7CE0164200FD"
+        "FEFE7CE007D0FD",
+        "FEFE7CE01B00000885FD",
+        "FEFE7CE0164201FD",
+        "FEFE7CE007D0FD",
+        "FEFE7CE0164200FD",
     )
 
 
@@ -453,7 +458,11 @@ async def test_ic7410_uplink_on_b_gets_the_tone(make_rig, make_radio):
     await radio.set_subtone(67.0)
     await radio.set_subtone(None)
     assert rig.received == frames(
-        "FEFE80E00701FD", "FEFE80E01B00000670FD", "FEFE80E0164201FD", "FEFE80E0164200FD"
+        "FEFE80E00701FD",
+        "FEFE80E01B00000670FD",
+        "FEFE80E0164201FD",
+        "FEFE80E00701FD",
+        "FEFE80E0164200FD",
     )
 
 

@@ -135,8 +135,8 @@ class IcomCivRadio:
     """Icom transceiver driven through CI-V frames on a serial port.
 
     Each command first drains pending input for up to ``DRAIN_TIMEOUT_S`` (5 ms), then
-    reads until the radio's reply arrives. The selected band is remembered, so ``07`` is
-    written only when the selection changes.
+    reads until the radio's reply arrives. Every command on a VFO selects it with ``07``
+    first, so a band chosen at the front panel never redirects a write.
     """
 
     settings_model = IcomCivSettings
@@ -175,7 +175,6 @@ class IcomCivRadio:
         self._serial: serialx.AsyncSerial | None = None
         self._frequencies: dict[str, int] = {}
         self._sub_set_hz: int | None = None
-        self._selected: int | None = None
         self._uplink_vfo = Vfo.CURRENT
         self._warned_sub = False
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
@@ -259,14 +258,10 @@ class IcomCivRadio:
         return reply
 
     async def _select(self, side: int) -> None:
-        if side == self._selected:
-            return
-        self._selected = None
         await self._send(bytes((_SELECT, side)))
-        self._selected = side
 
     async def _on_vfo[T](self, vfo: Vfo, call: Callable[[], Awaitable[T]]) -> T:
-        """Select ``vfo`` if it is not selected, run ``call``, and after SUB select MAIN.
+        """Select ``vfo``, run ``call``, and after SUB select MAIN again.
 
         MAIN stays selected so the radio's dial keeps tuning MAIN between commands.
         """
@@ -304,7 +299,6 @@ class IcomCivRadio:
         self._frequencies = {}
         self._sub_set_hz = None
         self._warned_sub = False
-        self._selected = None
         serial: serialx.AsyncSerial | None = None
         try:
             serial = serialx.async_serial_for_url(

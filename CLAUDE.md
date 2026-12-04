@@ -52,7 +52,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/drivers/hamlib_rot.py` `hamlib_rot` rotator driver over that client
 - `src/stams/drivers/hamlib_net.py` `hamlib_net` radio driver over that client, with `hamlib`, `sdrpp`, `gqrx`, and `sdroxide` profiles setting capabilities and commands; `hamlib` and `sdroxide` speak the extended protocol with VFO names per a plain `\chk_vfo` probe, `sdrpp` and `gqrx` the plain protocol with no probe
 - `src/stams/drivers/civ.py` pure CI-V frame codec: BCD frequencies, `build_frame`, `parse_frames`, the sub-command table, and mode bytes
-- `src/stams/drivers/icom_civ.py` `icom_civ` radio driver over CI-V with `ic9100`, `ic7410`, and `generic` models, IC-9100 satellite mode, the tone on the uplink band, a remembered band selection, and the reply matching that skips echoes and transceive frames
+- `src/stams/drivers/icom_civ.py` `icom_civ` radio driver over CI-V with `ic9100`, `ic7410`, and `generic` models, IC-9100 satellite mode, the tone on the uplink band, a band select before every VFO command, and the reply matching that skips echoes and transceive frames
 - `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
 - `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
 - `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`

@@ -251,10 +251,10 @@ bytes, two digits per byte, least significant byte first: 145.800 MHz is
 | `set_subtone` | On the uplink band: `1B 00` with three BCD bytes of tenths of a hertz, big-endian (67.0 Hz is `00 06 70`), then `16 42 01`; `None` sends `16 42 00` |
 | `configure` | `16 5A 01` when the radio holds both roles, `16 5A 00` for one; `ic9100` only |
 
-The driver remembers the selected band and writes `07 <vfo>` only when the selection
-changes, so repeated commands on one band send no `07`. The memory is cleared at every
-`connect()`. Every command on SUB is followed by `07 D0`, so MAIN stays selected and the
-radio's dial tunes MAIN between commands.
+Every command on a VFO sends its `07 <vfo>` first, even when that VFO is already
+selected, so a band chosen at the front panel during a pass never redirects a write.
+Every command on SUB is followed by `07 D0`, so MAIN stays selected and the radio's dial
+tunes MAIN between commands.
 
 The uplink band for `set_subtone` comes from the last `configure` call: SUB when the
 radio holds both roles, else the VFO of its one role, and the current VFO before any
@@ -269,8 +269,8 @@ sequence:
 16 5A 01; 07 D0; 05 down; 06 mode; 07 D1; 05 up; 06 mode; 07 D0
 ```
 
-On the wire each `06` is followed by `1A 06 00`, and each SUB command by `07 D0`, so a
-second SUB command selects SUB again.
+On the wire every `05` and `06` is preceded by its own `07` select, each `06` is
+followed by `1A 06 00`, and each SUB command by `07 D0`.
 
 After each write the driver reads frames until one arrives from the
 radio's address to `E0` within `timeout_s`. `FB` is success and `FA` raises
