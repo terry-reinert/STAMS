@@ -128,7 +128,7 @@ class Tracker:
             if self._state in ACTIVE_STATES:
                 raise TrackBusy
             await self._end_task()
-            track = self._prepare(satellite, p)
+            track = await self._prepare(satellite, p)
             control = track.control
             devices = {Role.ROTATOR.value: control.name} if control is not None else {}
             self._track = replace(track, pass_id=await self._history.start(p, devices))
@@ -173,7 +173,7 @@ class Tracker:
         async with self._lock:
             if self._state in ACTIVE_STATES:
                 raise TrackBusy
-            track = self._prepare(satellite, p)
+            track = await self._prepare(satellite, p)
             if track.control is None:
                 raise CommandRejected("no rotator for satellite", field="body.norad_id")
             target = track.aos_command()
@@ -230,8 +230,8 @@ class Tracker:
         except (*_DEVICE_ERRORS, CommandRejected) as err:
             _log.warning("%s: stop failed: %r", control.name, err)
 
-    def _prepare(self, satellite: Satellite, p: Pass) -> Track:
-        return prepare_track(self._observer(), self._station, self._settings(), satellite, p)
+    async def _prepare(self, satellite: Satellite, p: Pass) -> Track:
+        return await prepare_track(self._observer(), self._station, self._settings(), satellite, p)
 
     async def _armed(self, track: Track) -> None:
         now = self._now()

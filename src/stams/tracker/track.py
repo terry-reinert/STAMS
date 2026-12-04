@@ -1,5 +1,6 @@
 """One pass prepared for tracking: its geometry, rotator, and pointing plan."""
 
+import asyncio
 from dataclasses import dataclass
 
 from skyfield.api import EarthSatellite
@@ -46,7 +47,7 @@ class Track:
         return self.plan.commanded(self.p.aos_azimuth_deg, 0)
 
 
-def prepare_track(
+async def prepare_track(
     observer: Observer | None,
     station: Station,
     settings: Settings,
@@ -54,6 +55,8 @@ def prepare_track(
     p: Pass,
 ) -> Track:
     """Pick the satellite's rotator and plan its pointing for one pass.
+
+    The pass is sampled in a worker thread so a long pass does not block the event loop.
 
     Args:
         observer: The station observer, or None while the location is unset.
@@ -79,7 +82,7 @@ def prepare_track(
         return Track(p, observer, sat, None, None)
     supervisor = station.supervisor(name)
     control = RotatorControl(supervisor, supervisor.config, settings.tracker)
-    points = pass_points(observer, sat, p, step_s=1)
+    points = await asyncio.to_thread(pass_points, observer, sat, p, step_s=1)
     plan = plan_path(
         [look.azimuth_deg for look in points],
         [look.elevation_deg for look in points],

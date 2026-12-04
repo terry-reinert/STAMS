@@ -1,6 +1,7 @@
 """Tests for the pass tracker state machine."""
 
 import asyncio
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,7 @@ from stams.predict.observer import LocationUnset, Observer
 from stams.predict.passes import Pass, find_passes
 from stams.predict.propagate import look_at, satellite_from_elements
 from stams.station.station import Station
+from stams.tracker import track as track_module
 from stams.tracker.history import PassHistory
 from stams.tracker.path import PathMode
 from stams.tracker.tracker import TrackBusy, Tracker, TrackState, TrackStatus
@@ -813,3 +815,18 @@ async def test_refused_park_completes_the_pass(rig, satellite, p):
     record = (await rig.history.recent())[0]
     assert record.outcome == "completed"
     assert record.outcome_reason == "park refused: home outside limits"
+
+
+async def test_pass_sampling_runs_off_the_event_loop(rig, satellite, p, monkeypatch):
+    threads: list[threading.Thread] = []
+    sample = track_module.pass_points
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        threads.append(threading.current_thread())
+        return sample(*args, **kwargs)
+
+    monkeypatch.setattr(track_module, "pass_points", recording)
+    await rig.tracker.preposition(satellite, p)
+    await rig.tracker.start(satellite, p)
+    assert len(threads) == 2
+    assert threading.main_thread() not in threads
