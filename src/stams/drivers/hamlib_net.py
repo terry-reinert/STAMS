@@ -163,6 +163,7 @@ class HamlibNetRadio:
         self._client = HamlibClient(name, settings.host, settings.resolved_port, settings.timeout_s)
         self._use_tokens = False
         self._frequencies: dict[str, int] = {}
+        self._selected = "main"
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
     def _fault(self, error: Exception) -> None:
@@ -181,11 +182,18 @@ class HamlibNetRadio:
             return await self._client.request(" ".join(filter(None, (command, token, args))))
         if self._profile.vfo_tokens and vfo is not Vfo.CURRENT:
             await self._client.request(f"V {token}")
+            self._selected = self._side(vfo)
         return await self._client.request(" ".join(filter(None, (command, args))))
 
+    def _side(self, vfo: Vfo) -> str:
+        if not self._profile.vfo_tokens:
+            return "main"
+        if vfo is Vfo.CURRENT:
+            return self._selected
+        return "sub" if vfo in _SUB_VFOS else "main"
+
     def _remember(self, vfo: Vfo, hz: int) -> None:
-        side = "sub" if self._profile.vfo_tokens and vfo in _SUB_VFOS else "main"
-        self._frequencies[side] = hz
+        self._frequencies[self._side(vfo)] = hz
         value = " ".join(
             f"{key}={self._frequencies[key]}" for key in ("main", "sub") if key in self._frequencies
         )
@@ -194,7 +202,8 @@ class HamlibNetRadio:
     async def _probe_vfo_mode(self) -> bool:
         try:
             reply = await self._client.request("\\chk_vfo")
-        except NotImplementedError:
+        except (NotImplementedError, CommandRejected) as error:
+            _LOG.debug("%s: chk_vfo not answered, sending no VFO names: %s", self.name, error)
             return False
         value = next((v for k, v in reply.items() if k.upper() == "CHKVFO"), None)
         if value not in ("0", "1"):
@@ -205,19 +214,22 @@ class HamlibNetRadio:
         uses_vfo_mode = await self._probe_vfo_mode()
         try:
             await self._client.request("\\dump_state")
-        except NotImplementedError:
+        except (NotImplementedError, CommandRejected) as error:
+            _LOG.debug("%s: dump_state not answered, sending no VFO names: %s", self.name, error)
             uses_vfo_mode = False
         self._use_tokens = self._profile.vfo_tokens and uses_vfo_mode
 
     async def connect(self) -> None:
         r"""Open the connection and ask whether commands must name a VFO.
 
-        Sends ``\chk_vfo`` then ``\dump_state``. Either one answered as unsupported counts
-        as no VFO names. The ``sdroxide`` profile logs a warning that the application's own
-        satellite tracking lock must be off, since it would fight the tuning sent here.
+        Sends ``\chk_vfo`` then ``\dump_state``. Either one answered as unsupported or
+        refused counts as no VFO names; only link faults fail the connection. The
+        ``sdroxide`` profile logs a warning that the application's own satellite tracking
+        lock must be off, since it would fight the tuning sent here.
         """
         self._health = DeviceHealth(state=DeviceState.CONNECTING)
         self._frequencies = {}
+        self._selected = "main"
         try:
             await self._client.connect()
             await self._probe()

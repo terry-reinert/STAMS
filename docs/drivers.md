@@ -83,7 +83,8 @@ profile does not list raises `CommandRejected` before anything is written.
 
 `connect()` sends `+\chk_vfo`, then `+\dump_state`, whose reply is only checked for
 success. `CHKVFO 1` (or `ChkVFO: 1`) means the daemon expects a VFO name in every
-command; `CHKVFO 0`, or either command answered as unsupported, means it does not.
+command; `CHKVFO 0`, or either command answered as unsupported or refused, means it
+does not. Only a link fault fails `connect()`.
 With the `sdroxide` profile, `connect()` also logs a warning: turn off the
 application's own satellite tracking lock, or it retunes against STAMS.
 
@@ -113,7 +114,8 @@ and a reply missing `Frequency` or `Mode` is a link fault.
 A frequency outside `coverage_mhz` raises `CommandRejected` before anything is
 written. `configure` ignores a satellite mode command answered as unsupported. After
 each frequency set or readback, the health `last_value` reads `main=<hz>`, followed by
-`sub=<hz>` once the sub VFO has been tuned or read.
+`sub=<hz>` once the sub VFO has been tuned or read. A `current` VFO reading is filed
+under the VFO last selected with `V`, or under `main` before any selection.
 
 `RPRT` codes, a closed connection, and timeouts map to errors as for `hamlib_rot`.
 

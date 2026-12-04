@@ -53,7 +53,7 @@ class HamlibClient:
             pass  # the link is being discarded; a failed goodbye changes nothing
 
     async def request(self, command: str) -> dict[str, str]:
-        """Send ``+<command>`` and return the reply's ``Key: value`` pairs.
+        r"""Send ``+<command>`` and return the reply's ``Key: value`` pairs.
 
         Args:
             command: Command and arguments without the leading ``+``, such as ``P 10.0 5.0``.
@@ -61,7 +61,8 @@ class HamlibClient:
         Returns:
             Every ``Key: value`` line of the reply, and every ``KEY value`` line without a
             colon. The echoed command header is a line like any other, so it appears as a
-            key too.
+            key too. Callers read only the keys they expect and ignore the rest, so body
+            lines of a reply such as ``\dump_state`` cannot be mistaken for a real value.
 
         Raises:
             ConnectionError: If not connected, or the peer closes before ``RPRT``.

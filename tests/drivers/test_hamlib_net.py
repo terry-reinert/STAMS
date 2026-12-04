@@ -140,12 +140,24 @@ async def test_malformed_chk_vfo_reply_faults(server, reply):
     assert radio.health().state is DeviceState.FAULTED
 
 
-async def test_refused_chk_vfo_fails_connect(server):
+async def test_refused_probes_connect_without_vfo_tokens(make_server, make_radio):
+    server = await make_server(chk_vfo=1)
     server.replies["\\chk_vfo"] = "RPRT -1\n"
-    radio = HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.5))
-    with pytest.raises(CommandRejected):
-        await radio.connect()
-    assert radio.health().state is DeviceState.FAULTED
+    server.replies["\\dump_state"] = "RPRT -1\n"
+    server.replies["F 145800000"] = OK
+    radio = await make_radio(server)
+    assert radio.health().state is DeviceState.CONNECTED
+    await radio.set_frequency(Vfo.CURRENT, 145_800_000)
+    assert server.received[2:] == [b"+F 145800000\n"]
+
+
+async def test_refused_dump_state_alone_clears_vfo_tokens(make_server, make_radio):
+    server = await make_server(chk_vfo=1)
+    server.replies["\\dump_state"] = "RPRT -1\n"
+    server.replies["F 145800000"] = OK
+    radio = await make_radio(server)
+    await radio.set_frequency(Vfo.CURRENT, 145_800_000)
+    assert server.received[2:] == [b"+F 145800000\n"]
 
 
 async def test_connect_accepts_colon_form_of_chk_vfo(server, make_radio):
@@ -295,6 +307,16 @@ async def test_health_reports_main_then_sub_frequency(server, make_radio):
     await radio.get_frequency(Vfo.SUB)
     assert radio.health().last_value == "main=145800000 sub=435000000"
     assert radio.health().state is DeviceState.CONNECTED
+
+
+async def test_health_labels_current_readback_with_selected_vfo(server, make_radio):
+    server.replies["V Sub"] = OK
+    server.replies["F 435000000"] = OK
+    server.replies["f"] = "get_freq:\nFrequency: 435001000\nRPRT 0\n"
+    radio = await make_radio(server)
+    await radio.set_frequency(Vfo.SUB, 435_000_000)
+    assert await radio.get_frequency(Vfo.CURRENT) == 435_001_000
+    assert radio.health().last_value == "sub=435001000"
 
 
 @pytest.mark.parametrize(
