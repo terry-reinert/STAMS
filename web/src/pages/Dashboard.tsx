@@ -10,9 +10,8 @@ import { TelemetryFeed } from "@/components/dashboard/TelemetryFeed";
 import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
-import { useSchedule } from "@/hooks/useSchedule";
 import { filterPasses, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
-import { useTrack } from "@/store";
+import { useSchedule, useTrack } from "@/store";
 
 const MIN_ELEVATION_KEY = "stams.minElevation";
 const DEFAULT_MIN_ELEVATION = 10;
