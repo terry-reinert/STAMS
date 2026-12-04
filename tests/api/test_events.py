@@ -61,6 +61,28 @@ async def test_full_queue_drops_with_warning_and_others_still_receive(
     assert healthy.qsize() == QUEUE_SIZE
 
 
+async def test_dropped_event_warning_is_logged_once_until_the_queue_drains(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    hub = EventHub()
+    slow = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "fill", "data": {}})
+
+    def warnings() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+    with caplog.at_level(logging.INFO, logger="stams.api"):
+        for _ in range(10):
+            hub.publish({"type": "late", "data": {}})
+        assert len(warnings()) == 1
+        slow.get_nowait()
+        hub.publish({"type": "resumed", "data": {}})
+        assert "resumed delivery after dropping 10 events" in caplog.text
+        hub.publish({"type": "again", "data": {}})
+    assert len(warnings()) == 2
+
+
 SIM_DEVICE = """
 [location]
 name = "Boulder"
