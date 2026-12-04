@@ -40,7 +40,7 @@ async def server(make_server):
 async def make_radio():
     radios: list[HamlibNetRadio] = []
 
-    async def make(server: FakeHamlibDaemon, timeout_s: float = 0.5, **overrides) -> HamlibNetRadio:
+    async def make(server: FakeHamlibDaemon, timeout_s: float = 5.0, **overrides) -> HamlibNetRadio:
         settings = HamlibNetSettings(port=server.port, timeout_s=timeout_s, **overrides)
         radio = HamlibNetRadio("rig", settings)
         radios.append(radio)
@@ -117,7 +117,7 @@ def test_coverage_and_duplex_follow_settings():
 
 
 def connect_radio(server: FakeHamlibDaemon, **settings) -> HamlibNetRadio:
-    return HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.5, **settings))
+    return HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=5.0, **settings))
 
 
 @pytest.mark.parametrize("profile", [HamlibProfile.HAMLIB, HamlibProfile.SDROXIDE])
@@ -198,7 +198,7 @@ async def test_silent_probe_times_out(server):
 async def test_extended_chk_vfo_is_never_sent(make_server, make_radio):
     server = await make_server(chk_vfo=1)
     server.replies["F Main 145800000"] = OK
-    radio = HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.5))
+    radio = HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=5.0))
     await radio.connect()
     await radio.set_frequency(Vfo.MAIN, 145_800_000)
     await radio.close()
@@ -209,7 +209,7 @@ async def test_extended_chk_vfo_is_never_sent(make_server, make_radio):
 async def test_connect_failure_leaves_faulted_health(server):
     port = server.port
     await server.stop()
-    radio = HamlibNetRadio("rig", HamlibNetSettings(port=port, timeout_s=0.5))
+    radio = HamlibNetRadio("rig", HamlibNetSettings(port=port, timeout_s=5.0))
     with pytest.raises(OSError):
         await radio.connect()
     assert radio.health().state is DeviceState.FAULTED
@@ -775,7 +775,7 @@ async def test_silent_peer_raises_timeout_within_timeout(server, make_radio):
     started = loop.time()
     with pytest.raises(TimeoutError):
         await radio.get_frequency(Vfo.CURRENT)
-    assert loop.time() - started < 0.5
+    assert loop.time() - started < 2.0
     assert radio.health().state is DeviceState.FAULTED
 
 

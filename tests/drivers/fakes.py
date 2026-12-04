@@ -1,6 +1,7 @@
 """Wire-level fakes of device protocols, listening on loopback only."""
 
 import asyncio
+from collections.abc import Callable
 
 
 class FakeHamlibDaemon:
@@ -170,6 +171,9 @@ class FakeCivRig:
         silent: When true, requests are recorded but never answered.
         stream_transceive: When true, the first request is never answered; the
             transceive frames are sent over and over instead, until the link closes.
+        on_stream_frame: Called after each streamed transceive frame, so a test can move
+            a fake clock in step with the frames.
+        stream_limit: Streamed frames sent before the rig closes the link.
     """
 
     def __init__(
@@ -186,6 +190,8 @@ class FakeCivRig:
         self.echo = False
         self.silent = False
         self.stream_transceive = False
+        self.on_stream_frame: Callable[[], None] | None = None
+        self.stream_limit = 1000
         self._server: asyncio.Server | None = None
         self._writers: list[asyncio.StreamWriter] = []
 
@@ -230,9 +236,12 @@ class FakeCivRig:
 
     async def _stream(self, writer: asyncio.StreamWriter) -> None:
         try:
-            while True:
+            for _ in range(self.stream_limit):
                 writer.write(b"".join(self.transceive))
                 await writer.drain()
-                await asyncio.sleep(0.001)
+                if self.on_stream_frame is not None:
+                    self.on_stream_frame()
+                await asyncio.sleep(0)
+            writer.close()
         except OSError:
             return

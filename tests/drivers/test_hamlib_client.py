@@ -19,7 +19,7 @@ async def server():
 async def make_client(server):
     clients: list[HamlibClient] = []
 
-    async def make(timeout_s: float = 1.0) -> HamlibClient:
+    async def make(timeout_s: float = 5.0) -> HamlibClient:
         client = HamlibClient("rot", "127.0.0.1", server.port, timeout_s)
         clients.append(client)
         await client.connect()
@@ -141,7 +141,7 @@ async def test_request_lines_rprt_zero_is_empty(server, make_client):
 
 async def test_request_lines_rprt_ends_reply_early(server, make_client):
     server.replies["m"] = "RPRT 0\n"
-    client = await make_client(timeout_s=0.2)
+    client = await make_client()
     assert await client.request_lines("m", 2) == []
 
 

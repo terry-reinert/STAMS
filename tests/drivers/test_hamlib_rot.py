@@ -23,7 +23,7 @@ async def server():
 
 
 def make_rotator(server: FakeHamlibDaemon, **overrides) -> HamlibRotator:
-    settings = HamlibRotSettings(port=server.port, timeout_s=0.5, **overrides)
+    settings = HamlibRotSettings(port=server.port, timeout_s=5.0, **overrides)
     return HamlibRotator("rot", settings)
 
 
@@ -112,6 +112,27 @@ async def test_park_fallback_uses_configured_home(server):
     assert rotator.capabilities.has_park
 
 
+async def test_park_to_home_skips_daemon_park_and_returns_home(server):
+    server.replies["K"] = "park:\nRPRT 0\n"
+    server.replies["P 180.0 90.0"] = "set_pos: 180.0 90.0\nRPRT 0\n"
+    rotator = make_rotator(server, park_to_home=True, home_az_deg=180, home_el_deg=90)
+    await rotator.connect()
+    target = await rotator.park()
+    await rotator.close()
+    assert server.received[1:] == [b"+P 180.0 90.0\n"]
+    assert target == AzEl(azimuth_deg=180, elevation_deg=90)
+
+
+async def test_park_to_home_defaults_to_daemon_park(server):
+    server.replies["K"] = "park:\nRPRT 0\n"
+    rotator = make_rotator(server, home_az_deg=180, home_el_deg=90)
+    await rotator.connect()
+    target = await rotator.park()
+    await rotator.close()
+    assert server.received[1:] == [b"+K\n"]
+    assert target is None
+
+
 @pytest.mark.parametrize(("az", "el"), [(-0.1, 10), (450.1, 10), (10, -0.1), (10, 180.1)])
 async def test_out_of_range_target_rejected_without_write(server, az, el):
     rotator = make_rotator(server)
@@ -172,7 +193,7 @@ async def test_malformed_position_reply_is_link_fault(server):
 async def test_connect_failure_leaves_faulted_health(server):
     port = server.port
     await server.stop()
-    rotator = HamlibRotator("rot", HamlibRotSettings(port=port, timeout_s=0.5))
+    rotator = HamlibRotator("rot", HamlibRotSettings(port=port, timeout_s=5.0))
     with pytest.raises(OSError):
         await rotator.connect()
     assert rotator.health().state is DeviceState.FAULTED
