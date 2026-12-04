@@ -318,6 +318,18 @@ def test_downlink_only_follows_a_hand_tuned_uplink():
     assert not d.send_up
 
 
+def test_an_error_equal_to_the_threshold_is_not_sent():
+    ctl = _fm()
+    first = _first(ctl)
+    limit = CFG.retune.fm_hz
+    ctl.set_calibration(Calibration(down_hz=limit))
+    at_limit = ctl.tick(RR, down_readback=None, up_readback=None)
+    assert at_limit.f_down_radio - first.f_down_radio == limit
+    assert not at_limit.send_down
+    ctl.set_calibration(Calibration(down_hz=limit + 1))
+    assert ctl.tick(RR, down_readback=None, up_readback=None).send_down
+
+
 def test_transponder_threshold_overrides_mode_group():
     ctl = _fm(threshold=30)
     first = _first(ctl, -7000.0)

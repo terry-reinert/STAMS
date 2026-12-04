@@ -411,7 +411,7 @@ answers 422 naming the field.
 
 ### `[doppler.retune]`
 
-A radio is retuned only when its frequency is off by at least the threshold for its
+A radio is retuned only when its frequency is off by more than the threshold for its
 mode. Modes share four groups. A transponder's `retune_threshold_hz` replaces the
 group value for that transponder.
 

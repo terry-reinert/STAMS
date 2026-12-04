@@ -198,7 +198,7 @@ class MasterDial(StrEnum):
 
 
 class RetuneThresholds(_StrictModel):
-    """Smallest frequency error in hertz that triggers a retune, per mode group."""
+    """Largest frequency error in hertz left uncorrected, per mode group; more retunes."""
 
     ssb_hz: int = Field(default=50, gt=0)
     cw_hz: int = Field(default=50, gt=0)
