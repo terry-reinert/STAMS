@@ -1,5 +1,6 @@
 """Tests for the stall watchdog."""
 
+from stams.config import TrackerConfig
 from stams.drivers.rotator import AzEl
 from stams.tracker.watchdog import StallWatchdog
 
@@ -137,3 +138,17 @@ def test_fractional_stall_seconds_formats_without_rounding_away():
     assert dog.readback_failed(0) is False
     assert dog.readback_failed(2.5)
     assert dog.reason == "readback failed for 2.5 s"
+
+
+def test_from_config_uses_the_tracker_stall_thresholds():
+    config = TrackerConfig(stall_deg=3.0, stall_min_motion_deg=0.5, stall_seconds=4.0)
+    watchdog = StallWatchdog.from_config(config)
+    commanded = AzEl(azimuth_deg=100, elevation_deg=0)
+    stuck = AzEl(azimuth_deg=96, elevation_deg=0)
+    assert not watchdog.observe(0.0, commanded, stuck)
+    assert not watchdog.observe(3.9, commanded, AzEl(azimuth_deg=96.4, elevation_deg=0))
+    assert watchdog.observe(4.0, commanded, AzEl(azimuth_deg=96.4, elevation_deg=0))
+    assert watchdog.reason == "no progress toward az 100.0 el 0.0 for 4 s"
+    assert not StallWatchdog.from_config(config).observe(
+        0.0, commanded, AzEl(azimuth_deg=97.5, elevation_deg=0)
+    )

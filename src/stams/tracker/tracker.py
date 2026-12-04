@@ -86,13 +86,14 @@ class Tracker:
         self._sleep = sleep
         self._state = TrackState.IDLE
         self._track: _Track | None = None
-        self._watchdog = self._new_watchdog()
+        self._watchdog = StallWatchdog.from_config(self._settings().tracker)
         self._readback: AzEl | None = None
         self._look: Look | None = None
         self._reason: str | None = None
         self._task: asyncio.Task[None] | None = None
         self._sleeping = False
-        self._start_lock = asyncio.Lock()
+        self._stop_requested = False
+        self._lock = asyncio.Lock()
         self._handlers = {
             TrackState.ARMED: self._armed,
             TrackState.PREPOSITIONING: self._prepositioning,
@@ -138,8 +139,9 @@ class Tracker:
         Raises:
             TrackBusy: A track is already running.
             LocationUnset: The station location is not set.
+            KeyError: The satellite has no elements.
         """
-        async with self._start_lock:
+        async with self._lock:
             if self._state in ACTIVE_STATES:
                 raise TrackBusy
             await self._end_task()
@@ -147,9 +149,10 @@ class Tracker:
             control = track.control
             devices = {Role.ROTATOR.value: control.name} if control is not None else {}
             self._track = replace(track, pass_id=await self._history.start(p, devices))
-            self._watchdog = self._new_watchdog()
+            self._watchdog = StallWatchdog.from_config(self._settings().tracker)
             self._readback = self._look = self._reason = None
             self._enter(TrackState.ARMED)
+            self._stop_requested = False
             self._task = asyncio.create_task(self.run())
             self._task.add_done_callback(_log_failure)
             return self.status
@@ -157,16 +160,16 @@ class Tracker:
     async def stop(self, reason: str = "stopped by operator") -> None:
         """Abort a running track and halt its rotator; does nothing when none runs.
 
+        A tick in progress is allowed to finish first, so no device call is cut off.
+
         Args:
             reason: Recorded as the reason the track ended.
         """
-        await self._end_task()
-        track = self._track
-        if track is None or self._state not in ACTIVE_STATES:
-            return
-        await self._finish(TrackState.ABORTED, reason)
-        if track.control is not None:
-            await _halt(track.control)
+        async with self._lock:
+            await self._end_task()
+            if self._state in ACTIVE_STATES:
+                await self._finish(TrackState.ABORTED, reason)
+                await self._halt_rotator()
 
     async def preposition(self, satellite: Satellite, p: Pass) -> AzEl:
         """Point the satellite's rotator where a pass will rise, without tracking it.
@@ -181,16 +184,18 @@ class Tracker:
         Raises:
             TrackBusy: A track is running.
             LocationUnset: The station location is not set.
+            KeyError: The satellite has no elements.
             CommandRejected: No rotator serves the satellite.
         """
-        if self._state in ACTIVE_STATES:
-            raise TrackBusy
-        track = self._prepare(satellite, p)
-        if track.control is None:
-            raise CommandRejected("no rotator for satellite", field="body.norad_id")
-        target = track.aos_command()
-        await track.control.force(target)
-        return target
+        async with self._lock:
+            if self._state in ACTIVE_STATES:
+                raise TrackBusy
+            track = self._prepare(satellite, p)
+            if track.control is None:
+                raise CommandRejected("no rotator for satellite", field="body.norad_id")
+            target = track.aos_command()
+            await track.control.force(target)
+            return target
 
     async def tick(self) -> None:
         """Do one step of work for the current state, then publish ``track.tick``."""
@@ -202,14 +207,14 @@ class Tracker:
         self._publish("track.tick")
 
     async def run(self) -> None:
-        """Tick at the configured rate until the track is done or aborted.
+        """Tick at the configured rate until the track ends or a stop is requested.
 
         Raises:
             Exception: Any error a tick does not handle, after the track is aborted
-                with its message.
+                with its message and the rotator halted.
         """
         try:
-            while self._state in ACTIVE_STATES:
+            while self._state in ACTIVE_STATES and not self._stop_requested:
                 self._sleeping = True
                 try:
                     await self._sleep(1 / self._settings().tick_rate_hz)
@@ -219,26 +224,35 @@ class Tracker:
         except Exception as err:
             if self._state in ACTIVE_STATES:
                 await self._finish(TrackState.ABORTED, str(err) or type(err).__name__)
+                await self._halt_rotator()
             raise
 
     async def _end_task(self) -> None:
-        """Wait for the run task to end, cancelling it while it sleeps or a track is active.
-
-        A task that is recording how its track ended is awaited, so that record is kept.
-        """
+        """End the run task: cancel it asleep, else let it stop after the current tick."""
         task, self._task = self._task, None
         if task is None:
             return
-        if self._sleeping or self._state in ACTIVE_STATES:
+        self._stop_requested = True
+        if self._sleeping:
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+    async def _halt_rotator(self) -> None:
+        """Stop the track's rotator, logging rather than raising when it cannot be reached."""
+        control = self._track.control if self._track is not None else None
+        if control is None:
+            return
+        try:
+            await control.stop()
+        except (*_DEVICE_ERRORS, CommandRejected) as err:
+            _log.warning("%s: stop failed: %r", control.name, err)
 
     def _prepare(self, satellite: Satellite, p: Pass) -> _Track:
         observer = self._observer()
         if observer is None:
             raise LocationUnset
         if satellite.elements is None:
-            raise ValueError(f"satellite {satellite.norad_id} has no elements")
+            raise KeyError(f"no elements for satellite {satellite.norad_id}")
         sat = satellite_from_elements(satellite.elements)
         name = self._station.rotator_for(satellite)
         if name is None:
@@ -262,6 +276,10 @@ class Tracker:
             return
         lead = timedelta(seconds=self._settings().scheduler.lead_seconds)
         if now < track.p.aos - lead:
+            return
+        if now >= track.p.aos:
+            self._enter(TrackState.TRACKING)
+            await self._tracking(track)
             return
         self._enter(TrackState.PREPOSITIONING)
         control = track.control
@@ -319,7 +337,7 @@ class Tracker:
         try:
             await action()
         except CommandRejected as err:
-            await _halt(control)
+            await self._halt_rotator()
             await self._finish(TrackState.ABORTED, str(err))
             return False
         except _DEVICE_ERRORS as err:
@@ -352,14 +370,6 @@ class Tracker:
         self._events.publish({"type": "track.alert", "data": alert})
         await self._finish(TrackState.ABORTED, reason)
 
-    def _new_watchdog(self) -> StallWatchdog:
-        tracker = self._settings().tracker
-        return StallWatchdog(
-            stall_deg=tracker.stall_deg,
-            stall_min_motion_deg=tracker.stall_min_motion_deg,
-            stall_seconds=tracker.stall_seconds,
-        )
-
     def _enter(self, state: TrackState) -> None:
         self._state = state
         self._publish("track.state")
@@ -376,14 +386,6 @@ class Tracker:
 
     def _publish(self, kind: str) -> None:
         self._events.publish({"type": kind, "data": self.status.model_dump(mode="json")})
-
-
-async def _halt(control: RotatorControl) -> None:
-    """Stop the rotator, logging rather than raising when it cannot be reached."""
-    try:
-        await control.stop()
-    except (*_DEVICE_ERRORS, CommandRejected) as err:
-        _log.warning("%s: stop failed: %r", control.name, err)
 
 
 def _log_failure(task: asyncio.Task[None]) -> None:

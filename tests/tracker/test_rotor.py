@@ -90,7 +90,18 @@ async def test_offset_cannot_push_past_the_stop(stack):
     await control.force(AzEl(azimuth_deg=449, elevation_deg=0))
     assert target_of(supervisor).azimuth_deg == 450
     assert target_of(supervisor).elevation_deg == 0
-    assert control.commanded == AzEl(azimuth_deg=449, elevation_deg=0)
+    assert control.commanded == AzEl(azimuth_deg=448, elevation_deg=1)
+
+
+async def test_commanded_is_the_reachable_target(stack):
+    control, supervisor = stack
+    await control.force(AzEl(azimuth_deg=449, elevation_deg=45))
+    assert target_of(supervisor).azimuth_deg == 450
+    assert control.commanded is not None
+    assert control.commanded.azimuth_deg == 448
+    CLOCK.advance(1000)
+    readback = await control.readback()
+    assert readback.azimuth_deg == control.commanded.azimuth_deg
 
 
 async def test_deadband_suppresses_small_changes(stack):
@@ -165,6 +176,7 @@ async def test_lower_stops_clamp_both_axes(stack):
     control, supervisor = stack
     await control.force(AzEl(azimuth_deg=-1, elevation_deg=-0.5))
     assert target_of(supervisor) == AzEl(azimuth_deg=1, elevation_deg=0)
+    assert control.commanded == AzEl(azimuth_deg=-1, elevation_deg=1)
 
 
 async def test_rejects_a_device_that_is_not_a_rotator():

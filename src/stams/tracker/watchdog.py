@@ -2,6 +2,7 @@
 
 from collections import deque
 
+from stams.config import TrackerConfig
 from stams.drivers.rotator import AzEl
 
 
@@ -47,6 +48,15 @@ class StallWatchdog:
         self._window: deque[tuple[float, AzEl]] = deque()
         self._failing_since: float | None = None
         self._reason: str | None = None
+
+    @classmethod
+    def from_config(cls, config: TrackerConfig) -> StallWatchdog:
+        """Create a watchdog from the tracker settings' stall thresholds."""
+        return cls(
+            stall_deg=config.stall_deg,
+            stall_min_motion_deg=config.stall_min_motion_deg,
+            stall_seconds=config.stall_seconds,
+        )
 
     @property
     def reason(self) -> str | None:

@@ -156,6 +156,26 @@ class Flaky(SimRotator):
         await super().set_position(target)
 
 
+class Gated(SimRotator):
+    """A sim rotator whose readback waits for ``gate`` once it is set."""
+
+    gate: asyncio.Event | None = None
+    entered = asyncio.Event()
+
+    async def get_position(self) -> AzEl:
+        if self.gate is not None:
+            self.entered.set()
+            await self.gate.wait()
+        return await super().get_position()
+
+
+class Garbled(SimRotator):
+    """A sim rotator that answers a position query with nothing."""
+
+    async def get_position(self) -> Any:
+        return None
+
+
 def make_settings(*, rotator: bool = True, park_at_los: bool = True, tick_hz: float = 1.0):
     devices = [DeviceConfig(name=ROTOR, driver="sim", roles=[Role.ROTATOR])] if rotator else []
     return Settings(
@@ -631,3 +651,144 @@ async def test_restart_waits_for_the_previous_run_to_end(rig, satellite, p, pass
     first_run = sleepers[0]
     assert first_run is not None and first_run.done()
     assert [task is first_run for task in sleepers] == [True, False]
+
+
+def tick_then_hang(rig: Rig, at: datetime, ticks: int) -> Callable[[float], Awaitable[None]]:
+    """A sleep that sets the clock to ``at`` and lets ``ticks`` ticks run, then blocks."""
+    calls: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        calls.append(seconds)
+        if len(calls) > ticks:
+            await asyncio.Event().wait()
+        rig.clock.set(max(rig.clock.now(), at))
+        await asyncio.sleep(0)
+
+    return fake_sleep
+
+
+@pytest.mark.parametrize("driver_cls", [Gated])
+async def test_stop_during_a_device_call_waits_for_the_tick(rig, satellite, p):
+    sim = rig.sim
+    assert isinstance(sim, Gated)
+    tracker = rig.make(sleep=tick_then_hang(rig, p.aos - LEAD, ticks=2))
+    sim.gate, sim.entered = asyncio.Event(), asyncio.Event()
+    await tracker.start(satellite, p)
+    await sim.entered.wait()
+    stopping = asyncio.create_task(tracker.stop())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not stopping.done()
+    sim.gate.set()
+    await stopping
+
+    assert rig.station.supervisor(ROTOR).health.state is DeviceState.CONNECTED
+    assert tracker.status.state is TrackState.ABORTED
+    assert tracker.status.reason == "stopped by operator"
+    assert tracker.status.readback is not None
+    assert (await rig.history.recent())[0].outcome_reason == "stopped by operator"
+
+
+async def test_start_after_aos_tracks_without_prepositioning(rig, satellite, p):
+    tracker = rig.tracker
+    rig.clock.set(p.aos + timedelta(minutes=3))
+    await tracker.start(satellite, p)
+    await rig.tick()
+    assert tracker.status.state is TrackState.TRACKING
+    assert tracker.status.look is not None
+    assert tracker.status.commanded is not None
+    assert tracker.status.commanded.azimuth_deg == pytest.approx(tracker.status.look.azimuth_deg)
+    assert tracker.status.command_count == 1
+    states = [e["data"]["state"] for e in rig.events.of("track.state")]
+    assert states == ["armed", "tracking"]
+
+
+@pytest.mark.parametrize("driver_cls", [Garbled])
+async def test_unexpected_error_halts_the_rotator(rig, satellite, p):
+    tracker = rig.make(sleep=tick_then_hang(rig, p.aos - LEAD, ticks=2))
+    await tracker.start(satellite, p)
+    await rig.events.until(TrackState.ABORTED)
+    await tracker.stop()
+
+    assert tracker.status.reason is not None
+    assert "azimuth_deg" in tracker.status.reason
+    assert rig.station.supervisor(ROTOR).health.state is DeviceState.CONNECTED
+    assert rig.sim.target == AzEl(azimuth_deg=0, elevation_deg=0)
+
+
+async def test_preposition_waits_for_a_start_in_progress(rig, satellite, p, passes):
+    release = asyncio.Event()
+    record_start = rig.history.start
+
+    async def slow_start(*args: Any) -> int:
+        await release.wait()
+        return await record_start(*args)
+
+    rig.history.start = slow_start
+    starting = asyncio.create_task(rig.tracker.start(satellite, p))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    prepositioning = asyncio.create_task(rig.tracker.preposition(satellite, passes[1]))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not prepositioning.done()
+    release.set()
+    await starting
+    with pytest.raises(TrackBusy):
+        await prepositioning
+    assert rig.sim.target == AzEl(azimuth_deg=0, elevation_deg=0)
+
+
+async def test_satellite_without_elements_is_a_key_error(rig, p):
+    bare = Satellite(
+        norad_id=25544,
+        name="ISS (ZARYA)",
+        elements=None,
+        transponders=[],
+        config=SatelliteConfig(norad_id=25544),
+    )
+    with pytest.raises(KeyError, match="no elements for satellite 25544"):
+        await rig.tracker.start(bare, p)
+    with pytest.raises(KeyError, match="no elements for satellite 25544"):
+        await rig.tracker.preposition(bare, p)
+    assert rig.tracker.status.state is TrackState.IDLE
+
+
+@pytest.mark.parametrize("driver_cls", [Flaky])
+async def test_failing_park_aborts_once_the_watchdog_trips(rig, satellite, p):
+    tracker, sim = rig.tracker, rig.sim
+    assert isinstance(sim, Flaky)
+    await tracker.start(satellite, p)
+    rig.clock.set(p.los - SECOND)
+    await rig.tick()
+    await rig.tick()
+    rig.clock.set(p.los)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    sim.fail_set = OSError("serial line dropped")
+    await rig.tick_every_second(15)
+    assert tracker.status.state is TrackState.PARKING
+    await rig.tick_every_second(1)
+
+    assert tracker.status.state is TrackState.ABORTED
+    assert tracker.status.reason == "readback failed for 15 s"
+    assert rig.station.supervisor(ROTOR).health.state is DeviceState.FAULTED
+    assert (await rig.history.recent())[0].outcome == "aborted"
+
+
+@pytest.mark.parametrize("driver_cls", [Flaky])
+async def test_rejected_command_while_tracking_aborts(rig, satellite, p):
+    tracker, sim = rig.tracker, rig.sim
+    assert isinstance(sim, Flaky)
+    await tracker.start(satellite, p)
+    rig.clock.set(p.aos)
+    await rig.tick()
+    await rig.tick()
+    assert tracker.status.state is TrackState.TRACKING
+    sim.fail_set = CommandRejected("elevation out of range")
+    rig.clock.set(p.aos + timedelta(minutes=2))
+    await rig.tick()
+
+    assert tracker.status.state is TrackState.ABORTED
+    assert tracker.status.reason == "elevation out of range"
+    assert (await rig.history.recent())[0].outcome_reason == "elevation out of range"

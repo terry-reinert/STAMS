@@ -64,7 +64,11 @@ class RotatorControl:
         return True
 
     async def force(self, target: AzEl) -> None:
-        """Send ``target`` regardless of the deadband."""
+        """Send ``target`` regardless of the deadband.
+
+        ``commanded`` becomes the position actually sent, back in the antenna frame,
+        so a target clamped at a limit is the one the rotator can reach.
+        """
         sent = AzEl(
             azimuth_deg=_clamp(
                 target.azimuth_deg + self._config.az_offset_deg,
@@ -79,7 +83,10 @@ class RotatorControl:
         )
         await self._supervisor.call(lambda device: device.set_position(sent))
         self.command_count += 1
-        self.commanded = target
+        self.commanded = AzEl(
+            azimuth_deg=sent.azimuth_deg - self._config.az_offset_deg,
+            elevation_deg=sent.elevation_deg - self._config.el_offset_deg,
+        )
 
     async def readback(self) -> AzEl:
         """Return the current pointing in the antenna frame."""
