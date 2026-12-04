@@ -292,11 +292,14 @@ class Scheduler:
         """Predict when due; return the update reason, or None when nothing was predicted.
 
         A failed prediction is logged and keeps the previous predictions; the next attempt
-        waits ``REPREDICT_SECONDS`` unless the predictions are marked dirty again.
+        waits ``REPREDICT_SECONDS`` unless the predictions are marked dirty again. A prediction
+        that ``invalidate`` asked for is published even when the table is unchanged, so a
+        client refetches the table on that event alone.
         """
         if not self._prediction_due(now):
             return None
-        reason = self._dirty or "predicted"
+        asked = self._dirty
+        reason = asked or "predicted"
         self._dirty = None
         self._last_predicted = now
         try:
@@ -305,6 +308,8 @@ class Scheduler:
             _LOG.exception("pass prediction failed; keeping the previous predictions")
             return None
         self._adopt([p for p in found if p.los > now], satellites)
+        if asked is not None:
+            self._published = None
         return reason
 
     async def _predict(self, now: datetime) -> tuple[list[Pass], dict[int, Satellite]]:

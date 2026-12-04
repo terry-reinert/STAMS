@@ -469,7 +469,8 @@ The scheduler keeps a table of the passes of every enabled satellite over
 at once when the catalog, the location, the satellite list, or the `[scheduler]` settings
 change. `stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside
 each pass that is a candidate or skipped. Every change is published as a
-`schedule.updated` event.
+`schedule.updated` event, and so is every prediction that a catalog or settings change
+asked for, even when the table came out the same.
 
 | Status | Meaning |
 | --- | --- |

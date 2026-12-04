@@ -811,6 +811,18 @@ async def test_invalidate_repredicts_on_next_tick(env):
     assert env.reasons() == ["predicted", "settings"]
 
 
+async def test_invalidate_publishes_even_when_the_table_is_unchanged(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    await env.scheduler.tick()
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted"]
+    env.scheduler.invalidate("catalog")
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "catalog"]
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "catalog"]
+
+
 async def test_invalidate_during_prediction_is_kept(env):
     can(env, iss(T0 + timedelta(hours=1)))
     env.predict.on_call = lambda: env.scheduler.invalidate("catalog")
