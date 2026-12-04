@@ -6,10 +6,10 @@ from pathlib import Path
 
 import aiosqlite
 import pytest
-from stams.tracker.history import PassHistory
 
 from stams.db import open_db
 from stams.predict.passes import Pass
+from stams.tracker.history import PassHistory
 
 AOS = datetime(2026, 12, 1, 19, 51, 53, 500_000, tzinfo=UTC)
 
