@@ -472,8 +472,9 @@ its previous passes, and its prediction is tried again after 60 seconds; the fir
 failure is logged as an error, repeats at debug level, and the recovery at info level.
 `stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside each
 pass that is a candidate or skipped. Every change is published as a `schedule.updated`
-event, and so is every prediction that a catalog or settings change asked for, even when
-the table came out the same.
+event. After a catalog or settings change, the first prediction that succeeds is published
+too, even when the table came out the same; when the whole prediction fails, that is the
+retry 60 seconds later.
 
 | Status | Meaning |
 | --- | --- |
