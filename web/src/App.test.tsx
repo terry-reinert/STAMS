@@ -1,9 +1,14 @@
 import { render, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import App from "@/App";
+import { fakeConnector, stubSnapshot } from "@/test/fixtures";
 
-it("shows the wordmark", () => {
-  render(<App />);
-  expect(screen.getByRole("heading", { name: "STAMS" })).toBeInTheDocument();
+afterEach(() => vi.unstubAllGlobals());
+
+it("renders the shell with the dashboard page", async () => {
+  stubSnapshot();
+  render(<App connect={fakeConnector().connect} />);
+  expect(screen.getByRole("heading", { level: 1, name: "STAMS" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 2, name: "Dashboard" })).toBeInTheDocument();
 });
