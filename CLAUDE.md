@@ -56,7 +56,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
 - `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator commands and readback in the antenna frame with their limit check, `rotator_for` a satellite, `assignment_for` giving each selected radio its roles and VFOs, and `replace_devices` restarting only changed devices
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
-- `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
+- `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol, whose `park` returns the device-frame home or None when unreported
 - `src/stams/drivers/health.py` device connection state and health snapshot
 - `src/stams/drivers/errors.py` `CommandRejected`, raised for refused input; the supervisor does not fault the device
 - `src/stams/drivers/hamlib_client.py` line client for a Hamlib daemon: `request` in the `+` extended protocol and `request_lines` in the plain one, with `RPRT` code mapping
@@ -75,14 +75,14 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/doppler/radios.py` `RadioControl` over the selected uplink, primary downlink, and followers through their supervisors: `configure` and `tune` each trying every radio asked for before raising `RadioError`, which names every failed radio, plus modes, subtone, and dial readback; a radio missing from the station is a `RadioError` too
 - `src/stams/tracker/__init__.py` rotator and radio tracking package
 - `src/stams/tracker/path.py` `plan_path` choosing normal, overlap, or flip pointing for a pass
-- `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
-- `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband
+- `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks, and `arrived` within `stall_deg`
+- `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband; `park` making the driver's reported home the commanded position, and `settled` comparing consecutive readbacks with the deadband
 - `src/stams/tracker/history.py` `PassHistory` recording each tracked pass, its transponder, devices by role (followers as `follower:<name>`), outcome, and retune count in the `passes` table
 - `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan, its transponder (named, else the default), and unless `with_radios=False` that transponder's `RadioControl` and `DopplerController` with calibration and retune threshold
 - `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` model with transponder, radios, frequencies, calibration offsets, retune count, and tuning mode, `TrackBusy`, and `TrackIdle`
 - `src/stams/tracker/snapshot.py` `snapshot` building a `TrackStatus` from the tracker's track, radio step, and readings
 - `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
-- `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall, with the radio step after the rotator step while prepositioning and tracking; `set_dial` and `set_calibration` for the running track, and `require_tuning` checking there is one to tune and its pass is not over; `tick` is the unit of work
+- `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall, with parking followed by readback until the rotator is home (or settles, for a native park with an unreported home), with the radio step after the rotator step while prepositioning and tracking; `set_dial` and `set_calibration` for the running track, and `require_tuning` checking there is one to tune and its pass is not over; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues and keeping the last 500 (never `track.tick`) for `recent`
 - `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, and the single-page-app fallback serving the web build's files and answering `index.html` for any other non-`/api` path
 - `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404

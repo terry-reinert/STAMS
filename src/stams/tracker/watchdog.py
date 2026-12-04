@@ -69,6 +69,10 @@ class StallWatchdog:
         self._failing_since = None
         self._reason = None
 
+    def arrived(self, commanded: AzEl, readback: AzEl) -> bool:
+        """Report whether a readback is within ``stall_deg`` of the commanded position."""
+        return _separation_deg(commanded, readback) <= self._stall_deg
+
     def observe(self, now: float, commanded: AzEl, readback: AzEl) -> bool:
         """Record a successful readback.
 
@@ -83,7 +87,7 @@ class StallWatchdog:
         if self._reason is not None:
             return True
         self._failing_since = None
-        if _separation_deg(commanded, readback) <= self._stall_deg:
+        if self.arrived(commanded, readback):
             self._window.clear()
             return False
         self._window.append((now, readback))

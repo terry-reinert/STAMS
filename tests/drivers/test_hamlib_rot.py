@@ -81,9 +81,10 @@ async def test_stop_and_park_write_commands(server):
     rotator = make_rotator(server)
     await rotator.connect()
     await rotator.stop()
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert server.received[1:] == [b"+S\n", b"+K\n"]
+    assert target is None
 
 
 @pytest.mark.parametrize("code", [-11, -4])
@@ -92,9 +93,10 @@ async def test_park_unsupported_falls_back_to_home_position(server, code):
     server.replies["P 0.0 0.0"] = "set_pos: 0.0 0.0\nRPRT 0\n"
     rotator = make_rotator(server)
     await rotator.connect()
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert server.received[1:] == [b"+K\n", b"+P 0.0 0.0\n"]
+    assert target == AzEl(azimuth_deg=0, elevation_deg=0)
 
 
 async def test_park_fallback_uses_configured_home(server):
@@ -102,9 +104,10 @@ async def test_park_fallback_uses_configured_home(server):
     server.replies["P 180.0 90.0"] = "set_pos: 180.0 90.0\nRPRT 0\n"
     rotator = make_rotator(server, home_az_deg=180, home_el_deg=90)
     await rotator.connect()
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert server.received[1:] == [b"+K\n", b"+P 180.0 90.0\n"]
+    assert target == AzEl(azimuth_deg=180, elevation_deg=90)
     assert rotator.capabilities.has_park
 
 

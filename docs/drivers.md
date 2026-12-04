@@ -34,7 +34,8 @@ readback the health `last_value` reads `az=<A> el=<E>`.
 function and answer `RPRT -11` or `RPRT -4`. The driver then sends `+P` to
 `home_az_deg` and `home_el_deg` instead, so capabilities report `has_park` true and
 parking works by one path or the other. A home outside the limits raises
-`CommandRejected` from that fallback.
+`CommandRejected` from that fallback. `park()` returns the home after the fallback
+and None after `+K`, whose home the daemon does not report.
 
 Set the four limit settings to match the rotator and the daemon's model. The tracker
 plans each pass from them: it chooses an overlap path past north from `az_max_deg` and
@@ -366,6 +367,12 @@ downlink role.
 6. **`settings_model` is a pydantic model.** Its JSON schema is served at the driver
    schema route and rendered by the UI as the device form, so give fields types,
    defaults, and descriptions. `__init__` receives an instance of it.
+7. **A rotator's `park()` returns where it is going.** Return the home position in
+   the device frame when the driver knows it, as a move to configured home settings
+   does, or None when a native park command does not say. At loss of signal the
+   tracker follows the readback until it is within `stall_deg` of that home, with the
+   stall watchdog running, or, for None, until two consecutive readbacks differ by
+   less than the deadband.
 
 ## How the supervisor treats exceptions
 

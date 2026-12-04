@@ -217,9 +217,10 @@ async def test_stop_writes_s(peer, sleeps):
 async def test_park_moves_to_home(peer, sleeps):
     peer.move_reply = b"\r"
     rotator = await connected(peer, sleeps, home_az_deg=180, home_el_deg=5)
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert peer.received == [b"W180 005\r"]
+    assert target == AzEl(azimuth_deg=180, elevation_deg=5)
 
 
 async def test_park_defaults_to_zero_zero(peer, sleeps):

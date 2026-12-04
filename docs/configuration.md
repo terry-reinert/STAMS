@@ -374,11 +374,15 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 | `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator |
 | `park_at_los` | `true` | Whether the tracker parks the rotator at loss of signal |
 
-At loss of signal with `park_at_los` set, the tracker sends one park command. The pass
-is recorded `completed` with reason `parked` as soon as the rotator accepts it; STAMS
-does not follow the readback while the rotator drives home. A rotator that refuses the
-park, for example because its home is outside its limits, still ends the pass
-`completed`, with reason `park refused: <message>`.
+At loss of signal with `park_at_los` set, the tracker sends one park command and stays
+`parking` while the rotator drives home, reading it back every tick. When the driver
+reports its home, as a move to `home_az_deg` and `home_el_deg` does, the readback feeds
+the stall watchdog: the pass is recorded `completed` with reason `parked` once the
+readback is within `stall_deg` of home, and `aborted` with the watchdog's reason if the
+rotator stalls or stops answering on the way. When a native park does not report its
+home, the pass is `parked` once two consecutive readbacks differ by less than the
+deadband. A rotator that refuses the park, for example because its home is outside its
+limits, still ends the pass `completed`, with reason `park refused: <message>`.
 
 ## `[tracker]`
 

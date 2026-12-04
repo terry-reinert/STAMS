@@ -217,6 +217,13 @@ class Flaky(SimRotator):
         await super().set_position(target)
 
 
+class UnknownHome(SimRotator):
+    """A sim rotator with a native park that does not say where home is."""
+
+    async def park(self) -> None:
+        await self.set_position(AzEl(azimuth_deg=0, elevation_deg=0))
+
+
 class Gated(SimRotator):
     """A sim rotator whose readback waits for ``gate`` once it is set."""
 
@@ -345,6 +352,17 @@ class Rig:
         await self.tracker.tick()
         assert self.tracker.status.state is TrackState.PREPOSITIONING
 
+    async def to_parking(self, satellite: Satellite, p: Pass) -> None:
+        """Track the last minute of a pass and reach LOS, where the tracker starts parking."""
+        await self.tracker.start(satellite, p)
+        self.clock.set(p.los - timedelta(minutes=1))
+        await self.tick()
+        while self.clock.now() < p.los:
+            await self.tick_every_second(1)
+        assert self.tracker.status.state is TrackState.PARKING
+        readback = self.tracker.status.readback
+        assert readback is not None and readback.azimuth_deg > 30
+
     async def tick(self) -> None:
         """Tick once, collecting events so a long pass cannot fill the subscriber queue."""
         await self.tracker.tick()
@@ -423,8 +441,11 @@ async def test_full_pass_prepositions_tracks_and_parks(rig, satellite, p):
     await tracker.tick()
     assert tracker.status.state is TrackState.PARKING
     await tracker.tick()
-    assert tracker.status.state is TrackState.DONE and tracker.status.reason == "parked"
+    assert tracker.status.state is TrackState.PARKING
     assert sim.target == AzEl(azimuth_deg=0, elevation_deg=0)
+    while tracker.status.state is TrackState.PARKING:
+        await rig.tick_every_second(1)
+    assert tracker.status.state is TrackState.DONE and tracker.status.reason == "parked"
 
     assert [e["type"] for e in events][:2] == ["track.state", "track.state"]
     states = [e["data"]["state"] for e in events.of("track.state")]
@@ -949,6 +970,76 @@ async def test_refused_park_completes_the_pass(rig, satellite, p):
     record = (await rig.history.recent())[0]
     assert record.outcome == "completed"
     assert record.outcome_reason == "park refused: home outside limits"
+
+
+HOME = AzEl(azimuth_deg=0, elevation_deg=0)
+
+
+def separation(a: AzEl, b: AzEl) -> float:
+    return max(abs(a.azimuth_deg - b.azimuth_deg), abs(a.elevation_deg - b.elevation_deg))
+
+
+async def test_park_ends_parked_only_once_the_readback_reaches_home(rig, satellite, p):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    assert tracker.status.commanded == HOME
+    readbacks: list[AzEl] = []
+    while tracker.status.state is TrackState.PARKING:
+        await rig.tick_every_second(1)
+        assert tracker.status.readback is not None
+        readbacks.append(tracker.status.readback)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    stall_deg = rig.settings.tracker.stall_deg
+    assert len(readbacks) > 2
+    assert all(separation(r, HOME) > stall_deg for r in readbacks[:-1])
+    assert separation(readbacks[-1], HOME) <= stall_deg
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.outcome_reason) == ("completed", "parked")
+
+
+async def test_jam_during_park_aborts_with_the_watchdog_reason(rig, satellite, p):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    assert tracker.status.readback is not None
+    assert separation(tracker.status.readback, HOME) > rig.settings.tracker.stall_deg
+    rig.sim.jam()
+    await rig.tick_every_second(15)
+    assert tracker.status.state is TrackState.PARKING
+    await rig.tick_every_second(1)
+
+    reason = "no progress toward az 0.0 el 0.0 for 15 s"
+    assert tracker.status.state is TrackState.ABORTED
+    assert tracker.status.reason == reason
+    assert rig.station.supervisor(ROTOR).health.state is DeviceState.FAULTED
+    alerts = [e["data"] for e in rig.events.of("track.alert")]
+    assert alerts == [{"reason": reason, "rotator": ROTOR, "norad_id": 25544}]
+    record = (await rig.history.recent())[0]
+    assert (record.outcome, record.outcome_reason) == ("aborted", reason)
+
+
+@pytest.mark.parametrize("driver_cls", [UnknownHome])
+async def test_park_with_unknown_home_ends_once_the_readback_settles(rig, satellite, p):
+    tracker = rig.tracker
+    await rig.to_parking(satellite, p)
+    await rig.tick()
+    assert tracker.status.state is TrackState.PARKING
+    assert tracker.status.commanded is None
+    readbacks: list[AzEl] = []
+    while tracker.status.state is TrackState.PARKING:
+        await rig.tick_every_second(1)
+        assert tracker.status.readback is not None
+        readbacks.append(tracker.status.readback)
+
+    assert tracker.status.state is TrackState.DONE
+    assert tracker.status.reason == "parked"
+    assert len(readbacks) > 2
+    assert readbacks[-2:] == [HOME, HOME]
+    assert HOME not in readbacks[:-2]
 
 
 async def test_pass_sampling_runs_off_the_event_loop(rig, satellite, p, monkeypatch):

@@ -161,7 +161,31 @@ async def test_stop_holds_position_and_park_drives_home(stack):
     assert (await control.readback()).azimuth_deg == pytest.approx(30 - 2)
     await control.park()
     assert target_of(supervisor) == AzEl(azimuth_deg=0, elevation_deg=0)
+    assert control.commanded == AzEl(azimuth_deg=-2, elevation_deg=1)
+
+
+class UnknownHomeSim(ClockedSim):
+    async def park(self) -> None:
+        await self.set_position(AzEl(azimuth_deg=0, elevation_deg=0))
+
+
+async def test_park_with_an_unknown_home_forgets_the_last_command(make_stack):
+    control, supervisor = await make_stack(driver_cls=UnknownHomeSim)
+    await control.force(AzEl(azimuth_deg=100, elevation_deg=10))
+    await control.park()
+    assert target_of(supervisor) == AzEl(azimuth_deg=0, elevation_deg=0)
     assert control.commanded is None
+
+
+async def test_settled_compares_consecutive_readbacks_with_the_deadband(make_stack):
+    bands = [DeadbandBand(min_elevation_deg=45, deadband_deg=5.0)]
+    control, _ = await make_stack(TrackerConfig(deadband_deg=1.0, deadband_bands=bands))
+    low, high = AzEl(azimuth_deg=10, elevation_deg=10), AzEl(azimuth_deg=10, elevation_deg=60)
+    assert control.settled(low, low.model_copy(update={"azimuth_deg": 10.9}))
+    assert not control.settled(low, low.model_copy(update={"azimuth_deg": 11}))
+    assert not control.settled(low, low.model_copy(update={"elevation_deg": 9}))
+    assert control.settled(high, high.model_copy(update={"azimuth_deg": 14.9}))
+    assert not control.settled(high, high.model_copy(update={"elevation_deg": 65}))
 
 
 async def test_command_after_stop_sends_even_within_the_old_deadband(stack):

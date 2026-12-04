@@ -233,12 +233,17 @@ class Gs232Rotator:
         """Halt movement where the rotator currently points."""
         await self._guarded(lambda: self._write(b"S\r"))
 
-    async def park(self) -> None:
-        """Move to the configured home position; the controller has no park command."""
+    async def park(self) -> AzEl:
+        """Move to the configured home position; the controller has no park command.
+
+        Returns:
+            The home position.
+        """
         home = AzEl(
             azimuth_deg=self._settings.home_az_deg, elevation_deg=self._settings.home_el_deg
         )
         await self.set_position(home)
+        return home
 
     def health(self) -> DeviceHealth:
         """Return the cached connection health."""

@@ -133,16 +133,22 @@ class HamlibRotator:
         """Halt movement where the rotator currently points."""
         await self._guarded(lambda: self._client.request("S"))
 
-    async def park(self) -> None:
+    async def park(self) -> AzEl | None:
         """Send the daemon's park command, or move to the home position without one.
 
         A backend with no park function answers ``K`` as unsupported; the rotator is then
         sent to ``home_az_deg``/``home_el_deg``.
+
+        Returns:
+            The home position after a move, or None after the daemon's park command,
+            whose home the daemon does not report.
         """
         try:
             await self._guarded(lambda: self._client.request("K"))
         except NotImplementedError:
             await self.set_position(self._home)
+            return self._home
+        return None
 
     def health(self) -> DeviceHealth:
         """Return the cached connection health."""

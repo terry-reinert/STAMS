@@ -84,6 +84,8 @@ class Tracker:
         self._readback: AzEl | None = None
         self._look: Look | None = None
         self._reason: str | None = None
+        self._park_sent = False
+        self._park_readback: AzEl | None = None
         self._task: asyncio.Task[None] | None = None
         self._sleeping = False
         self._stop_requested = False
@@ -153,7 +155,8 @@ class Tracker:
             self._radio_step = RadioStep.for_track(
                 track, self._events, settings.doppler, monotonic=self._monotonic
             )
-            self._readback = self._look = self._reason = None
+            self._readback = self._look = self._reason = self._park_readback = None
+            self._park_sent = False
             self._enter(TrackState.ARMED)
             self._stop_requested = False
             self._task = asyncio.create_task(self.run())
@@ -378,22 +381,52 @@ class Tracker:
             await self._finish(TrackState.DONE, "held at LOS")
 
     async def _parking(self, track: Track) -> None:
-        """Park the rotator; a refused park still completes the pass, which is over."""
+        """Send the park, then follow the readback until the rotator is home."""
         control = track.control
-        reason = "parked"
         if control is None:
-            await self._finish(TrackState.DONE, reason)
-            return
+            await self._finish(TrackState.DONE, "parked")
+        elif not self._park_sent:
+            await self._send_park(control)
+        elif control.commanded is None:
+            await self._settle(control)
+        else:
+            await self._follow_home(control)
+
+    async def _send_park(self, control: RotatorControl) -> None:
+        """Send the park command; a refused park completes the pass, which is over."""
+        refusal: str | None = None
 
         async def park() -> None:
-            nonlocal reason
+            nonlocal refusal
             try:
                 await control.park()
             except CommandRejected as err:
-                reason = f"park refused: {err}"
+                refusal = f"park refused: {err}"
 
-        if await self._guard(control, park):
-            await self._finish(TrackState.DONE, reason)
+        if not await self._guard(control, park):
+            return
+        if refusal is not None:
+            await self._finish(TrackState.DONE, refusal)
+            return
+        self._watchdog.reset()
+        self._park_sent = True
+
+    async def _follow_home(self, control: RotatorControl) -> None:
+        """Feed the watchdog; the pass is parked once the readback is within ``stall_deg``."""
+        if not await self._follow(control):
+            return
+        home, readback = control.commanded, self._readback
+        if home is not None and readback is not None and self._watchdog.arrived(home, readback):
+            await self._finish(TrackState.DONE, "parked")
+
+    async def _settle(self, control: RotatorControl) -> None:
+        """For a home the driver does not report: parked once the readback stops moving."""
+        previous = self._park_readback
+        if not await self._read(control):
+            return
+        current = self._park_readback = self._readback
+        if previous is not None and current is not None and control.settled(previous, current):
+            await self._finish(TrackState.DONE, "parked")
 
     async def _guard(
         self, control: RotatorControl, action: Callable[[], Awaitable[object]]
@@ -415,13 +448,17 @@ class Tracker:
             return False
         return True
 
-    async def _follow(self, control: RotatorControl) -> bool:
-        """Read the rotator back and feed the watchdog; report whether the pass goes on."""
+    async def _read(self, control: RotatorControl) -> bool:
+        """Read the rotator back into ``_readback``; report whether the read succeeded."""
 
         async def read() -> None:
             self._readback = await control.readback()
 
-        if not await self._guard(control, read):
+        return await self._guard(control, read)
+
+    async def _follow(self, control: RotatorControl) -> bool:
+        """Read the rotator back and feed the watchdog; report whether the pass goes on."""
+        if not await self._read(control):
             return False
         commanded, readback = control.commanded, self._readback
         if commanded is None or readback is None:
