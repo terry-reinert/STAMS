@@ -45,3 +45,9 @@ def test_openapi_documents_the_track_and_history_routes(service: Service) -> Non
         for code in codes:
             schema = responses[code]["content"]["application/json"]["schema"]
             assert schema["$ref"].endswith("/ErrorOut"), (path, method, code)
+
+
+def test_openapi_documents_422_only_on_routes_that_take_input(service: Service) -> None:
+    paths = create_app(service).openapi()["paths"]
+    assert "422" not in paths["/api/v1/settings"]["get"]["responses"]
+    assert "422" in paths["/api/v1/settings"]["patch"]["responses"]
