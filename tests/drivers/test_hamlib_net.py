@@ -342,12 +342,43 @@ async def test_receiver_get_mode_reads_two_lines(server, make_radio, profile):
     assert server.received == [b"m\n"]
 
 
-@pytest.mark.parametrize("profile", RECEIVERS)
-async def test_receiver_unknown_mode_is_rejected(server, make_radio, profile):
-    server.replies["m"] = "WFM\n150000\n"
+@pytest.mark.parametrize(
+    ("profile", "wire", "expected"),
+    [
+        (HamlibProfile.SDRPP, "WFM", Mode.FM),
+        (HamlibProfile.SDRPP, "DSB", None),
+        (HamlibProfile.SDRPP, "RAW", None),
+        (HamlibProfile.GQRX, "WFM", Mode.FM),
+        (HamlibProfile.GQRX, "WFM_ST", Mode.FM),
+        (HamlibProfile.GQRX, "AMS", Mode.AM),
+        (HamlibProfile.GQRX, "CWL", Mode.CWR),
+        (HamlibProfile.GQRX, "CWU", Mode.CW),
+        (HamlibProfile.GQRX, "RAW", None),
+    ],
+)
+async def test_receiver_maps_reported_mode_to_nearest(server, make_radio, profile, wire, expected):
+    server.replies["m"] = f"{wire}\n150000\n"
     radio = await make_radio(server, profile=profile)
-    with pytest.raises(CommandRejected, match="WFM"):
+    assert await radio.get_mode(Vfo.CURRENT) is expected
+    assert radio.health().state is DeviceState.CONNECTED
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_unrecognised_mode_is_rejected(server, make_radio, profile):
+    server.replies["m"] = "NOSUCH\n150000\n"
+    radio = await make_radio(server, profile=profile)
+    with pytest.raises(CommandRejected, match="NOSUCH"):
         await radio.get_mode(Vfo.CURRENT)
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_short_mode_reply_faults(server, make_radio, profile):
+    server.replies["m"] = "FM\n"
+    server.close_after_reply = True
+    radio = await make_radio(server, profile=profile)
+    with pytest.raises(ConnectionError):
+        await radio.get_mode(Vfo.CURRENT)
+    assert radio.health().state is DeviceState.FAULTED
 
 
 async def test_sdroxide_uses_vfo_tokens_when_chk_vfo_on(make_server, make_radio):

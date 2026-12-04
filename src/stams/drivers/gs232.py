@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import Literal
 
 import serialx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.health import DeviceHealth, DeviceState
@@ -31,8 +31,10 @@ class Gs232Settings(BaseModel):
         timeout_s: Timeout for each read.
         az_max_deg: Highest azimuth; 450 when the controller has overlap enabled.
         el_max_deg: Highest elevation; 180 for a flip-over capable mount.
-        home_az_deg: Azimuth that :meth:`Gs232Rotator.park` moves to.
-        home_el_deg: Elevation that :meth:`Gs232Rotator.park` moves to.
+        home_az_deg: Azimuth that :meth:`Gs232Rotator.park` moves to, from 0 to
+            ``az_max_deg``. It is in the device frame, without calibration offsets.
+        home_el_deg: Elevation that :meth:`Gs232Rotator.park` moves to, from 0 to
+            ``el_max_deg``. It is in the device frame, without calibration offsets.
     """
 
     port: str
@@ -43,6 +45,15 @@ class Gs232Settings(BaseModel):
     el_max_deg: Literal[90, 180] = 180
     home_az_deg: int = 0
     home_el_deg: int = 0
+
+    @field_validator("home_az_deg", "home_el_deg")
+    @classmethod
+    def _home_within_limit(cls, value: int, info: ValidationInfo) -> int:
+        limit_field = "az_max_deg" if info.field_name == "home_az_deg" else "el_max_deg"
+        limit = info.data.get(limit_field)
+        if limit is not None and not 0 <= value <= limit:
+            raise ValueError(f"{info.field_name} {value} is outside 0 to {limit_field} {limit}")
+        return value
 
 
 class Gs232Rotator:

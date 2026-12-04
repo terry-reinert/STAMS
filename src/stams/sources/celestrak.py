@@ -104,17 +104,14 @@ class CelestrakSource:
     ) -> str | None:
         """Return the stale cached group when the master file is no newer than it, else None."""
         age = fetcher.cache_age(key)
-        if age is None or age < timedelta(0) or age < self.interval:
+        cached_at = fetcher.cache_mtime(key)
+        if age is None or cached_at is None or age < self.interval:
             return None
         modified = await index.modified()
-        observed = index.observed_at()
-        if modified is None or observed is None or modified > self._now() - age:
+        observed = fetcher.cache_mtime(INDEX_KEY)
+        if modified is None or observed is None or modified > cached_at:
             return None
         return fetcher.reuse_cache(key, verified_at=observed)
-
-    def now(self) -> datetime:
-        """Return the source clock's current time."""
-        return self._now()
 
     @property
     def index_url(self) -> str:
@@ -137,11 +134,6 @@ class _LazyIndex:
             self._loaded = True
             self._modified = await self._load()
         return self._modified
-
-    def observed_at(self) -> datetime | None:
-        """Return when the index body was fetched, or None if it was never usable."""
-        age = self._fetcher.cache_age(INDEX_KEY)
-        return None if age is None else self._source.now() - age
 
     async def _load(self) -> datetime | None:
         url = self._source.index_url

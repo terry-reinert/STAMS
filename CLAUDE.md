@@ -17,9 +17,12 @@ uv run ty check            # type check
 uv run mutmut run          # mutation testing of catalog/omm.py and station/roles.py
 uv build                   # wheel and sdist into dist/
 uv run python scripts/lock_age.py --min-days 7  # fail if a locked release is under 7 days old
+uv run python scripts/lock_age.py --fail-on-stale-constraints  # also fail on a droppable constraint pin
 ```
 
-Transitive packages that are too young are pinned in `[tool.uv] constraint-dependencies`.
+A transitive package that is too young is held back with an exact pin in `[tool.uv] constraint-dependencies` (none today).
+`lock_age.py` always prints a pin whose release has passed the cooldown, so it can be
+dropped; `--fail-on-stale-constraints` turns that report into a failure.
 Zero warnings from every tool is the bar before committing. Git hooks run
 through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 
@@ -102,7 +105,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/demo_transponders.json` packaged hand-written transponder records that `stams demo` loads
 - `web/` React web UI built by Vite: `src/api` the HTTP and event-stream client, `src/store.tsx` the shared live state, `src/hooks` data hooks, `src/lib` shared helpers (`cn` in `utils.ts`), `src/components` app components grouped by page, `src/pages` one module per page, `src/test` test helpers, and `src/components/ui` generated shadcn components, exempt from lint, format, and the function limits; `@/` is the alias for `web/src`
 - `src/stams/web/dist/` web build output: ignored by git, packed into the wheel
-- `scripts/lock_age.py` stdlib-only check that every `uv.lock` release is older than the cooldown
+- `scripts/lock_age.py` stdlib-only check that every `uv.lock` release is older than the cooldown, and report constraint pins that have aged past it
 - `tests/api/test_web_smoke.py` fetches the real built UI through the app; skipped unless `src/stams/web/dist/index.html` exists (CI builds it first)
 - `tests/` tests, mirroring the package structure; `tests/conftest.py` installs a session-wide guard that makes any socket connect to a non-loopback address raise `RuntimeError`, so tests must use `MockTransport` or `respx`, never the network
 - `ruff.toml` lint rules: complexity <= 8, <= 5 positional args, 100-char

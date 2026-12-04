@@ -4,6 +4,7 @@ from importlib.metadata import entry_points
 
 import pytest
 import serialx
+from pydantic import ValidationError
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.gs232 import Gs232Rotator, Gs232Settings
@@ -340,3 +341,25 @@ async def test_connect_keeps_original_error_when_close_also_fails(peer, sleeps, 
     finally:
         monkeypatch.setattr(serialx.AsyncSerial, "close", real_close)
     assert rotator.health().state is DeviceState.FAULTED
+
+
+@pytest.mark.parametrize(
+    ("field", "overrides"),
+    [
+        ("home_az_deg", {"az_max_deg": 360, "home_az_deg": 361}),
+        ("home_az_deg", {"home_az_deg": -1}),
+        ("home_el_deg", {"el_max_deg": 90, "home_el_deg": 91}),
+        ("home_el_deg", {"home_el_deg": -1}),
+    ],
+)
+def test_home_outside_limits_is_rejected(field, overrides):
+    with pytest.raises(ValidationError) as info:
+        Gs232Settings(port="/dev/null", **overrides)
+    assert [error["loc"] for error in info.value.errors()] == [(field,)]
+
+
+def test_home_at_the_limits_is_accepted():
+    settings = Gs232Settings(
+        port="/dev/null", az_max_deg=360, el_max_deg=90, home_az_deg=360, home_el_deg=90
+    )
+    assert (settings.home_az_deg, settings.home_el_deg) == (360, 90)

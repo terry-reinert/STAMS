@@ -166,6 +166,14 @@ async def test_discard_removes_cache_file(tmp_path: Path) -> None:
     assert not path.exists()
 
 
+async def test_cache_mtime_reads_the_file_time_without_the_clock(tmp_path: Path) -> None:
+    write_cache(tmp_path, "old", timedelta(hours=5))
+    async with httpx.AsyncClient() as client:
+        fetcher = make_fetcher(tmp_path, client)
+        assert fetcher.cache_mtime("k") == NOW - timedelta(hours=5)
+        assert fetcher.cache_mtime("missing") is None
+
+
 async def test_reuse_cache_returns_stale_body_and_renews_it(tmp_path: Path) -> None:
     write_cache(tmp_path, "old", timedelta(hours=5))
     async with httpx.AsyncClient() as client:

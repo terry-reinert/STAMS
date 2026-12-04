@@ -128,16 +128,26 @@ def validate_source_settings(index: int, model: type[BaseModel], raw: dict[str, 
 
 
 def _resolve_source(index: int, name: str) -> type:
-    """Load the source plugin called ``name`` from either source group."""
-    for group in (ELEMENT_SOURCES, TRANSPONDER_SOURCES):
-        if name not in plugin_names(group):
-            continue
-        try:
-            return get_plugin(group, name)
-        except PluginNotFound as err:
-            raise ConfigError.of(f"sources[{index}].name", str(err.args[0])) from err
-    known = sorted({*plugin_names(ELEMENT_SOURCES), *plugin_names(TRANSPONDER_SOURCES)})
-    raise ConfigError.of(f"sources[{index}].name", f"unknown source {name!r}; known: {known}")
+    """Load the source plugin called ``name`` from whichever source group registers it.
+
+    Raises:
+        ConfigError: The name is unknown, is registered in both source groups, or
+            its plugin fails to load.
+    """
+    field = f"sources[{index}].name"
+    groups = [
+        group for group in (ELEMENT_SOURCES, TRANSPONDER_SOURCES) if name in plugin_names(group)
+    ]
+    if len(groups) > 1:
+        msg = f"source plugin {name!r} is registered in both {groups[0]!r} and {groups[1]!r}"
+        raise ConfigError.of(field, f"{msg}; a source name may belong to one group only")
+    if not groups:
+        known = sorted({*plugin_names(ELEMENT_SOURCES), *plugin_names(TRANSPONDER_SOURCES)})
+        raise ConfigError.of(field, f"unknown source {name!r}; known: {known}")
+    try:
+        return get_plugin(groups[0], name)
+    except PluginNotFound as err:
+        raise ConfigError.of(field, str(err.args[0])) from err
 
 
 def build_sources(
@@ -146,7 +156,8 @@ def build_sources(
     """Construct every enabled source, defaulting to the standard set when none is configured.
 
     Raises:
-        ConfigError: A source name is unknown or its settings fail validation.
+        ConfigError: A source name is unknown, is registered in both source groups, or its
+            settings fail validation.
     """
     configs = settings.sources or [SourceConfig(name=name) for name in DEFAULT_SOURCES]
     sources: list[ElementSource | TransponderSource] = []

@@ -27,14 +27,16 @@ readback the health `last_value` reads `az=<A> el=<E>`.
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
-| `home_az_deg` | `0` | Azimuth `park()` moves to when the daemon has no park command |
-| `home_el_deg` | `0` | Elevation `park()` moves to when the daemon has no park command |
+| `home_az_deg` | `0` | Azimuth `park()` moves to when the daemon has no park command, from `az_min_deg` to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation `park()` moves to when the daemon has no park command, from `el_min_deg` to `el_max_deg` |
 
 `park()` sends `+K`. Some Hamlib backends, the GS-232 ones among them, have no park
 function and answer `RPRT -11` or `RPRT -4`. The driver then sends `+P` to
 `home_az_deg` and `home_el_deg` instead, so capabilities report `has_park` true and
-parking works by one path or the other. A home outside the limits raises
-`CommandRejected` from that fallback.
+parking works by one path or the other. The home position is in the device frame,
+sent without calibration offsets. A home outside the limits fails validation when
+the device is configured, at startup or when settings change, with a field error on the
+home setting.
 
 Set the four limit settings to match the rotator and the daemon's model. The tracker
 plans each pass from them: it chooses an overlap path past north from `az_max_deg` and
@@ -103,7 +105,7 @@ lines ending in `RPRT <code>`.
 | `set_frequency` | `+F [vfo] <hz>` | `RPRT` only |
 | `get_frequency` | `+f [vfo]` | `Frequency` |
 | `set_mode` | `+M [vfo] <mode> <passband>` | `RPRT` only |
-| `get_mode` | `+m [vfo]` | `Mode` |
+| `get_mode` | `+m [vfo]` | `Mode` name |
 | `set_ptt` | `+T [vfo] 0` or `+T [vfo] 1` | `RPRT` only |
 | `set_subtone` | `+C [vfo] <tenths of Hz>`, such as `+C 670` for 67.0 Hz; `+C 0` clears it | `RPRT` only |
 | `configure` | `+U [vfo] SATMODE 1` when the radio holds both roles, `+U [vfo] SATMODE 0` for one | `RPRT` only |
@@ -142,8 +144,21 @@ link error code. A value line where `RPRT` was expected is a link fault.
 Modes go out as `USB`, `LSB`, `CW`, `CWR`, `FM`, `AM`, and `PKTUSB` for data, with
 passbands of 2400 Hz for SSB, 500 Hz for CW, 15000 Hz for FM, 6000 Hz for AM, and
 3000 Hz for data. Reported modes map back through the same names, with `PKTUSB`,
-`PKTLSB`, and `PKTFM` all read as data. An unknown mode name, such as `WFM`, raises
+`PKTLSB`, and `PKTFM` all read as data. A mode name the profile does not know raises
 `CommandRejected`, and a reply with no frequency or mode is a link fault.
+
+The `sdrpp` and `gqrx` profiles also read the receiver's own modes. `get_mode` returns
+the nearest STAMS mode, or `None` when there is none:
+
+| Profile | Reported mode | `get_mode` |
+| --- | --- | --- |
+| `sdrpp` | `WFM` | `fm` |
+| `sdrpp` | `DSB`, `RAW` | `None` |
+| `gqrx` | `WFM`, `WFM_ST` | `fm` |
+| `gqrx` | `AMS` | `am` |
+| `gqrx` | `CWL` | `cwr` |
+| `gqrx` | `CWU` | `cw` |
+| `gqrx` | `RAW` | `None` |
 
 A frequency outside `coverage_mhz` raises `CommandRejected` before anything is
 written. After each frequency set or readback, the health `last_value` reads
@@ -197,8 +212,12 @@ The controller has no park command, so `park()` moves to `home_az_deg` and
 | `timeout_s` | `0.4` | Timeout for each read |
 | `az_max_deg` | `450` | `360`, or `450` when overlap is enabled on the controller |
 | `el_max_deg` | `180` | `90`, or `180` for a mount that flips over |
-| `home_az_deg` | `0` | Azimuth `park()` moves to |
-| `home_el_deg` | `0` | Elevation `park()` moves to |
+| `home_az_deg` | `0` | Azimuth `park()` moves to, from 0 to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation `park()` moves to, from 0 to `el_max_deg` |
+
+The home position is in the device frame, sent without calibration offsets. A home
+outside the limits fails validation when the device is configured, at startup or when
+settings change, with a field error on the home setting.
 
 Use a stable port path such as `/dev/serial/by-id/usb-...` rather than `/dev/ttyUSB0`.
 USB serial adapters are numbered in the order they are found, so a `ttyUSB` number can
@@ -328,6 +347,9 @@ Install the package into the same environment as STAMS and restart the service. 
 naming the plugin and its group, and the original error is chained.
 STAMS also loads source plugins from `stams.element_sources`,
 `stams.transponder_sources`, and `stams.telemetry_sources`; those are not covered here.
+A source plugin name must be registered in only one of `stams.element_sources` and
+`stams.transponder_sources`. A `[[sources]]` entry whose name appears in both is refused
+at start and on a settings update, with an error naming the plugin and both groups.
 
 A device's `roles` choose the registry its driver is looked up in. A device with the
 `rotator` role uses `stams.rotators`. Any other device, including one with no roles,
@@ -355,6 +377,8 @@ downlink role.
      supports, such as switching satellite mode, and skips the rest: a radio without
      satellite mode sends nothing. A refusal or link fault from `configure` keeps
      STAMS from tuning that radio until a retry succeeds.
+   - `get_mode` returns `None` when the radio reports a mode STAMS has no name for.
+     Raise `CommandRejected` only for a mode name the driver does not recognise at all.
    - List in `capabilities.modes` only the modes `set_mode` accepts. STAMS sends a pass's
      mode only when the radio lists it; otherwise it logs a warning, leaves the mode as
      it is, and tunes the radio anyway.
