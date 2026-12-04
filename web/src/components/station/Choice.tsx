@@ -10,6 +10,8 @@ interface ChoiceProps {
   label: string;
   value: string | null;
   options: readonly string[];
+  /** Display text for options whose value is not meant to be read, such as an id. */
+  labels?: Record<string, string>;
   onChange: (value: string) => void;
   placeholder?: string;
   describedBy?: string | undefined;
@@ -21,12 +23,13 @@ export function Choice({
   label,
   value,
   options,
+  labels = {},
   onChange,
   placeholder,
   describedBy,
   disabled = false,
 }: ChoiceProps) {
-  const items = options.map((option) => ({ value: option, label: option }));
+  const items = options.map((option) => ({ value: option, label: labels[option] ?? option }));
   return (
     <Select
       value={value}
@@ -40,7 +43,7 @@ export function Choice({
       <SelectContent>
         {options.map((option) => (
           <SelectItem key={option} value={option}>
-            {option}
+            {labels[option] ?? option}
           </SelectItem>
         ))}
       </SelectContent>

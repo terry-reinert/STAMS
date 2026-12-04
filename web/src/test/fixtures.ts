@@ -4,8 +4,10 @@ import type {
   DeviceOut,
   DeviceState,
   Settings,
+  SatelliteOut,
   SourceStatus,
   TrackState,
+  Transponder,
   TrackStatus,
 } from "@/api/types";
 import type { ConnectOptions } from "@/lib/ws";
@@ -208,4 +210,47 @@ export function requestsWith(
   return fetchMock.mock.calls.filter(
     (call) => call[0] === path && (call[1] as RequestInit | undefined)?.method === method,
   ).length;
+}
+
+export function transponder(uuid: string, description: string): Transponder {
+  return {
+    uuid,
+    norad_id: 25544,
+    description,
+    kind: "transmitter",
+    uplink_low_hz: null,
+    uplink_high_hz: null,
+    downlink_low_hz: 145_800_000,
+    downlink_high_hz: 145_800_000,
+    uplink_mode: null,
+    downlink_mode: "fm",
+    inverting: false,
+    baud: null,
+    subtone_hz: null,
+    callsign: null,
+    status: "active",
+    source: "satnogs",
+  };
+}
+
+export function satellite(noradId: number, name: string): SatelliteOut {
+  return {
+    norad_id: noradId,
+    name,
+    enabled: false,
+    trackable: true,
+    epoch: "2026-12-03T00:00:00Z",
+    transponders: [],
+    config: {
+      norad_id: noradId,
+      enabled: false,
+      priority: 0,
+      min_elevation_deg: 10,
+      default_transponder: null,
+      transponders: [],
+      cal_down_hz: 0,
+      cal_up_hz: 0,
+      device_overrides: {},
+    },
+  };
 }
