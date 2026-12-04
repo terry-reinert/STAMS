@@ -1,5 +1,8 @@
 import type { Pass } from "@/api/types";
 
+/** How far ahead the dashboard predicts passes. */
+export const PASS_WINDOW_HOURS = 24;
+
 interface PassFilter {
   query: string;
   minElevation: number;

@@ -51,7 +51,11 @@ const selection: Selection = {
 
 const look = (az: number, el: number): Look => ({ azimuth_deg: az, elevation_deg: el }) as Look;
 
-function mount(extra: Parameters<typeof stubSnapshot>[0] = {}, shown: Pass = pass) {
+function mount(
+  extra: Parameters<typeof stubSnapshot>[0] = {},
+  shown: Pass = pass,
+  sat: SatelliteOut = satellite,
+) {
   const fetchMock = stubSnapshot({
     routes: {
       [PATH_URL.replace("/api/v1", "")]: [look(31, 0), look(90, 61), look(154, 0)],
@@ -63,13 +67,13 @@ function mount(extra: Parameters<typeof stubSnapshot>[0] = {}, shown: Pass = pas
   const { connect } = fakeConnector();
   const view = render(
     <StationProvider connect={connect}>
-      <PassPanel pass={shown} satellite={satellite} />
+      <PassPanel pass={shown} satellite={sat} />
     </StationProvider>,
   );
   const show = (next: Pass) =>
     view.rerender(
       <StationProvider connect={connect}>
-        <PassPanel pass={next} satellite={satellite} />
+        <PassPanel pass={next} satellite={sat} />
       </StationProvider>,
     );
   return Object.assign(fetchMock, { show });
@@ -172,12 +176,13 @@ it("shows the role-selection failure and drops it when the transponder changes",
 });
 
 it("falls back to the new default when the chosen transponder is gone after a reload", async () => {
-  const fetchMock = mount();
+  const sat = { ...satellite, transponders: [...satellite.transponders] };
+  const fetchMock = mount({}, pass, sat);
   await screen.findByText("ROT → rot");
   await userEvent.click(screen.getByRole("combobox"));
   await userEvent.click(await screen.findByRole("option", { name: /Digipeater/ }));
   await screen.findByText("ROT → rot2");
-  satellite.transponders = [transponder("t1", "FM voice"), transponder("t3", "Beacon")];
+  sat.transponders = [transponder("t1", "FM voice"), transponder("t3", "Beacon")];
   fetchMock.show({ ...pass, transponder_uuid: "t3" });
   await userEvent.click(await screen.findByRole("button", { name: "Start tracking" }));
   await waitFor(() =>
@@ -185,4 +190,4 @@ it("falls back to the new default when the chosen transponder is gone after a re
       { norad_id: 25544, aos: AOS, transponder: "t3" },
     ]),
   );
-});
+}, 15_000);

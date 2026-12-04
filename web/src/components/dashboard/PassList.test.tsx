@@ -108,7 +108,7 @@ it("labels the list times as UTC once in the header", () => {
   expect(screen.getAllByText(/UTC/)).toHaveLength(1);
 });
 
-function mountEmpty(loading: boolean) {
+function mountEmpty(loading: boolean, extra: { query?: string; error?: string } = {}) {
   render(
     <PassList
       passes={[]}
@@ -116,9 +116,10 @@ function mountEmpty(loading: boolean) {
       onSelect={vi.fn()}
       minElevation={25}
       onMinElevation={vi.fn()}
-      query=""
+      query={extra.query ?? ""}
       onQuery={vi.fn()}
       loading={loading}
+      error={extra.error ?? null}
     />,
   );
 }
@@ -150,4 +151,29 @@ it("does not move past either end of the list", async () => {
   screen.getAllByRole("option")[0]?.focus();
   await userEvent.keyboard("{ArrowUp}");
   expect(onSelect).toHaveBeenLastCalledWith(first);
+});
+
+it("words the empty message for a search that filtered everything", () => {
+  mountEmpty(false, { query: "zzz" });
+  expect(screen.getByText('No passes match "zzz" above 25°')).toBeInTheDocument();
+});
+
+it("does not claim an empty window when the request failed", () => {
+  mountEmpty(false, { error: "service unreachable" });
+  expect(screen.queryByText(/No passes/)).not.toBeInTheDocument();
+});
+
+it("moves from the focused row rather than the selected one", async () => {
+  const onSelect = mount(first);
+  screen.getAllByRole("option")[1]?.focus();
+  await userEvent.keyboard("{ArrowUp}");
+  expect(onSelect).toHaveBeenLastCalledWith(first);
+  expect(screen.getAllByRole("option")[0]).toHaveFocus();
+});
+
+it("leaves the selection alone when arrows are pressed in the elevation input", async () => {
+  const onSelect = mount(first);
+  screen.getByLabelText("Minimum elevation").focus();
+  await userEvent.keyboard("{ArrowDown}{ArrowUp}");
+  expect(onSelect).not.toHaveBeenCalled();
 });

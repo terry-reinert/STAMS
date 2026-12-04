@@ -9,7 +9,7 @@ import { StationPanel } from "@/components/dashboard/StationPanel";
 import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
-import { filterPasses, samePass } from "@/lib/passes";
+import { filterPasses, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
 import { useStation } from "@/store";
 
 const MIN_ELEVATION_KEY = "stams.minElevation";
@@ -98,7 +98,7 @@ export function Dashboard() {
   const [minElevation, setMinElevation] = useState(readMinElevation);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Pass | null>(null);
-  const { passes, error, loading } = usePasses({ hours: 24, minElevation });
+  const { passes, error, loading } = usePasses({ hours: PASS_WINDOW_HOURS, minElevation });
   const satellites = useSatellites();
 
   const shown = filterPasses(passes, { query, minElevation, now: new Date() });
@@ -131,6 +131,7 @@ export function Dashboard() {
           onQuery={setQuery}
           satellites={satellites}
           loading={loading}
+          error={error}
         />
         {error !== null && <p className="text-sm text-fault">{error}</p>}
       </div>
