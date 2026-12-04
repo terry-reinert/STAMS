@@ -88,10 +88,10 @@ async def test_patch_satellite_unknown_key_422_names_field(api: httpx.AsyncClien
 
 
 async def test_root_points_at_api_docs_without_web_build(api: httpx.AsyncClient) -> None:
-    response = await api.get("http://test/")
+    response = await api.get("http://localhost/")
     assert response.json() == {"api_docs": "/api/docs", "web_ui": "not built"}
-    assert (await api.get("http://test/api/docs")).status_code == 200
-    assert (await api.get("http://test/api/openapi.json")).status_code == 200
+    assert (await api.get("http://localhost/api/docs")).status_code == 200
+    assert (await api.get("http://localhost/api/openapi.json")).status_code == 200
 
 
 @pytest.mark.parametrize("settings_toml", ['ptt_policy = "never"\n'])
