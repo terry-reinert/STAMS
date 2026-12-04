@@ -1,10 +1,11 @@
 import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { PassRecord } from "@/api/types";
 import { HistoryTable } from "@/components/log/HistoryTable";
 import { StationProvider } from "@/store";
-import { callsTo, fakeConnector, stubSnapshot, track } from "@/test/fixtures";
+import { callsTo, fakeConnector, frame, stubSnapshot, track } from "@/test/fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -98,4 +99,37 @@ it("renders a skipped outcome muted", async () => {
   const outcome = await screen.findByText("skipped");
   expect(outcome.className).toContain("text-muted-foreground");
   expect(outcome.className).toContain("italic");
+});
+
+it("shows a zero frame count as plain text and a positive one as a button", async () => {
+  stubSnapshot({ routes: { "/history": [pass, { ...pass, id: 2, frames: 3 }] } });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <HistoryTable />
+    </StationProvider>,
+  );
+  expect(await screen.findByRole("columnheader", { name: "Frames" })).toBeInTheDocument();
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(screen.getByRole("button", { name: /3 frames/ })).toHaveTextContent("3");
+});
+
+it("fetches a pass's frames when its count is expanded, and hides them again", async () => {
+  const fetchMock = stubSnapshot({
+    routes: {
+      "/history": [{ ...pass, id: 5, frames: 1 }],
+      "/telemetry?pass_id=5&limit=500": [frame(9, { source: "dec-a", raw_hex: "abcd" })],
+    },
+  });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <HistoryTable />
+    </StationProvider>,
+  );
+  const toggle = await screen.findByRole("button", { name: /1 frames/ });
+  expect(callsTo(fetchMock, "/api/v1/telemetry?pass_id=5&limit=500")).toBe(0);
+  await userEvent.click(toggle);
+  expect(await screen.findByText("dec-a")).toBeInTheDocument();
+  expect(callsTo(fetchMock, "/api/v1/telemetry?pass_id=5&limit=500")).toBe(1);
+  await userEvent.click(screen.getByRole("button", { name: /1 frames/ }));
+  expect(screen.queryByText("dec-a")).not.toBeInTheDocument();
 });
