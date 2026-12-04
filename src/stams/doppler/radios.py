@@ -1,6 +1,7 @@
 """Radio control for a pass: modes, subtone, and Doppler retunes on the selected radios."""
 
 import logging
+from typing import NamedTuple
 
 from stams.catalog.models import Transponder
 from stams.doppler.engine import TuneDecision
@@ -18,20 +19,39 @@ class RadioError(RuntimeError):
     """A radio failed a command during Doppler control.
 
     Attributes:
-        device: Configured name of the radio that failed.
-        cause: The exception the radio raised.
+        device: Configured name of the first radio that failed.
+        cause: The exception that radio raised.
+        failed_sides: Sides whose primary radio failed: DOWNLINK for the primary
+            receiver, UPLINK for the transmitter. A failing follower adds neither.
     """
 
-    def __init__(self, device: str, cause: BaseException) -> None:
+    def __init__(
+        self,
+        device: str,
+        cause: BaseException,
+        *,
+        failed_sides: frozenset[Side] = frozenset(),
+    ) -> None:
         """Create the error.
 
         Args:
-            device: Configured name of the radio that failed.
-            cause: The exception the radio raised.
+            device: Configured name of the first radio that failed.
+            cause: The exception that radio raised.
+            failed_sides: Sides whose primary radio failed.
         """
         super().__init__(f"{device}: {cause}")
         self.device = device
         self.cause = cause
+        self.failed_sides = failed_sides
+
+
+class _Target(NamedTuple):
+    """One ``set_frequency`` call; ``side`` is set only for a side's primary radio."""
+
+    device: str
+    vfo: Vfo
+    hz: int
+    side: Side | None = None
 
 
 async def _set_subtone(radio: Radio, device: str, hz: float | None) -> None:
@@ -142,15 +162,16 @@ class RadioControl:
             return
         await self._station.supervisor(device).call(lambda d: _set_subtone(d, device, hz))
 
-    def _targets(self, decision: TuneDecision) -> list[tuple[str, Vfo, int]]:
-        targets: list[tuple[str, Vfo, int]] = []
-        if decision.send_down:
-            receivers = [d for d in (self.downlink, *self.followers) if d is not None]
+    def _targets(self, decision: TuneDecision) -> list[_Target]:
+        targets: list[_Target] = []
+        if decision.send_down and self.downlink is not None:
             hz = decision.f_down_radio
-            targets += [(d, self._vfo(d, Side.DOWNLINK), hz) for d in receivers]
+            vfo = self._vfo(self.downlink, Side.DOWNLINK)
+            targets.append(_Target(self.downlink, vfo, hz, Side.DOWNLINK))
+            targets += [_Target(d, self._vfo(d, Side.DOWNLINK), hz) for d in self.followers]
         if decision.send_up and self.uplink is not None and decision.f_up_radio is not None:
             vfo = self._vfo(self.uplink, Side.UPLINK)
-            targets.append((self.uplink, vfo, decision.f_up_radio))
+            targets.append(_Target(self.uplink, vfo, decision.f_up_radio, Side.UPLINK))
         return targets
 
     async def tune(self, decision: TuneDecision) -> list[str]:
@@ -166,22 +187,27 @@ class RadioControl:
             Names of the radios tuned, each once, in the order first tuned.
 
         Raises:
-            RadioError: For the first radio that failed, after every radio was tried.
+            RadioError: For the first radio that failed, after every radio was tried,
+                with ``failed_sides`` naming each side whose primary radio failed.
         """
         tuned: list[str] = []
-        failure: RadioError | None = None
-        for device, vfo, hz in self._targets(decision):
+        first: tuple[str, Exception] | None = None
+        failed_sides: set[Side] = set()
+        for device, vfo, hz, side in self._targets(decision):
             try:
                 await self._station.supervisor(device).call(
                     lambda d, v=vfo, f=hz: d.set_frequency(v, f)
                 )
             except Exception as err:
                 _log.warning("%s: tuning %s to %d Hz failed: %s", device, vfo.name, hz, err)
-                failure = failure or RadioError(device, err)
+                first = first or (device, err)
+                if side is not None:
+                    failed_sides.add(side)
                 continue
             self.retune_count += 1
             if device not in tuned:
                 tuned.append(device)
-        if failure is not None:
-            raise failure from failure.cause
+        if first is not None:
+            device, cause = first
+            raise RadioError(device, cause, failed_sides=frozenset(failed_sides)) from cause
         return tuned

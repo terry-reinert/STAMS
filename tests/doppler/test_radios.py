@@ -71,13 +71,17 @@ def three_radio_settings() -> Settings:
 
 
 def decision(
-    *, send_down: bool = True, send_up: bool = True, down_hz: int = 436_800_000
+    *,
+    send_down: bool = True,
+    send_up: bool = True,
+    down_hz: int = 436_800_000,
+    up_hz: int = 145_848_000,
 ) -> TuneDecision:
     return TuneDecision(
         f_down_sat=DOWN_HZ,
         f_up_sat=UP_HZ,
         f_down_radio=down_hz,
-        f_up_radio=145_848_000,
+        f_up_radio=up_hz,
         send_down=send_down,
         send_up=send_up,
         intent=None,
@@ -241,3 +245,26 @@ async def test_can_read_follows_vfo_readback(control, sims):
     rig.capabilities = rig.capabilities.model_copy(update={"vfo_readback": False})
     assert control.can_read(Side.DOWNLINK) is False
     assert control.can_read(Side.UPLINK) is False
+
+
+async def test_failed_sides_ignore_a_follower(control, sims):
+    with pytest.raises(RadioError) as info:
+        await control.tune(decision(down_hz=445_000_000))
+    assert info.value.failed_sides == frozenset()
+    assert sims["rig"].commands == ["set_frequency MAIN 445000000", "set_frequency SUB 145848000"]
+
+
+async def test_failed_sides_name_the_primary_downlink(control, sims):
+    with pytest.raises(RadioError) as info:
+        await control.tune(decision(down_hz=452_000_000))
+    assert info.value.failed_sides == frozenset({Side.DOWNLINK})
+    assert sims["rig"].commands == ["set_frequency SUB 145848000"]
+
+
+async def test_failed_sides_name_the_uplink(control, sims):
+    with pytest.raises(RadioError) as info:
+        await control.tune(decision(up_hz=150_000_000))
+    assert info.value.device == "rig"
+    assert info.value.failed_sides == frozenset({Side.UPLINK})
+    assert sims["rig"].commands == ["set_frequency MAIN 436800000"]
+    assert sims["sdr"].commands == ["set_frequency CURRENT 436800000"]
