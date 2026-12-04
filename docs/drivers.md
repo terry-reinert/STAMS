@@ -225,11 +225,13 @@ the driver in `src/stams/drivers/icom_civ.py` sends them.
 | `ic7410` | `0x80` | 1.8 to 54 MHz | no | no | A `07 00`, B `07 01` | `1A 06` |
 | `generic` | `0x7C` | 0.1 to 60 MHz | no | no | A `07 00`, B `07 01` | no |
 
-Every model has PTT, frequency readback, and subtone. `ic9100` and `ic7410` offer every
-mode; `generic` offers every mode except data, which it has no flag for, and raises
-`CommandRejected` for data before anything is written. Operators
-narrow coverage with the device's `coverage` setting, as for any driver. A frequency
-outside coverage raises `CommandRejected` before anything is written.
+Every model has PTT and frequency readback. `ic9100` and `ic7410` have subtone and offer
+every mode. `generic` has no subtone, since an unknown radio may refuse the tone
+commands, so `set_subtone` raises `NotImplementedError` there. It offers every mode
+except data, which it has no flag for, and raises `CommandRejected` for data before
+anything is written. Operators narrow coverage with the device's `coverage` setting, as
+for any driver. A frequency outside coverage raises `CommandRejected` before anything is
+written.
 
 On `ic9100`, the `a`, `b`, and `current` VFOs all resolve to MAIN. On `ic7410` and
 `generic`, `main` and `current` resolve to A and `sub` to B.
@@ -259,8 +261,10 @@ tunes MAIN between commands.
 The uplink band for `set_subtone` comes from the last `configure` call: SUB when the
 radio holds both roles, else the VFO of its one role, and the current VFO before any
 `configure`. With both roles on an IC-9100, a 67.0 Hz tone is
-`07 D1; 1B 00 00 06 70; 16 42 01; 07 D0`, so the tone is set on the transmit band. Mode bytes are `00` LSB, `01` USB, `02` AM, `03` CW,
-`05` FM, and `07` CW-R; data is USB with the data flag on.
+`07 D1; 1B 00 00 06 70; 16 42 01; 07 D0`, so the tone is set on the transmit band.
+
+Mode bytes are `00` LSB, `01` USB, `02` AM, `03` CW, `05` FM, and `07` CW-R; data is USB
+with the data flag on.
 
 A pass in satellite mode on an IC-9100, downlink on MAIN and uplink on SUB, follows this
 sequence:

@@ -129,20 +129,20 @@ def test_ic9100_capabilities():
 
 
 @pytest.mark.parametrize(
-    ("model", "band", "modes"),
+    ("model", "band", "modes", "subtone"),
     [
-        (CivModel.IC7410, mhz(1.8, 54), set(Mode)),
-        (CivModel.GENERIC, mhz(0.1, 60), set(Mode) - {Mode.DATA}),
+        (CivModel.IC7410, mhz(1.8, 54), set(Mode), True),
+        (CivModel.GENERIC, mhz(0.1, 60), set(Mode) - {Mode.DATA}, False),
     ],
 )
-def test_hf_capabilities(model, band, modes):
+def test_hf_capabilities(model, band, modes, subtone):
     caps = IcomCivRadio("rig", IcomCivSettings(port="/dev/null", model=model)).capabilities
     assert (caps.full_duplex, caps.sat_mode, caps.ptt, caps.vfo_readback, caps.subtone) == (
         False,
         False,
         True,
         True,
-        True,
+        subtone,
     )
     assert caps.coverage == {Role.UPLINK: [band], Role.DOWNLINK: [band]}
     assert set(caps.modes) == modes
@@ -499,9 +499,17 @@ async def test_hf_configure_is_not_implemented(make_rig, make_radio, model):
     assert rig.received == []
 
 
+@pytest.mark.parametrize("hz", [67.0, None])
+async def test_generic_has_no_subtone(rig, make_radio, hz):
+    radio = await make_radio(rig, model=CivModel.GENERIC)
+    with pytest.raises(NotImplementedError):
+        await radio.set_subtone(hz)
+    assert rig.received == []
+
+
 async def test_endless_transceive_without_a_reply_times_out_within_the_limit(make_rig, make_radio):
     rig = await make_rig(transceive=[TRANSCEIVE])
-    radio = await make_radio(rig, timeout_s=0.1)
+    radio = await make_radio(rig, timeout_s=0.05)
     rig.stream_transceive = True
     started = time.monotonic()
     with pytest.raises(TimeoutError, match="no reply"):

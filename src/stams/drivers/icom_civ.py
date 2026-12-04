@@ -68,6 +68,7 @@ class _Profile:
     coverage_mhz: tuple[tuple[float, float], ...]
     select: dict[Vfo, int]
     modes: tuple[Mode, ...] = tuple(Mode)
+    subtone: bool = True
 
 
 _PROFILES = {
@@ -95,6 +96,7 @@ _PROFILES = {
         coverage_mhz=_GENERIC_MHZ,
         select=_A_B_SELECT,
         modes=tuple(mode for mode in Mode if mode is not Mode.DATA),
+        subtone=False,
     ),
 }
 
@@ -167,7 +169,7 @@ class IcomCivRadio:
             sat_mode=self._profile.sat_mode,
             ptt=True,
             vfo_readback=True,
-            subtone=True,
+            subtone=self._profile.subtone,
             modes=list(self._profile.modes),
             min_step_hz=1,
             coverage={role: list(self._ranges) for role in (Role.UPLINK, Role.DOWNLINK)},
@@ -464,8 +466,11 @@ class IcomCivRadio:
         ``16 42 00``, switching the encoder off.
 
         Raises:
+            NotImplementedError: If the model has no subtone, as for ``generic``.
             CommandRejected: If ``hz`` is outside 67.0 to 254.1 Hz; nothing is written.
         """
+        if not self._profile.subtone:
+            raise NotImplementedError(f"{self.name}: subtone not supported by {self._model}")
         if hz is None:
             await self._guarded(lambda: self._on_vfo(self._uplink_vfo, self._tone_off))
             return
