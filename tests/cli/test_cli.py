@@ -955,8 +955,9 @@ def test_schedule_force_without_aos_picks_the_first_open_pass() -> None:
     assert json.loads(route.calls.last.request.content)["aos"] == later["aos"]
 
 
-def test_schedule_unforce_picks_first_open_pass() -> None:
-    rows = [make_row(status="done"), make_row(status="forced")]
+def test_schedule_unforce_picks_the_forced_pass() -> None:
+    forced = {**make_row(status="forced"), "aos": "2026-12-03T20:00:00+00:00"}
+    rows = [make_row(status="done"), make_row(status="queued"), forced]
     with respx.mock:
         respx.get(f"{BASE}/schedule").respond(json=rows)
         route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
@@ -964,9 +965,19 @@ def test_schedule_unforce_picks_first_open_pass() -> None:
     assert result.exit_code == 0, result.output
     assert json.loads(route.calls.last.request.content) == {
         "norad_id": 25544,
-        "aos": rows[1]["aos"],
+        "aos": forced["aos"],
         "forced": False,
     }
+
+
+def test_schedule_unforce_without_a_forced_pass_fails() -> None:
+    with respx.mock:
+        respx.get(f"{BASE}/schedule").respond(json=[make_row(status="queued")])
+        route = respx.post(f"{BASE}/schedule/force").respond(json=make_row())
+        result = runner.invoke(app, ["schedule", "unforce", "25544"])
+    assert result.exit_code == 1
+    assert "no forced pass of satellite 25544" in result.output
+    assert not route.called
 
 
 def test_schedule_force_without_an_open_pass_fails() -> None:

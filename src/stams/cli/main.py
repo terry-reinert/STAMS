@@ -346,20 +346,30 @@ def schedule_table(ctx: typer.Context) -> None:
     _emit(ctx, data, _render_schedule)
 
 
+def _pick_aos(rows: list[dict[str, Any]], norad_id: int, forced: bool) -> str:
+    """Return the AOS of the pass a force or unforce without ``--aos`` targets."""
+    if forced:
+        wanted = {
+            ScheduleStatus.CANDIDATE,
+            ScheduleStatus.QUEUED,
+            ScheduleStatus.SKIPPED,
+            ScheduleStatus.FORCED,
+        }
+        kind = "open"
+    else:
+        wanted = {ScheduleStatus.FORCED}
+        kind = "forced"
+    for r in rows:
+        if r["norad_id"] == norad_id and ScheduleStatus(r["status"]) in wanted:
+            return r["aos"]
+    typer.echo(f"error: no {kind} pass of satellite {norad_id}", err=True)
+    raise typer.Exit(1)
+
+
 def _force(ctx: typer.Context, norad_id: int, aos: str | None, forced: bool) -> None:
     with _api(ctx) as api:
         if aos is None:
-            rows = api.get("/schedule")
-            open_rows = [
-                r
-                for r in rows
-                if r["norad_id"] == norad_id
-                and ScheduleStatus(r["status"]) not in {ScheduleStatus.DONE, ScheduleStatus.RUNNING}
-            ]
-            if not open_rows:
-                typer.echo(f"error: no open pass of satellite {norad_id}", err=True)
-                raise typer.Exit(1)
-            aos = open_rows[0]["aos"]
+            aos = _pick_aos(api.get("/schedule"), norad_id, forced)
         body = {**_aos_body(norad_id, aos), "forced": forced}
         data = api.post("/schedule/force", body)
     _emit(ctx, data, lambda row: _render_schedule([row]))
