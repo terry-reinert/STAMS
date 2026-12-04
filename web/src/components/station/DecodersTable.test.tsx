@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -58,13 +58,31 @@ it("patches the whole decoders list with the flipped flag", async () => {
   );
 });
 
-it("removes a decoder by patching the list without it", async () => {
+it("removes a decoder only after the confirmation", async () => {
   const fetchMock = mount();
   await screen.findByText("tnc");
   await userEvent.click(screen.getAllByRole("button", { name: "Remove" })[0] as HTMLElement);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([]);
+  await userEvent.click(screen.getAllByRole("button", { name: "Remove" })[0] as HTMLElement);
+  expect(await screen.findByText("Remove tnc?")).toBeInTheDocument();
+  const confirm = within(await screen.findByRole("alertdialog")).getByRole("button", {
+    name: "Remove",
+  });
+  await userEvent.click(confirm);
   await waitFor(() =>
     expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([{ decoders: [stored[1]] }]),
   );
+});
+
+it("says when no decoder is configured", async () => {
+  stubSnapshot({ settings: settings(null) });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <DecodersTable />
+    </StationProvider>,
+  );
+  expect(await screen.findByText("No decoders configured")).toBeInTheDocument();
 });
 
 it("posts a test for one decoder", async () => {

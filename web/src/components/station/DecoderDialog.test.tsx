@@ -18,9 +18,16 @@ const schemas = {
   sim: { properties: {} },
 };
 
-function mount(onClose = vi.fn(), editing?: DecoderConfig, posts?: Record<string, never>) {
+const second: DecoderConfig = { name: "bench", driver: "kiss_tcp", enabled: false, settings: {} };
+
+function mount(
+  onClose = vi.fn(),
+  editing?: DecoderConfig,
+  posts?: Record<string, never>,
+  stored: DecoderConfig[] = [existing],
+) {
   const fetchMock = stubSnapshot({
-    settings: { ...settings(null), decoders: [existing] } as Settings,
+    settings: { ...settings(null), decoders: stored } as Settings,
     routes: { "/schema/decoders": schemas },
     ...(posts === undefined ? {} : { posts }),
   });
@@ -89,4 +96,29 @@ it("places a 422 on the name under the name field", async () => {
   await userEvent.type(await screen.findByLabelText("Port"), "1");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("must not be empty")).toBeInTheDocument();
+});
+
+it("places a 422 for the second entry when editing it", async () => {
+  const detail = [
+    { field: "decoders[1].settings.port", message: "port in use" },
+    { field: "decoders[0].settings.port", message: "wrong entry" },
+  ];
+  mount(vi.fn(), second, { "/settings": { status: 422, body: { detail } } } as never, [
+    existing,
+    second,
+  ]);
+  await userEvent.type(await screen.findByLabelText("Port"), "1");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("port in use")).toBeInTheDocument();
+  expect(screen.getByLabelText("Port")).toHaveAccessibleDescription("port in use");
+});
+
+it("places a 422 for an added entry at the end of the list", async () => {
+  const detail = [{ field: "decoders[1].settings.port", message: "port in use" }];
+  mount(vi.fn(), undefined, { "/settings": { status: 422, body: { detail } } } as never);
+  await userEvent.type(await screen.findByLabelText("Name"), "new");
+  await pickDriver("kiss_tcp");
+  await userEvent.type(await screen.findByLabelText("Port"), "1");
+  await userEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(await screen.findByText("port in use")).toBeInTheDocument();
 });

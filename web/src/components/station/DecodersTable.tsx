@@ -4,6 +4,16 @@ import { toast } from "sonner";
 import { post } from "@/api/client";
 import type { DecoderConfig, DecoderOut } from "@/api/types";
 import { DecoderDialog } from "@/components/station/DecoderDialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -83,6 +93,39 @@ function DecoderRow({ config, decoder, locked, onToggle, onEdit, onRemove }: Row
   );
 }
 
+interface ConfirmRemoveProps {
+  name: string | null;
+  onConfirm: (name: string) => void;
+  onClose: () => void;
+}
+
+function ConfirmRemove({ name, onConfirm, onClose }: ConfirmRemoveProps) {
+  const remove = () => {
+    if (name !== null) {
+      onConfirm(name);
+    }
+    onClose();
+  };
+  return (
+    <AlertDialog open={name !== null} onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Remove {name}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            The decoder is disconnected and removed from the settings, with its driver settings.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" onClick={remove}>
+            Remove
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
 type Editing = { decoder: DecoderConfig | undefined } | null;
 
 /** Every configured decoder with its health, and the add, edit, test, and remove actions. */
@@ -90,6 +133,7 @@ export function DecodersTable() {
   const { state, settings } = useStation();
   const patchSettings = useSettingsPatch();
   const [editing, setEditing] = useState<Editing>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const decoders = settings?.decoders ?? [];
   const save = (next: DecoderConfig[]) => {
@@ -117,6 +161,13 @@ export function DecodersTable() {
           </TableRow>
         </TableHeader>
         <TableBody>
+          {decoders.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={5} className="text-muted">
+                No decoders configured
+              </TableCell>
+            </TableRow>
+          )}
           {decoders.map((config) => (
             <DecoderRow
               key={config.name}
@@ -127,11 +178,16 @@ export function DecodersTable() {
                 save(decoders.map((e) => (e.name === config.name ? { ...e, enabled } : e)))
               }
               onEdit={() => setEditing({ decoder: config })}
-              onRemove={() => save(decoders.filter((e) => e.name !== config.name))}
+              onRemove={() => setRemoving(config.name)}
             />
           ))}
         </TableBody>
       </Table>
+      <ConfirmRemove
+        name={removing}
+        onConfirm={(name) => save(decoders.filter((entry) => entry.name !== name))}
+        onClose={() => setRemoving(null)}
+      />
       {editing !== null && (
         <DecoderDialog decoder={editing.decoder} onClose={() => setEditing(null)} />
       )}

@@ -54,7 +54,7 @@ function FramesCell({
         size="xs"
         variant="outline"
         aria-expanded={expanded}
-        aria-label={`${expanded ? "Hide" : "Show"} ${pass.frames} frames of ${pass.name}`}
+        aria-label={`${expanded ? "Hide" : "Show"} ${pass.frames} ${pass.frames === 1 ? "frame" : "frames"} of ${pass.name}`}
         onClick={onToggle}
       >
         {pass.frames}

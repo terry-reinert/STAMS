@@ -52,6 +52,13 @@ export function FrameList({ passId }: { passId: number }) {
             </TableCell>
           </TableRow>
         )}
+        {frames?.length === FRAME_LIMIT && (
+          <TableRow>
+            <TableCell colSpan={4} className="text-muted">
+              Showing the newest {FRAME_LIMIT} frames
+            </TableCell>
+          </TableRow>
+        )}
         {frames?.map((frame) => (
           <TableRow key={frame.id}>
             <TableCell className="num">{formatUtcTime(frame.received_at)}</TableCell>

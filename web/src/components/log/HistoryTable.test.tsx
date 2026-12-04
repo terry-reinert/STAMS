@@ -125,11 +125,11 @@ it("fetches a pass's frames when its count is expanded, and hides them again", a
       <HistoryTable />
     </StationProvider>,
   );
-  const toggle = await screen.findByRole("button", { name: /1 frames/ });
+  const toggle = await screen.findByRole("button", { name: /1 frame of/ });
   expect(callsTo(fetchMock, "/api/v1/telemetry?pass_id=5&limit=500")).toBe(0);
   await userEvent.click(toggle);
   expect(await screen.findByText("dec-a")).toBeInTheDocument();
   expect(callsTo(fetchMock, "/api/v1/telemetry?pass_id=5&limit=500")).toBe(1);
-  await userEvent.click(screen.getByRole("button", { name: /1 frames/ }));
+  await userEvent.click(screen.getByRole("button", { name: /1 frame of/ }));
   expect(screen.queryByText("dec-a")).not.toBeInTheDocument();
 });

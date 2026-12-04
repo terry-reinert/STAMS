@@ -49,5 +49,14 @@ it("says when the pass has no stored frames", async () => {
 it("shows the error when the frames cannot be loaded", async () => {
   stubSnapshot({});
   render(<FrameList passId={7} />);
-  expect(await screen.findByText(/./, { selector: "p" })).toHaveClass("text-fault");
+  const message = await screen.findByText(/./, { selector: "p" });
+  expect(message).toHaveClass("text-fault");
+  expect(message.textContent).not.toBe("");
+});
+
+it("notes that only the newest 500 frames are shown", async () => {
+  const frames = Array.from({ length: 500 }, (_, index) => frame(500 - index));
+  stubSnapshot({ routes: { "/telemetry?pass_id=7&limit=500": frames } });
+  render(<FrameList passId={7} />);
+  expect(await screen.findByText("Showing the newest 500 frames")).toBeInTheDocument();
 });
