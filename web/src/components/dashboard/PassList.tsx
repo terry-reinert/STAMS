@@ -13,8 +13,8 @@ interface PassListProps {
   selected: Pass | null;
   /** The running track; the row for its pass is badged. */
   track?: TrackStatus | null;
-  /** Scheduler rows by `passKey`; a row is badged with its status. */
-  schedule?: Map<string, ScheduledPass>;
+  /** The scheduler row for a pass, if any; a row is badged with its status. */
+  rowFor?: (pass: Pass) => ScheduledPass | undefined;
   onSelect: (pass: Pass) => void;
   minElevation: number;
   onMinElevation: (value: number) => void;
@@ -152,7 +152,7 @@ export function PassList(props: PassListProps) {
           <PassRow
             key={passKey(pass)}
             pass={pass}
-            scheduled={props.schedule?.get(passKey(pass))}
+            scheduled={props.rowFor?.(pass)}
             selected={samePass(selected, pass)}
             tracking={samePass(running, pass)}
             description={transponderText(pass, satellites)}

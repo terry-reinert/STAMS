@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import type { Pass } from "@/api/types";
-import { filterPasses } from "@/lib/passes";
+import { filterPasses, samePass } from "@/lib/passes";
 
 const NOW = new Date("2026-12-03T12:00:00Z");
 
@@ -48,4 +48,28 @@ it("matches the query against the catalog number", () => {
 
 it("keeps every pass for an empty query", () => {
   expect(filterPasses([pass({}), pass({ norad_id: 1 })], { ...opts, query: "  " })).toHaveLength(2);
+});
+
+const AOS = "2026-12-03T12:10:00.229382Z";
+
+it("treats passes of one satellite with AOS a few hundred milliseconds apart as the same", () => {
+  const predicted = { norad_id: 25544, aos: AOS };
+  expect(samePass(predicted, { norad_id: 25544, aos: "2026-12-03T12:10:00.215984Z" })).toBe(true);
+  expect(samePass(predicted, { norad_id: 25544, aos: "2026-12-03T12:09:59.6Z" })).toBe(true);
+});
+
+it("matches AOS exactly one second apart and not more", () => {
+  const predicted = { norad_id: 25544, aos: "2026-12-03T12:10:00Z" };
+  expect(samePass(predicted, { norad_id: 25544, aos: "2026-12-03T12:10:01Z" })).toBe(true);
+  expect(samePass(predicted, { norad_id: 25544, aos: "2026-12-03T12:10:01.001Z" })).toBe(false);
+});
+
+it("never matches another satellite, a missing pass, or a missing AOS", () => {
+  const predicted = { norad_id: 25544, aos: AOS };
+  expect(samePass(predicted, { norad_id: 43770, aos: AOS })).toBe(false);
+  expect(samePass(null, predicted)).toBe(false);
+  expect(samePass(predicted, null)).toBe(false);
+  expect(samePass({ norad_id: null, aos: AOS }, { norad_id: null, aos: AOS })).toBe(false);
+  expect(samePass({ norad_id: 25544, aos: null }, predicted)).toBe(false);
+  expect(samePass(predicted, { norad_id: 25544, aos: "not a time" })).toBe(false);
 });

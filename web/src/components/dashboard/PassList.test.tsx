@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 
 import type { Pass, ScheduledPass, TrackStatus } from "@/api/types";
 import { PassList } from "@/components/dashboard/PassList";
-import { passKey } from "@/lib/passes";
+import { samePass } from "@/lib/passes";
 import { scheduledPass } from "@/test/fixtures";
 
 function pass(overrides: Partial<Pass>): Pass {
@@ -27,14 +27,14 @@ function mount(
   selected: Pass | null = null,
   onSelect = vi.fn(),
   track: TrackStatus | null = null,
-  schedule: Map<string, ScheduledPass> = new Map(),
+  schedule: ScheduledPass[] = [],
 ) {
   render(
     <PassList
       passes={[first, second]}
       selected={selected}
       track={track}
-      schedule={schedule}
+      rowFor={(candidate) => schedule.find((row) => samePass(row, candidate))}
       onSelect={onSelect}
       minElevation={10}
       onMinElevation={vi.fn()}
@@ -189,11 +189,8 @@ it("leaves the selection alone when arrows are pressed in the elevation input", 
 function scheduleOf(
   ...rows: Array<[Pass, ScheduledPass["status"]] | [Pass, ScheduledPass["status"], string]>
 ) {
-  return new Map(
-    rows.map(([base, status, reason]) => [
-      passKey(base),
-      scheduledPass({ ...base, status, reason: reason ?? null }),
-    ]),
+  return rows.map(([base, status, reason]) =>
+    scheduledPass({ ...base, status, reason: reason ?? null }),
   );
 }
 
@@ -229,4 +226,47 @@ it("tracking badge wins over running", () => {
   const rows = screen.getAllByRole("option");
   expect(rows[0]).toHaveTextContent("TRACKING");
   expect(rows[0]).not.toHaveTextContent("RUNNING");
+});
+
+/** The same instant as `aos`, moved by `ms` milliseconds. */
+function shifted(aos: string, ms: number): string {
+  return new Date(Date.parse(aos) + ms).toISOString();
+}
+
+it("badges a row whose schedule AOS differs by a few hundred milliseconds", () => {
+  const drifted = [
+    scheduledPass({ ...first, aos: shifted(first.aos, 340), status: "queued" }),
+    scheduledPass({ ...second, aos: shifted(second.aos, -420), status: "forced" }),
+  ];
+  mount(null, vi.fn(), null, drifted);
+  const rows = screen.getAllByRole("option");
+  expect(rows[0]).toHaveTextContent("QUEUED");
+  expect(rows[1]).toHaveTextContent("FORCED");
+});
+
+it("does not badge a row whose schedule AOS differs by more than a second", () => {
+  mount(null, vi.fn(), null, [
+    scheduledPass({ ...first, aos: shifted(first.aos, 1500), status: "queued" }),
+  ]);
+  expect(screen.queryByText("QUEUED")).not.toBeInTheDocument();
+});
+
+it("shows TRACKING when the track's AOS differs by a few hundred milliseconds", () => {
+  const running = {
+    state: "tracking",
+    norad_id: 25544,
+    aos: shifted(first.aos, 250),
+  } as TrackStatus;
+  mount(null, vi.fn(), running);
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("TRACKING");
+});
+
+it("does not show TRACKING when the track's AOS differs by more than a second", () => {
+  const running = {
+    state: "tracking",
+    norad_id: 25544,
+    aos: shifted(first.aos, -1200),
+  } as TrackStatus;
+  mount(null, vi.fn(), running);
+  expect(screen.queryByText("TRACKING")).not.toBeInTheDocument();
 });

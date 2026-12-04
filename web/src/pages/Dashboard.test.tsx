@@ -306,3 +306,59 @@ it("clicking the tracked row returns the live panel", async () => {
   expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Start tracking" })).not.toBeInTheDocument();
 });
+
+/** `aos` moved by `ms` milliseconds, as a prediction from another start time would place it. */
+const drift = (aos: string, ms: number): string => new Date(Date.parse(aos) + ms).toISOString();
+
+it("matches schedule rows whose AOS differs from the pass list by a few hundred milliseconds", async () => {
+  mount({
+    routes: {
+      "/passes?hours=24&min_elevation=10": [iss, ao91],
+      "/satellites?enabled_only=true": [],
+      "/schedule": [
+        scheduledPass({ ...iss, aos: drift(iss.aos, 230), status: "queued" }),
+        scheduledPass({ ...ao91, aos: drift(ao91.aos, -380), status: "forced" }),
+      ],
+    },
+  });
+  const rows = await screen.findAllByRole("option");
+  await waitFor(() => expect(rows[0]).toHaveTextContent("QUEUED"));
+  expect(rows[1]).toHaveTextContent("FORCED");
+  await userEvent.click(rows[1] as HTMLElement);
+  expect(await screen.findByRole("button", { name: "Unschedule" })).toBeInTheDocument();
+});
+
+it("does not match a schedule row whose AOS differs by more than a second", async () => {
+  mount({
+    routes: {
+      "/passes?hours=24&min_elevation=10": [iss, ao91],
+      "/satellites?enabled_only=true": [],
+      "/schedule": [scheduledPass({ ...ao91, aos: drift(ao91.aos, 1500), status: "forced" })],
+    },
+  });
+  const rows = await screen.findAllByRole("option");
+  await userEvent.click(rows[1] as HTMLElement);
+  expect(await screen.findByRole("button", { name: "Schedule" })).toBeInTheDocument();
+  expect(screen.queryByText("FORCED")).not.toBeInTheDocument();
+});
+
+it("clicking the tracked row returns the live panel when the track's AOS drifted", async () => {
+  mount({ track: { ...issTrack("manual"), aos: drift(iss.aos, 420) } });
+  await screen.findByRole("button", { name: "Stop" });
+  const rows = await screen.findAllByRole("option");
+  expect(rows[0]).toHaveTextContent("TRACKING");
+  await userEvent.click(rows[1] as HTMLElement);
+  await screen.findByRole("button", { name: "Start tracking" });
+  await userEvent.click(screen.getAllByRole("option")[0] as HTMLElement);
+  expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start tracking" })).not.toBeInTheDocument();
+});
+
+it("clicking a pass more than a second from the track's AOS peeks at it", async () => {
+  mount({ track: { ...issTrack("scheduler"), aos: drift(iss.aos, -1500) } });
+  await screen.findByRole("button", { name: "Stop" });
+  const rows = await screen.findAllByRole("option");
+  expect(rows[0]).not.toHaveTextContent("TRACKING");
+  await userEvent.click(rows[0] as HTMLElement);
+  expect(await screen.findByRole("button", { name: "Start tracking" })).toBeInTheDocument();
+});

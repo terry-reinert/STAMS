@@ -10,7 +10,7 @@ import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
 import { useSchedule } from "@/hooks/useSchedule";
-import { filterPasses, passKey, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
+import { filterPasses, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
 import { useTrack } from "@/store";
 
 const MIN_ELEVATION_KEY = "stams.minElevation";
@@ -100,7 +100,7 @@ function showsLive(track: TrackStatus, dismissed: { passId: number | null } | un
 }
 
 interface Peek {
-  key: string;
+  pass: Pass;
   passId: number | null;
 }
 
@@ -117,12 +117,13 @@ function usePeek(track: TrackStatus | null) {
       setPeek(null);
     }
   }, [stale]);
-  const trackKey = active ? passKey(track) : null;
+  const tracked = active ? track : null;
   const choose = (pass: Pass) => {
-    const key = passKey(pass);
-    setPeek(active && key !== trackKey ? { key, passId: track.pass_id } : null);
+    setPeek(
+      tracked !== null && !samePass(pass, tracked) ? { pass, passId: tracked.pass_id } : null,
+    );
   };
-  const peeking = peek !== null && !stale && peek.key !== trackKey;
+  const peeking = peek !== null && !stale && !samePass(peek.pass, tracked);
   return { peeking, choose };
 }
 
@@ -133,7 +134,7 @@ export function Dashboard() {
   const [picked, setPicked] = useState<Pass | null>(null);
   const { passes, error, loading } = usePasses({ hours: PASS_WINDOW_HOURS, minElevation });
   const satellites = useSatellites();
-  const { byKey: schedule } = useSchedule();
+  const { rowFor } = useSchedule();
   const { peeking: peekedAt, choose } = usePeek(track);
 
   const shown = filterPasses(passes, { query, minElevation, now: new Date() });
@@ -165,7 +166,7 @@ export function Dashboard() {
           passes={shown}
           selected={selected}
           track={track}
-          schedule={schedule}
+          rowFor={rowFor}
           onSelect={select}
           minElevation={minElevation}
           onMinElevation={changeMinElevation}
@@ -181,7 +182,7 @@ export function Dashboard() {
         track={track}
         selected={selected}
         peeking={peeking}
-        scheduled={selected === null ? undefined : schedule.get(passKey(selected))}
+        scheduled={selected === null ? undefined : rowFor(selected)}
         satellites={satellites}
       />
       <StationPanel />

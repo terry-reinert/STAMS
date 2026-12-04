@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { useSchedule } from "@/hooks/useSchedule";
-import { passKey } from "@/lib/passes";
 import { StationProvider } from "@/store";
 import { callsTo, fakeConnector, scheduledPass, stubSnapshot } from "@/test/fixtures";
 
@@ -23,15 +22,28 @@ function mount(connector = fakeConnector()) {
   return { connector, ...renderHook(() => useSchedule(), { wrapper }) };
 }
 
-it("fetches the schedule once and exposes rows, a key map, and the next pass", async () => {
+it("fetches the schedule once and exposes rows, a row lookup, and the next pass", async () => {
   const fetchMock = stubSnapshot({ routes: { "/schedule": [candidate, queued, forced] } });
   const { result } = mount();
   await waitFor(() => expect(result.current.rows).toHaveLength(3));
-  expect(result.current.byKey.get(passKey(queued))).toEqual(queued);
+  expect(result.current.rowFor(queued)).toEqual(queued);
   expect(result.current.next).toEqual(queued);
   expect(result.current.loading).toBe(false);
   expect(result.current.error).toBeNull();
   expect(callsTo(fetchMock, "/api/v1/schedule")).toBe(1);
+});
+
+it("finds a row whose AOS differs from the pass by a few hundred milliseconds", async () => {
+  const drifted = scheduledPass({ status: "queued", aos: "2026-12-03T12:10:00.316Z" });
+  stubSnapshot({ routes: { "/schedule": [drifted] } });
+  const { result } = mount();
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  expect(result.current.rowFor({ norad_id: 25544, aos: "2026-12-03T12:10:00Z" })).toEqual(drifted);
+  expect(result.current.rowFor({ norad_id: 25544, aos: "2026-12-03T12:09:59.7Z" })).toEqual(
+    drifted,
+  );
+  expect(result.current.rowFor({ norad_id: 25544, aos: "2026-12-03T12:10:01.5Z" })).toBeUndefined();
+  expect(result.current.rowFor({ norad_id: 43770, aos: "2026-12-03T12:10:00Z" })).toBeUndefined();
 });
 
 it("has no next pass when nothing is queued or forced", async () => {

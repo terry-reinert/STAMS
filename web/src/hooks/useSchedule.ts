@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 
 import { get } from "@/api/client";
 import type { ScheduledPass } from "@/api/types";
-import { passKey } from "@/lib/passes";
+import { samePass, type PassLike } from "@/lib/passes";
 import { useStation } from "@/store";
 
 interface ScheduleResult {
   rows: ScheduledPass[];
-  byKey: Map<string, ScheduledPass>;
+  /** The row for a pass, matched by satellite and an AOS within the server's tolerance. */
+  rowFor: (pass: PassLike) => ScheduledPass | undefined;
   /** The earliest pass the scheduler will track: the first queued or forced row. */
   next: ScheduledPass | null;
   loading: boolean;
@@ -49,7 +50,7 @@ export function useSchedule(): ScheduleResult {
   return useMemo(
     () => ({
       rows,
-      byKey: new Map(rows.map((row) => [passKey(row), row])),
+      rowFor: (pass: PassLike) => rows.find((row) => samePass(row, pass)),
       next: rows.find((row) => row.status === "queued" || row.status === "forced") ?? null,
       loading,
       error,
