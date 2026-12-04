@@ -351,7 +351,8 @@ my_rotator = "my_package.rotator:MyRotator"
 Install the package into the same environment as STAMS and restart the service. A plugin that fails to import stops start-up with an error
 naming the plugin and its group, and the original error is chained.
 STAMS also loads source plugins from `stams.element_sources`,
-`stams.transponder_sources`, and `stams.telemetry_sources`; those are not covered here.
+`stams.transponder_sources`, and `stams.telemetry_sources`. Telemetry sources are
+covered under [Telemetry sources](#telemetry-sources); the other two are not covered here.
 A source plugin name must be registered in only one of `stams.element_sources` and
 `stams.transponder_sources`. A `[[sources]]` entry whose name appears in both is refused
 at start and on a settings update, with an error naming the plugin and both groups.
@@ -442,3 +443,59 @@ responses. Cover these cases:
 
 `tests/drivers/test_sim_radio.py` and `tests/drivers/test_sim_rotator.py` show the
 shape of the behavioral tests.
+
+## Telemetry sources
+
+A telemetry source delivers frames from an external decoder such as gr-satellites or
+Direwolf. Register one under the `stams.telemetry_sources` entry-point group:
+
+```toml
+[project.entry-points."stams.telemetry_sources"]
+my_decoder = "my_package.decoder:MyDecoderSource"
+```
+
+The class satisfies the runtime-checkable `TelemetrySource` protocol in
+`stams.telemetry.base`. It is built as `MyDecoderSource(name, settings)` with no other
+arguments, so any clock or sleep function must be a keyword-only argument with a default.
+
+- No I/O in `__init__`: the constructor only stores validated settings. `connect()`
+  opens the link.
+- `connect()` and `close()` have a timeout. `read()` may wait without limit, because
+  the supervisor cancels it to stop; do not wrap it in a timeout.
+- `read()` raises `ConnectionError` or `OSError` when the link ends. The supervisor then
+  reconnects with backoff, so `connect()` must forget any partial input from the
+  previous link.
+- `health()` is synchronous and returns cached state. `read()` does not set a fault when
+  the link ends; the supervisor does.
+- `settings_model` is a pydantic model whose JSON schema the UI renders.
+
+`read()` returns a `RawFrame`: `raw` holds the frame's bytes exactly as the decoder
+produced them, and `received_at` is the decoder's own timestamp when it sent one,
+otherwise the time the source received the frame.
+
+### Built-in sources
+
+`kiss_tcp` connects to a decoder's KISS port (`host`, `port` 8100 by default, which is
+gr-satellites' default; Direwolf listens on 8001; `timeout_s` for connect and close).
+It decodes KISS framing with `stams.telemetry.kiss.KissDecoder`, which accepts bytes in
+any split. A timestamp frame (low nibble `0x9`) of eight big-endian bytes, milliseconds
+since the Unix epoch, gives the `received_at` of the data frame that follows it and of
+that frame only. A timestamp frame of any other length is ignored. A data frame is any
+command whose low nibble is `0x0`, so the port nibble, such as Direwolf's channel, is
+ignored. Every other command is skipped. A frame with an invalid escape is dropped and
+counted in `KissDecoder.dropped`. When the decoder closes the connection, `read()`
+raises `ConnectionError`.
+
+`sim` emits a frame every `interval_s` seconds (default 10) of `length` bytes (default
+32): `STAMS` and a six-digit frame counter, padded with zero bytes. It needs no decoder.
+
+### Testing a source
+
+Test against a fake decoder on a loopback socket, as for drivers.
+`tests/telemetry/fakes.py` has `FakeKissServer`: `send(data)` writes raw bytes to every
+client, `send_frame(payload, timestamp=...)` sends a KISS data frame, optionally
+preceded by a timestamp frame, `disconnect_clients()` closes every connection, and
+`connections` counts clients. Cover the constructor doing no I/O, frames split across
+reads, a closed link raising `ConnectionError`, a failed or timed-out connect setting a
+faulted `health()`, and `read()` being cancellable. `tests/telemetry/test_kiss_tcp.py`
+shows the shape.

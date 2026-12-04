@@ -70,6 +70,10 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/drivers/icom_civ.py` `icom_civ` radio driver over CI-V with `ic9100`, `ic7410`, and `generic` models, IC-9100 satellite mode, the tone on the uplink band, a band select before every VFO command, and the reply matching that skips echoes and transceive frames
 - `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
 - `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
+- `src/stams/telemetry/kiss.py` KISS codec: `encode` and the incremental `KissDecoder`, which keeps the whole command byte, drops a frame with an invalid escape and counts it in `dropped`, and forgets partial input on `reset`
+- `src/stams/telemetry/base.py` `RawFrame` (decoder timestamp or receipt time, and the frame bytes) and the `TelemetrySource` protocol: `connect`, `close`, an uncapped cancellable `read` raising `ConnectionError` or `OSError` when the link ends, and cached `health`
+- `src/stams/telemetry/kiss_tcp.py` `kiss_tcp` source over a decoder's KISS TCP port: a timestamp frame stamps the next data frame, the port nibble is ignored, other commands are skipped, and `connect` forgets partial input
+- `src/stams/telemetry/sim.py` `sim` source emitting numbered frames on an injectable sleep and clock
 - `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`
 - `src/stams/predict/propagate.py` skyfield propagation, look angles, and range rate (positive when receding)
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
@@ -126,7 +130,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 
 Drivers and sources load through entry points declared in `pyproject.toml`. The
 groups are `stams.radios`, `stams.rotators`, `stams.element_sources`,
-`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators, `hamlib_net` and `icom_civ` for radios, `hamlib_rot` and `gs232` for rotators,
+`stams.transponder_sources`, and `stams.telemetry_sources`. The built-in plugins are `sim` for radios, rotators, and telemetry sources, `kiss_tcp` for telemetry sources, `hamlib_net` and `icom_civ` for radios, `hamlib_rot` and `gs232` for rotators,
 and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
 `satnogs_transmitters` for transponders.
 
