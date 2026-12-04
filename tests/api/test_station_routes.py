@@ -73,6 +73,18 @@ async def test_patch_unknown_device_is_404(api: httpx.AsyncClient) -> None:
     assert "nope" in response.json()["detail"]
 
 
+async def test_patch_rotator_home_outside_limits_422_names_field(
+    api: httpx.AsyncClient,
+) -> None:
+    body = {
+        "driver": "gs232",
+        "settings": {"port": "/dev/null", "az_max_deg": 360, "home_az_deg": 400},
+    }
+    response = await api.patch("/devices/rot", json=body)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["field"] == "devices[1].settings.home_az_deg"
+
+
 async def test_patch_device_invalid_settings_422(api: httpx.AsyncClient) -> None:
     response = await api.patch("/devices/rot", json={"settings": {"slew_deg_s": -1}})
     assert response.status_code == 422

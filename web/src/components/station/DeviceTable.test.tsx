@@ -5,7 +5,14 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { DeviceTable } from "@/components/station/DeviceTable";
 import { StationProvider } from "@/store";
-import { device, fakeConnector, requestsWith, rotator, stubSnapshot } from "@/test/fixtures";
+import {
+  device,
+  fakeConnector,
+  holdRequests,
+  requestsWith,
+  rotator,
+  stubSnapshot,
+} from "@/test/fixtures";
 import type { Snapshot } from "@/test/fixtures";
 
 afterEach(() => {
@@ -81,4 +88,17 @@ it("opens the add dialog", async () => {
   );
   await userEvent.click(screen.getByRole("button", { name: "+ Add device" }));
   expect(await screen.findByRole("dialog", { name: "Add device" })).toBeInTheDocument();
+});
+
+it("sends one request when Test is clicked during a pending request", async () => {
+  const fetchMock = mount();
+  const release = holdRequests(fetchMock, "POST");
+  await screen.findByText("connection refused");
+  const test = screen.getAllByRole("button", { name: "Test" })[0] as HTMLElement;
+  await userEvent.click(test);
+  expect(test).toBeDisabled();
+  await userEvent.click(test);
+  expect(requestsWith(fetchMock, "POST", "/api/v1/devices/radio/test")).toBe(1);
+  release();
+  await waitFor(() => expect(test).toBeEnabled());
 });

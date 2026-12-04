@@ -80,3 +80,38 @@ it("shows a field error next to its field and toasts one that matches none", asy
   expect(await screen.findByText("must be at most 10")).toBeInTheDocument();
   await waitFor(() => expect(error).toHaveBeenCalledWith("body.nonsense: unknown setting"));
 });
+
+it("points each select label at its select", async () => {
+  mount();
+  const tuning = await screen.findByRole("combobox", { name: "Tuning" });
+  const dial = screen.getByRole("combobox", { name: "Master dial" });
+  const tuningLabel = screen.getByText("Tuning", { selector: "label" }) as HTMLLabelElement;
+  const dialLabel = screen.getByText("Master dial", { selector: "label" }) as HTMLLabelElement;
+  expect(tuningLabel.control).toBe(tuning);
+  expect(dialLabel.control).toBe(dial);
+});
+
+it("describes a select by its field error", async () => {
+  const detail = [
+    { field: "doppler.tuning", message: "unsupported tuning" },
+    { field: "doppler.master_dial", message: "unsupported dial" },
+  ];
+  stubSnapshot({
+    settings: stationSettings,
+    posts: { "/settings": { status: 422, body: { detail } } },
+  });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <ServerForm />
+    </StationProvider>,
+  );
+  await userEvent.click(await screen.findByRole("combobox", { name: "Tuning" }));
+  await userEvent.click(await screen.findByRole("option", { name: "off" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("combobox", { name: "Tuning" })).toHaveAccessibleDescription(
+    "unsupported tuning",
+  );
+  expect(screen.getByRole("combobox", { name: "Master dial" })).toHaveAccessibleDescription(
+    "unsupported dial",
+  );
+});

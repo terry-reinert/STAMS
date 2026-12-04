@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
@@ -135,4 +135,29 @@ it("toasts a failure that matches no field", async () => {
   await userEvent.type(await screen.findByLabelText("Priority"), "1");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(error).toHaveBeenCalledWith("no satellite 25544"));
+});
+
+it("disables Save and sends one patch while a save is in flight", async () => {
+  const { fetchMock, onSaved } = mount();
+  let finish: ((response: Response) => void) | null = null;
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    init?.method === "PATCH"
+      ? new Promise<Response>((resolve) => {
+          finish = resolve;
+        })
+      : answer(path, init),
+  );
+  const priority = await screen.findByLabelText("Priority");
+  await userEvent.clear(priority);
+  await userEvent.type(priority, "5");
+  const save = screen.getByRole("button", { name: "Save" });
+  await userEvent.click(save);
+  await waitFor(() => expect(save).toBeDisabled());
+  await userEvent.click(save);
+  expect(bodiesPatched(fetchMock, "/api/v1/satellites/25544")).toHaveLength(1);
+  expect(onSaved).not.toHaveBeenCalled();
+  await act(async () => finish?.(new Response(null, { status: 204 })));
+  await waitFor(() => expect(save).toBeEnabled());
+  expect(onSaved).toHaveBeenCalledTimes(1);
 });

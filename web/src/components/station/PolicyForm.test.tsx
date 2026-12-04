@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { PttPolicy, Settings } from "@/api/types";
 import { PolicyForm } from "@/components/station/PolicyForm";
 import { StationProvider } from "@/store";
-import { bodiesPatched, fakeConnector, stubSnapshot } from "@/test/fixtures";
+import { bodiesPatched, fakeConnector, holdRequests, stubSnapshot } from "@/test/fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -57,4 +57,17 @@ it("patches never without a dialog", async () => {
     expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([{ ptt_policy: "never" }]),
   );
   expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+});
+
+it("sends one patch for two rapid choices", async () => {
+  const fetchMock = mount("auto");
+  const release = holdRequests(fetchMock, "PATCH");
+  await choose("never");
+  const trigger = screen.getByRole("combobox", { name: "PTT policy" });
+  await waitFor(() => expect(trigger).toBeDisabled());
+  await userEvent.click(trigger);
+  expect(bodiesPatched(fetchMock, "/api/v1/settings")).toEqual([{ ptt_policy: "never" }]);
+  release();
+  await waitFor(() => expect(trigger).toBeEnabled());
+  expect(bodiesPatched(fetchMock, "/api/v1/settings")).toHaveLength(1);
 });

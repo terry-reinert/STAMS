@@ -60,6 +60,10 @@ def merge_transponders(records: list[Transponder]) -> list[Transponder]:
     return merged + unmatched
 
 
+def _fallback_name(norad_id: int) -> str:
+    return f"NORAD {norad_id}"
+
+
 class Catalog:
     """Builds ``Satellite`` views from the store and the current settings."""
 
@@ -91,7 +95,7 @@ class Catalog:
         ]
         return Satellite(
             norad_id=norad_id,
-            name=name if name is not None else f"NORAD {norad_id}",
+            name=name if name is not None else _fallback_name(norad_id),
             elements=elements,
             transponders=transponders,
             config=config,
@@ -150,7 +154,7 @@ class Catalog:
             config = configs.get(norad_id) or SatelliteConfig(norad_id=norad_id, enabled=False)
             if enabled_only and not config.enabled:
                 continue
-            name = names.get(norad_id, f"NORAD {norad_id}")
+            name = names.get(norad_id, _fallback_name(norad_id))
             if needle in name.casefold() or needle in str(norad_id):
                 found.append(
                     self._view(

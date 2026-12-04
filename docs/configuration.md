@@ -254,12 +254,15 @@ Simulated rotator settings:
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
-| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command |
-| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command |
+| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command, from `az_min_deg` to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command, from `el_min_deg` to `el_max_deg` |
 
 `park` sends the daemon's park command. A backend without one, such as the GS-232
 backends, answers that it is unsupported, and the driver moves to `home_az_deg` and
-`home_el_deg` instead.
+`home_el_deg` instead. The home position is in the device frame: it is sent as given,
+without the device's calibration offsets. A home outside the limits is rejected when
+the device is configured, at startup or when settings change, as a field error on the
+home setting.
 
 ```toml
 [[devices]]
@@ -282,8 +285,12 @@ port = 4533
 | `timeout_s` | `0.4` | Timeout for each read, greater than 0 |
 | `az_max_deg` | `450` | `360`, or `450` when overlap is enabled on the controller |
 | `el_max_deg` | `180` | `90` or `180` |
-| `home_az_deg` | `0` | Azimuth that `park` moves to |
-| `home_el_deg` | `0` | Elevation that `park` moves to |
+| `home_az_deg` | `0` | Azimuth that `park` moves to, from 0 to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation that `park` moves to, from 0 to `el_max_deg` |
+
+The home position is in the device frame: it is sent as given, without the device's
+calibration offsets. A home outside the limits is rejected when the device is
+configured, at startup or when settings change, as a field error on the home setting.
 
 ```toml
 [[devices]]
@@ -350,7 +357,7 @@ One table per element or transponder source. A fresh install lists all five.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `name` | required | Source plugin name |
+| `name` | required | Source plugin name; it must be registered in exactly one of the element-source and transponder-source groups |
 | `enabled` | `true` | Whether the source runs |
 | `settings` | `{}` | Source-specific settings table |
 
@@ -419,6 +426,14 @@ missing. Both work from arming until LOS; once the rotator is parking they answe
 A dial frequency must be greater than 0 and, for a transponder with downlink edges,
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
 answers 422 naming the field.
+
+A radio that refuses or fails a command during a pass is logged, reported once per
+pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
+goes on with the other radios. A radio that reconnects during a pass, for example
+after a power cycle, gets its role, mode, and tone commands again before it is next
+tuned. Whatever frequency it comes back on is not taken as a dial turn: it is set
+back to the Doppler-corrected frequency. A failed reconfigure is handled like any
+other radio failure.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

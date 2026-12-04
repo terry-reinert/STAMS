@@ -1,9 +1,11 @@
 """Tests for the gs232 driver, against a byte-exact fake controller on loopback."""
 
+import asyncio
 from importlib.metadata import entry_points
 
 import pytest
 import serialx
+from pydantic import ValidationError
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.gs232 import Gs232Rotator, Gs232Settings
@@ -23,6 +25,20 @@ class Sleeps:
         self.calls.append(seconds)
 
 
+class Timeouts:
+    """Stands in for ``asyncio.timeout``: the first ``generous`` calls wait long enough
+    for the loopback peer, and every later call expires at once instead of after the delay.
+    """
+
+    def __init__(self, generous: int = 0) -> None:
+        self.delays: list[float] = []
+        self._generous = generous
+
+    def __call__(self, delay: float) -> asyncio.Timeout:
+        self.delays.append(delay)
+        return asyncio.timeout(5 if len(self.delays) <= self._generous else 0)
+
+
 @pytest.fixture
 async def peer():
     fake = FakeSerialPeer({b"C2\r": B_REPLY})
@@ -36,13 +52,19 @@ def sleeps() -> Sleeps:
     return Sleeps()
 
 
-def make_rotator(peer: FakeSerialPeer, sleeps: Sleeps, **overrides) -> Gs232Rotator:
+def make_rotator(
+    peer: FakeSerialPeer, sleeps: Sleeps, timeouts: Timeouts | None = None, **overrides
+) -> Gs232Rotator:
     settings = Gs232Settings(port=peer.url, timeout_s=0.05, **overrides)
-    return Gs232Rotator("rot", settings, sleep=sleeps)
+    if timeouts is None:
+        return Gs232Rotator("rot", settings, sleep=sleeps)
+    return Gs232Rotator("rot", settings, sleep=sleeps, timeout=timeouts)
 
 
-async def connected(peer: FakeSerialPeer, sleeps: Sleeps, **overrides) -> Gs232Rotator:
-    rotator = make_rotator(peer, sleeps, **overrides)
+async def connected(
+    peer: FakeSerialPeer, sleeps: Sleeps, timeouts: Timeouts | None = None, **overrides
+) -> Gs232Rotator:
+    rotator = make_rotator(peer, sleeps, timeouts, **overrides)
     await rotator.connect()
     peer.received.clear()
     sleeps.calls.clear()
@@ -91,11 +113,13 @@ async def test_connect_to_missing_port_raises_and_faults(sleeps):
 async def test_silent_c2_at_connect_raises_timeout_and_faults(sleeps):
     silent = FakeSerialPeer()
     await silent.start()
+    timeouts = Timeouts(generous=1)
     try:
-        rotator = make_rotator(silent, sleeps)
+        rotator = make_rotator(silent, sleeps, timeouts)
         with pytest.raises(TimeoutError):
             await rotator.connect()
         assert rotator.health().state is DeviceState.FAULTED
+        assert timeouts.delays == [0.05, 0.05]
     finally:
         await silent.stop()
 
@@ -118,8 +142,11 @@ async def test_set_position_rounds_to_nearest_whole_degree(peer, sleeps):
 
 async def test_set_position_succeeds_when_controller_is_silent(peer, sleeps):
     peer.move_reply = b""
-    rotator = await connected(peer, sleeps)
+    timeouts = Timeouts(generous=2)
+    rotator = await connected(peer, sleeps, timeouts)
     await rotator.set_position(AzEl(azimuth_deg=10, elevation_deg=20))
+    assert timeouts.delays == [0.05, 0.05, 0.05]
+    await peer.wait_for_commands(1)
     await rotator.close()
     assert peer.received == [b"W010 020\r"]
 
@@ -198,10 +225,12 @@ async def test_variant_mismatch_is_unparseable(peer, sleeps):
 
 
 async def test_silent_c2_raises_timeout(peer, sleeps):
-    rotator = await connected(peer, sleeps)
+    timeouts = Timeouts(generous=2)
+    rotator = await connected(peer, sleeps, timeouts)
     peer.replies.clear()
     with pytest.raises(TimeoutError):
         await rotator.get_position()
+    assert timeouts.delays == [0.05, 0.05, 0.05]
     assert rotator.health().state is DeviceState.FAULTED
     await rotator.close()
 
@@ -342,3 +371,25 @@ async def test_connect_keeps_original_error_when_close_also_fails(peer, sleeps, 
     finally:
         monkeypatch.setattr(serialx.AsyncSerial, "close", real_close)
     assert rotator.health().state is DeviceState.FAULTED
+
+
+@pytest.mark.parametrize(
+    ("field", "overrides"),
+    [
+        ("home_az_deg", {"az_max_deg": 360, "home_az_deg": 361}),
+        ("home_az_deg", {"home_az_deg": -1}),
+        ("home_el_deg", {"el_max_deg": 90, "home_el_deg": 91}),
+        ("home_el_deg", {"home_el_deg": -1}),
+    ],
+)
+def test_home_outside_limits_is_rejected(field, overrides):
+    with pytest.raises(ValidationError) as info:
+        Gs232Settings(port="/dev/null", **overrides)
+    assert [error["loc"] for error in info.value.errors()] == [(field,)]
+
+
+def test_home_at_the_limits_is_accepted():
+    settings = Gs232Settings(
+        port="/dev/null", az_max_deg=360, el_max_deg=90, home_az_deg=360, home_el_deg=90
+    )
+    assert (settings.home_az_deg, settings.home_el_deg) == (360, 90)

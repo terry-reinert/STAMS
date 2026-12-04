@@ -53,7 +53,7 @@ jobs:
       - name: Verify systemd unit
         if: runner.os == 'Linux'
         run: |
-          sudo useradd --system stams
+          id stams || sudo useradd --system stams
           printf '#!/bin/sh\n' > "$RUNNER_TEMP/stams"
           chmod +x "$RUNNER_TEMP/stams"
           sed "s|/var/lib/stams/.local/bin/stams|$RUNNER_TEMP/stams|" deploy/stams.service \
