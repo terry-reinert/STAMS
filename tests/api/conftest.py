@@ -12,6 +12,7 @@ from stams.catalog.omm import parse_omm_csv
 from stams.service import Service
 from tests.catalog.test_store import make_transponder
 from tests.fake_sleep import ParkTickSleep
+from tests.service_factory import parked_service
 
 CSV = Path(__file__).parent.parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -68,7 +69,9 @@ def settings_toml() -> str:
 async def service(tmp_path: Path, settings_toml: str) -> AsyncIterator[Service]:
     (tmp_path / "stams.toml").write_text(settings_toml)
     async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as http:
-        svc = Service(tmp_path, http_client=http, now=lambda: NOW, tracker_sleep=ParkTickSleep())
+        svc = parked_service(
+            tmp_path, http_client=http, now=lambda: NOW, tracker_sleep=ParkTickSleep()
+        )
         await svc.start()
         try:
             elements, _ = parse_omm_csv(CSV.read_text(), "fixture", FETCHED)

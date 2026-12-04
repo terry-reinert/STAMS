@@ -37,6 +37,7 @@ from stams.tracker.history import PassHistory, PassRecord
 from stams.tracker.status import TrackBusy, TrackIdle, TrackOrigin, TrackState, TrackStatus
 from tests.catalog.test_store import make_transponder
 from tests.fake_sleep import BoundedSleep, ParkTickSleep
+from tests.service_factory import parked_service
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -88,7 +89,9 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 def make_service(data_dir: Path, client: httpx.AsyncClient) -> Service:
-    return Service(data_dir, http_client=client, now=lambda: NOW, tracker_sleep=ParkTickSleep())
+    return parked_service(
+        data_dir, http_client=client, now=lambda: NOW, tracker_sleep=ParkTickSleep()
+    )
 
 
 async def test_start_creates_default_toml_when_missing(
@@ -202,7 +205,7 @@ async def test_service_builds_and_closes_its_own_client(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(
         LOCATED + '\n[[sources]]\nname = "celestrak"\nenabled = false\n'
     )
-    service = Service(tmp_path)
+    service = parked_service(tmp_path)
     await service.start()
     http = service.http_client
     assert http.follow_redirects
@@ -1093,7 +1096,7 @@ async def started_at(
 ) -> Service:
     data_dir.mkdir(exist_ok=True)
     (data_dir / "stams.toml").write_text(toml)
-    service = Service(
+    service = parked_service(
         data_dir, http_client=client, now=lambda: now, tracker_sleep=sleep or ParkTickSleep()
     )
     await service.start()

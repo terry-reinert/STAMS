@@ -24,7 +24,7 @@ from stams.catalog.store import CatalogStore
 from stams.cli.main import app
 from stams.cli.server import configure_logging
 from stams.db import open_db
-from stams.service import Service
+from tests.service_factory import parked_service
 
 BASE = "http://127.0.0.1:8730/api/v1"
 runner = CliRunner()
@@ -757,7 +757,7 @@ async def demo_selection(data_dir: Path) -> tuple[int, dict[int, str | None]]:
     finally:
         await db.close()
     async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as http:
-        service = Service(data_dir, http_client=http)
+        service = parked_service(data_dir, http_client=http)
         await service.start()
         try:
             picks: dict[int, str | None] = {}
