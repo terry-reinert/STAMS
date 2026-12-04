@@ -27,8 +27,8 @@ readback the health `last_value` reads `az=<A> el=<E>`.
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
-| `home_az_deg` | `0` | Azimuth `park()` moves to when the daemon has no park command, from `az_min_deg` to `az_max_deg` |
-| `home_el_deg` | `0` | Elevation `park()` moves to when the daemon has no park command, from `el_min_deg` to `el_max_deg` |
+| `home_az_deg` | `0` | Azimuth of the home `park()` moves to, from `az_min_deg` to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation of the home `park()` moves to, from `el_min_deg` to `el_max_deg` |
 | `park_to_home` | `false` | Whether `park()` skips `+K` and always moves to `home_az_deg` and `home_el_deg` |
 
 `park()` sends `+K`. Some Hamlib backends, the GS-232 ones among them, have no park

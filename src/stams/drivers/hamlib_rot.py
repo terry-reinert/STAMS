@@ -21,9 +21,9 @@ class HamlibRotSettings(BaseModel):
         az_max_deg: Highest azimuth the rotator accepts.
         el_min_deg: Lowest elevation the rotator accepts.
         el_max_deg: Highest elevation the rotator accepts.
-        home_az_deg: Azimuth driven to by ``park`` when the daemon has no park command,
+        home_az_deg: Azimuth of the home ``park`` drives to,
             within the azimuth limits. It is in the device frame, without calibration offsets.
-        home_el_deg: Elevation driven to by ``park`` when the daemon has no park command,
+        home_el_deg: Elevation of the home ``park`` drives to,
             within the elevation limits. It is in the device frame, without calibration offsets.
         park_to_home: Whether ``park`` skips the daemon's park command and always drives to
             ``home_az_deg``/``home_el_deg``, so the tracker follows the park to that home.

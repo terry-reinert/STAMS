@@ -273,11 +273,11 @@ Simulated rotator settings:
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
-| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command, from `az_min_deg` to `az_max_deg` |
-| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command, from `el_min_deg` to `el_max_deg` |
+| `home_az_deg` | `0` | Azimuth of the home that `park` moves to, from `az_min_deg` to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation of the home that `park` moves to, from `el_min_deg` to `el_max_deg` |
 | `park_to_home` | `false` | Whether `park` skips the daemon's park command and always moves to `home_az_deg` and `home_el_deg` |
 
-`park` sends the daemon's park command. A backend without one, such as the GS-232
+Unless `park_to_home` is set, `park` sends the daemon's park command. A backend without one, such as the GS-232
 backends, answers that it is unsupported, and the driver moves to `home_az_deg` and
 `home_el_deg` instead. The home position is in the device frame: it is sent as given,
 without the device's calibration offsets. A home outside the limits is rejected when
@@ -420,7 +420,7 @@ readback moves that far within `stall_seconds`, the pass ends `completed` with r
 tell a rotator that was already home from a jammed one, so this is not an abort. A
 native park that moves and then jams short of home is still recorded `parked`, because
 motion alone cannot tell that from arriving home. A park that moves to a configured
-home, as `gs232` always does and `hamlib_rot` does when the daemon has no park command,
+home, as `gs232` always does and `hamlib_rot` does when the daemon has no park command or `park_to_home` is set,
 is preferred because the tracker can follow it home.
 
 ## `[tracker]`
