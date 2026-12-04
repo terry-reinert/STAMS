@@ -328,6 +328,9 @@ Install the package into the same environment as STAMS and restart the service. 
 naming the plugin and its group, and the original error is chained.
 STAMS also loads source plugins from `stams.element_sources`,
 `stams.transponder_sources`, and `stams.telemetry_sources`; those are not covered here.
+A source plugin name must be registered in only one of `stams.element_sources` and
+`stams.transponder_sources`. A `[[sources]]` entry whose name appears in both is refused
+at start and on a settings update, with an error naming the plugin and both groups.
 
 A device's `roles` choose the registry its driver is looked up in. A device with the
 `rotator` role uses `stams.rotators`. Any other device, including one with no roles,

@@ -350,7 +350,7 @@ One table per element or transponder source. A fresh install lists all five.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `name` | required | Source plugin name |
+| `name` | required | Source plugin name; it must be registered in exactly one of the element-source and transponder-source groups |
 | `enabled` | `true` | Whether the source runs |
 | `settings` | `{}` | Source-specific settings table |
 

@@ -30,7 +30,7 @@ from stams.predict.observer import LocationUnset
 from stams.predict.passes import Pass
 from stams.service import PassNotFound, Service, TransponderNotFound
 from stams.sources import registry
-from stams.sources.registry import ELEMENT_SOURCES
+from stams.sources.registry import ELEMENT_SOURCES, TRANSPONDER_SOURCES
 from stams.tracker.history import PassHistory, PassRecord
 from stams.tracker.status import TrackBusy, TrackIdle, TrackState
 from tests.catalog.test_store import make_transponder
@@ -146,13 +146,33 @@ async def test_start_names_a_source_plugin_that_fails_to_load(
     tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     broken = EntryPoint("shaky", "no_such_module_xyz:Thing", ELEMENT_SOURCES)
-    monkeypatch.setattr(registry, "entry_points", lambda *, group: [broken])
+    monkeypatch.setattr(
+        registry, "entry_points", lambda *, group: [broken] if group == ELEMENT_SOURCES else []
+    )
     (tmp_path / "stams.toml").write_text(LOCATED + '\n[[sources]]\nname = "shaky"\n')
     with pytest.raises(ConfigError) as excinfo:
         await make_service(tmp_path, client).start()
     assert excinfo.value.field == "sources[0].name"
     assert "'shaky'" in str(excinfo.value)
     assert "failed to load" in str(excinfo.value)
+
+
+async def test_start_rejects_a_source_name_in_both_source_groups(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both = {
+        group: [EntryPoint("twin", "stams.sources.je9pel:Je9pelSource", group)]
+        for group in (ELEMENT_SOURCES, TRANSPONDER_SOURCES)
+    }
+    monkeypatch.setattr(registry, "entry_points", lambda *, group: both.get(group, []))
+    (tmp_path / "stams.toml").write_text(LOCATED + '\n[[sources]]\nname = "twin"\n')
+    with pytest.raises(ConfigError) as excinfo:
+        await make_service(tmp_path, client).start()
+    assert excinfo.value.field == "sources[0].name"
+    message = str(excinfo.value)
+    assert "'twin'" in message
+    assert ELEMENT_SOURCES in message
+    assert TRANSPONDER_SOURCES in message
 
 
 async def test_start_rejects_invalid_source_settings(
