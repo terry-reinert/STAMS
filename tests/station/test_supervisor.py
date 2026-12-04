@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from stams.config import DeviceConfig
-from stams.drivers.errors import CommandRejected
+from stams.drivers.errors import CommandRejected, CommandUnsupported
 from stams.drivers.gs232 import Gs232Rotator
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.sim_radio import SimRadio
@@ -157,8 +157,9 @@ async def test_supervisor_wraps_not_implemented_as_rejected_and_keeps_device_con
 
     sup = make()
     await sup.start()
-    with pytest.raises(CommandRejected, match="dev: not supported") as caught:
+    with pytest.raises(CommandUnsupported, match="dev: not supported") as caught:
         await sup.call(unsupported)
+    assert isinstance(caught.value, CommandRejected)
     assert caught.value.field is None
     assert isinstance(caught.value.__cause__, NotImplementedError)
     assert sup.health.state is DeviceState.CONNECTED

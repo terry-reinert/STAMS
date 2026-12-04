@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from stams.config import DeviceConfig
-from stams.drivers.errors import CommandRejected
+from stams.drivers.errors import CommandRejected, CommandUnsupported
 from stams.drivers.health import DeviceHealth, DeviceState
 from stams.drivers.radio import Radio
 from stams.drivers.rotator import Rotator
@@ -137,9 +137,9 @@ class DeviceSupervisor:
 
         A refused command (``CommandRejected``) is re-raised and leaves the device
         connected. A ``NotImplementedError`` from the driver is re-raised as
-        ``CommandRejected`` saying the device does not support the command, and also
-        leaves the device connected. Any other exception marks the device faulted,
-        closes it, and starts reconnecting before it is re-raised.
+        ``CommandUnsupported``, a ``CommandRejected``, and also leaves the device
+        connected. Any other exception marks the device faulted, closes it, and starts
+        reconnecting before it is re-raised.
 
         Args:
             fn: Coroutine function taking the driver.
@@ -149,7 +149,8 @@ class DeviceSupervisor:
 
         Raises:
             DeviceUnavailable: The device is not connected; the driver is not touched.
-            CommandRejected: The device refused the input or does not support the command.
+            CommandUnsupported: The device does not support the command.
+            CommandRejected: The device refused the input.
         """
         async with self._lock:
             state = self._health.state
@@ -160,7 +161,7 @@ class DeviceSupervisor:
             except CommandRejected:
                 raise
             except NotImplementedError as err:
-                raise CommandRejected(f"{self.name}: not supported") from err
+                raise CommandUnsupported(f"{self.name}: not supported") from err
             except Exception as err:
                 self._set_state(DeviceState.FAULTED, str(err))
                 await self._close_after_fault()

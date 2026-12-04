@@ -11,7 +11,7 @@ from stams.config import DeviceConfig, Location, SatelliteConfig, Settings
 from stams.doppler.engine import TuneDecision
 from stams.doppler.frames import Side
 from stams.doppler.radios import RadioControl, RadioError, failure_text
-from stams.drivers.errors import CommandRejected
+from stams.drivers.errors import CommandRejected, CommandUnsupported
 from stams.drivers.health import DeviceState
 from stams.drivers.radio import Mode, Role, Vfo
 from stams.drivers.sim_radio import SimRadio
@@ -443,3 +443,26 @@ async def test_set_recording_names_a_disconnected_radio_and_tries_the_rest(stati
 async def test_recording_devices_leave_out_a_radio_the_station_lost(control, station):
     station.supervisor = lambda name: (_ for _ in ()).throw(KeyError(name))
     assert control.recording_devices == []
+
+
+async def test_set_recording_ignores_a_typed_unsupported_refusal(control, sims, caplog):
+    async def missing(on: bool) -> None:
+        raise CommandUnsupported("rig: no recorder")
+
+    sims["rig"].set_recording = missing
+    caplog.set_level(logging.DEBUG, logger="stams.doppler")
+    await control.set_recording(True)
+    assert "no recorder" in caplog.text
+    assert sims["sdr"].commands == ["recording on"]
+
+
+async def test_set_recording_counts_a_plain_refusal_worded_not_supported_as_a_failure(
+    control, sims
+):
+    async def refuse(on: bool) -> None:
+        raise CommandRejected("rig: recording not supported")
+
+    sims["rig"].set_recording = refuse
+    with pytest.raises(RadioError) as info:
+        await control.set_recording(True)
+    assert list(info.value.errors) == ["rig"]

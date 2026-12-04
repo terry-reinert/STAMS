@@ -382,14 +382,14 @@ downlink role.
      frequency out of coverage, unsupported mode, position out of range.
    - Raise `NotImplementedError` for an optional capability the device lacks, such
      as `set_subtone` on a radio without CTCSS. The supervisor turns it into a
-     `CommandRejected` reading `<name>: not supported`.
+     `CommandUnsupported` (a `CommandRejected`) reading `<name>: not supported`.
    - Let I/O errors propagate (`OSError`, `TimeoutError`) for link faults. Do not
      catch them to return a default.
    - `set_recording(on)` starts or stops the application's own recorder at AOS and LOS.
      `capabilities.recording` defaults to false, so a radio without a recorder leaves it
      out. A radio with it false raises `NotImplementedError`; STAMS
-     only calls radios whose capability is true, and treats a `not supported` refusal
-     as no recorder rather than a failure.
+     only calls radios whose capability is true, and treats a `CommandUnsupported`
+     refusal as no recorder rather than a failure.
    - A radio's `configure` never raises `NotImplementedError`. It does what the radio
      supports, such as switching satellite mode, and skips the rest: a radio without
      satellite mode sends nothing. A refusal or link fault from `configure` keeps
@@ -425,7 +425,7 @@ and classifies what they raise.
 | Raised | Result |
 | --- | --- |
 | `CommandRejected` | Re-raised to the caller. The device stays connected. |
-| `NotImplementedError` | Re-raised as `CommandRejected("<name>: not supported")`. The device stays connected. |
+| `NotImplementedError` | Re-raised as `CommandUnsupported("<name>: not supported")`, a subclass of `CommandRejected`. The device stays connected. |
 | Anything else | The device is marked faulted, closed, and reconnected with backoff. |
 
 While the device is not connected, the supervisor raises `DeviceUnavailable` without

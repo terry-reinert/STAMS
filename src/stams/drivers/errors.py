@@ -20,3 +20,11 @@ class CommandRejected(ValueError):  # noqa: N818 - names the outcome, not a fail
         """
         super().__init__(message)
         self.field = field
+
+
+class CommandUnsupported(CommandRejected):
+    """The device lacks an optional command, such as a subtone or a recorder.
+
+    Raised by the supervisor when a driver raises ``NotImplementedError``. It is a refusal,
+    so the device stays connected.
+    """
