@@ -133,8 +133,10 @@ async def patch_device(
 
     A new ``name`` also renames the device in ``roles.preference`` and in every
     satellite's ``device_overrides``, in the same settings write.
+
+    The name is looked up in the settings file as it stands, so a device added by
+    hand and not yet applied to the station can be patched.
     """
-    supervisor_or_404(service, name)
     new_name = patch.get("name", name)
 
     def build(current: Settings) -> dict[str, Any]:
@@ -155,8 +157,7 @@ async def patch_device(
 
 @router.delete("/devices/{name}", status_code=204, responses=error_responses(404))
 async def delete_device(service: ServiceDep, name: str) -> Response:
-    """Remove a device."""
-    supervisor_or_404(service, name)
+    """Remove a device, including one added by hand that is not yet applied."""
 
     def build(current: Settings) -> dict[str, Any]:
         devices = _device_dicts(current)
