@@ -13,6 +13,7 @@ from uvicorn.logging import DefaultFormatter
 
 from stams.api import app as api_app
 from stams.api.app import create_app
+from stams.api.origin import WILDCARD_HOSTS
 from stams.catalog.models import Transponder
 from stams.catalog.omm import parse_omm_csv
 from stams.catalog.store import CatalogStore
@@ -40,9 +41,6 @@ def fail(message: str) -> typer.Exit:
     """Print ``error: <message>`` to stderr and return an exit with status 1 to raise."""
     typer.echo(f"error: {message}", err=True)
     return typer.Exit(1)
-
-
-WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
 
 
 def split_bind(bind: str) -> tuple[str, int]:
@@ -125,7 +123,7 @@ def run_server(service: Service, bind: str) -> None:
         typer.echo(f"Web UI: http://{shown}/{suffix}", err=True)
     else:
         typer.echo(f"Web UI: not built; API docs at http://{shown}/api/docs{suffix}", err=True)
-    uvicorn.run(create_app(service), host=host, port=port, log_level="info")
+    uvicorn.run(create_app(service, host), host=host, port=port, log_level="info")
 
 
 def demo_settings(norad_ids: list[int]) -> Settings:

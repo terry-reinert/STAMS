@@ -100,6 +100,7 @@ with a patch that gives all four keys, such as
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `bind` | `"127.0.0.1:8730"` | `HOST:PORT` to listen on. An IPv6 host needs brackets, as in `[::1]:8730`. |
+| `allowed_hosts` | `[]` | Extra hostnames or addresses a request may name in its `Host` header, such as `["station.lan"]`. |
 
 The `--bind` option of `stams serve` overrides this value. The control API has no
 authentication. Binding a non-loopback address, such as `0.0.0.0:8730`, lets anyone
@@ -115,6 +116,15 @@ port than its `Host` header. A request with no `Origin` is refused only when
 `Sec-Fetch-Site` is `cross-site`. Clients that send neither header, such as `curl` and
 the `stams` command line, are not affected. A reverse proxy in front of STAMS must pass
 the original `Host` header through, or the browser's own requests will be refused.
+
+A page can also rebind its own domain name to the station's address, which makes its
+`Origin` and `Host` agree and lets it read responses. To stop that, every request and
+WebSocket handshake, `GET` included, is refused with `403` unless the hostname in its
+`Host` header is `localhost`, `127.0.0.1`, `::1`, the host of `bind`, or listed in
+`allowed_hosts`. The port, letter case, and a trailing dot are ignored, and changes to
+`allowed_hosts` apply without a restart. When `bind` is a wildcard such as `0.0.0.0` and
+`allowed_hosts` is empty, any `Host` is accepted and only the `Origin` check applies, so
+that station is exposed to DNS rebinding until you set `allowed_hosts`.
 
 ## `[[devices]]`
 

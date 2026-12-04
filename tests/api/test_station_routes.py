@@ -232,7 +232,7 @@ async def test_unsupported_command_is_422_and_device_stays_connected(service: Se
         await service.station.supervisor("radio").call(unsupported)
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         response = await client.post("/probe/subtone")
     assert response.status_code == 422
     assert response.json() == {"detail": [{"field": "body", "message": "radio: not supported"}]}
@@ -247,7 +247,7 @@ async def test_not_implemented_outside_a_device_call_is_a_server_error(service: 
         raise NotImplementedError("not written yet")
 
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         response = await client.post("/probe/unfinished")
     assert response.status_code == 500
 

@@ -232,6 +232,7 @@ class ServerConfig(_StrictModel):
     """HTTP server settings."""
 
     bind: str = "127.0.0.1:8730"
+    allowed_hosts: list[str] = Field(default_factory=list)
 
 
 class PttPolicy(StrEnum):
