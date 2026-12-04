@@ -4,6 +4,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 from stams.api.app import _serve_web, create_app
 from stams.service import Service
@@ -50,7 +51,7 @@ async def test_deep_links_fall_back_to_index(service: Service, web_dist: Path) -
         assert asset.headers["content-type"].startswith("text/javascript")
 
 
-async def test_api_404_and_dist_escape_are_not_index(service: Service, web_dist: Path) -> None:
+async def test_unmatched_api_path_is_404_not_index(service: Service, web_dist: Path) -> None:
     transport = httpx.ASGITransport(app=create_app(service))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         missing = await client.get("/api/v1/nope")
@@ -58,12 +59,39 @@ async def test_api_404_and_dist_escape_are_not_index(service: Service, web_dist:
         assert missing.json()["detail"] == "Not Found"
 
 
-async def test_path_escaping_the_dist_answers_index(web_dist: Path) -> None:
-    response = await _serve_web("../secret.txt")
-    assert Path(response.path) == web_dist.resolve() / "index.html"
+async def test_path_escaping_the_dist_is_404(web_dist: Path) -> None:
+    with pytest.raises(HTTPException) as raised:
+        await _serve_web("../secret.txt")
+    assert raised.value.status_code == 404
 
 
 async def test_symlink_out_of_the_dist_is_not_served(web_dist: Path) -> None:
     (web_dist / "assets" / "leak.txt").symlink_to(web_dist.parent / "secret.txt")
-    response = await _serve_web("assets/leak.txt")
-    assert Path(response.path) == web_dist.resolve() / "index.html"
+    with pytest.raises(HTTPException) as raised:
+        await _serve_web("assets/leak.txt")
+    assert raised.value.status_code == 404
+
+
+async def test_missing_asset_file_is_404_not_index(service: Service, web_dist: Path) -> None:
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        missing = await client.get("/assets/missing.js")
+        assert missing.status_code == 404
+        assert "text/html" not in missing.headers["content-type"]
+
+
+async def test_head_on_a_client_route_is_served(service: Service, web_dist: Path) -> None:
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.head("/station")).status_code == 200
+
+
+async def test_dist_without_index_is_not_built(
+    service: Service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "dist").mkdir()
+    monkeypatch.setattr("stams.api.app.WEB_DIST", tmp_path / "dist")
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert (await client.get("/")).json() == {"api_docs": "/api/docs", "web_ui": "not built"}
+        assert (await client.get("/station")).status_code == 404

@@ -42,6 +42,9 @@ def fail(message: str) -> typer.Exit:
     return typer.Exit(1)
 
 
+WILDCARD_HOSTS = frozenset({"0.0.0.0", "::"})
+
+
 def split_bind(bind: str) -> tuple[str, int]:
     """Split ``HOST:PORT``; an IPv6 host must be bracketed, as in ``[::1]:8730``."""
     host, _, port = bind.rpartition(":")
@@ -115,11 +118,13 @@ def run_server(service: Service, bind: str) -> None:
             "control of your station to the network.",
             err=True,
         )
-    index = api_app.WEB_DIST / "index.html"
-    if index.exists():
-        typer.echo(f"Web UI: http://{host}:{port}/", err=True)
+    wildcard = host in WILDCARD_HOSTS
+    shown = f"{'localhost' if wildcard else host}:{port}"
+    suffix = " (all interfaces)" if wildcard else ""
+    if api_app.web_built():
+        typer.echo(f"Web UI: http://{shown}/{suffix}", err=True)
     else:
-        typer.echo(f"Web UI: not built; API docs at http://{host}:{port}/api/docs", err=True)
+        typer.echo(f"Web UI: not built; API docs at http://{shown}/api/docs{suffix}", err=True)
     uvicorn.run(create_app(service), host=host, port=port, log_level="info")
 
 
