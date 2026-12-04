@@ -9,6 +9,7 @@ from typing import Any, cast
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.routing import Match
 
 import stams
 from stams.api import (
@@ -174,6 +175,21 @@ def _mount_root(app: FastAPI) -> None:
         return {"api_docs": "/api/docs", "web_ui": "not built"}
 
 
+def _api_miss(request: Request) -> HTTPException:
+    """Return 405 listing the methods that would match the path, else 404."""
+    routes = [
+        r for r in request.app.router.routes if getattr(r, "endpoint", None) is not _serve_web
+    ]
+    allowed = [
+        method
+        for method in _ALL_METHODS
+        if any(r.matches({**request.scope, "method": method})[0] == Match.FULL for r in routes)
+    ]
+    if not allowed:
+        return HTTPException(status_code=404)
+    return HTTPException(status_code=405, headers={"Allow": ", ".join(allowed)})
+
+
 async def _serve_web(request: Request, path: str) -> FileResponse:
     """Answer a file of the web build, else ``index.html`` so client-side routes load.
 
@@ -181,12 +197,12 @@ async def _serve_web(request: Request, path: str) -> FileResponse:
     extension is a 404, so a stale page never loads HTML as a script.
 
     Raises:
-        HTTPException: 404 for a path under ``api/`` that matches no route, whatever the
-            method, and for a missing or out-of-build file; 405 for any other method than
-            GET or HEAD on a client route.
+        HTTPException: 405 for a path under ``api/`` that matches a route only by path,
+            404 for one that matches no route, whatever the method; 404 for a missing or
+            out-of-build file; 405 for any other method than GET or HEAD on a client route.
     """
     if path == "api" or path.startswith("api/"):
-        raise HTTPException(status_code=404)
+        raise _api_miss(request)
     if request.method not in _READ_METHODS:
         raise HTTPException(status_code=405, headers={"Allow": "GET, HEAD"})
     root = WEB_DIST.resolve()

@@ -71,6 +71,16 @@ async def test_unmatched_api_path_is_404_for_every_method(service: Service, web_
             assert (method, missing.status_code) == (method, 404)
 
 
+async def test_wrong_method_on_a_real_api_route_is_405_with_allow(
+    service: Service, web_dist: Path
+) -> None:
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        refused = await client.post("/api/v1/sources")
+        assert refused.status_code == 405
+        assert "GET" in refused.headers["allow"]
+
+
 async def test_write_to_a_client_route_is_405_with_allow(service: Service, web_dist: Path) -> None:
     transport = httpx.ASGITransport(app=create_app(service))
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
