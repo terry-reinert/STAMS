@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from stams.drivers.radio import FrequencyRange, Role
+from stams.drivers.radio import FrequencyRange, Mode, Role
 from stams.errors import ConfigError
 
 
@@ -79,6 +79,9 @@ class TransponderOverride(_StrictModel):
     subtone_hz: float | None = None
     callsign: str | None = None
     status: Literal["active", "inactive", "invalid"] | None = None
+    cal_down_hz: int | None = None
+    cal_up_hz: int | None = None
+    retune_threshold_hz: int | None = Field(default=None, gt=0)
 
     @field_validator("uplink_high_hz", "downlink_high_hz")
     @classmethod
@@ -164,6 +167,54 @@ def deadband_for(config: TrackerConfig, elevation_deg: float) -> float:
     return max(applicable, key=lambda b: b.min_elevation_deg).deadband_deg
 
 
+class TuningMode(StrEnum):
+    """Which radio links Doppler correction retunes."""
+
+    FULL = "full"
+    DOWNLINK_ONLY = "downlink_only"
+    UPLINK_ONLY = "uplink_only"
+    OFF = "off"
+
+
+class MasterDial(StrEnum):
+    """Which link an operator's dial turn drives."""
+
+    DOWNLINK = "downlink"
+    UPLINK = "uplink"
+    BOTH = "both"
+
+
+class RetuneThresholds(_StrictModel):
+    """Smallest frequency error in hertz that triggers a retune, per mode group."""
+
+    ssb_hz: int = Field(default=50, gt=0)
+    cw_hz: int = Field(default=50, gt=0)
+    fm_hz: int = Field(default=500, gt=0)
+    digital_hz: int = Field(default=20, gt=0)
+
+    def for_mode(self, mode: Mode) -> int:
+        """Return the threshold for the group a mode belongs to."""
+        match mode:
+            case Mode.LSB | Mode.USB:
+                return self.ssb_hz
+            case Mode.CW | Mode.CWR:
+                return self.cw_hz
+            case Mode.FM | Mode.AM:
+                return self.fm_hz
+            case Mode.DATA:
+                return self.digital_hz
+
+
+class DopplerConfig(_StrictModel):
+    """Doppler correction behavior while a pass is tracked."""
+
+    tuning: TuningMode = TuningMode.FULL
+    master_dial: MasterDial = MasterDial.DOWNLINK
+    intent_threshold_hz: int = Field(default=20, gt=0)
+    retune: RetuneThresholds = Field(default_factory=RetuneThresholds)
+    radio_retry_seconds: float = Field(default=10.0, gt=0)
+
+
 class ServerConfig(_StrictModel):
     """HTTP server settings."""
 
@@ -188,6 +239,7 @@ class Settings(_StrictModel):
     sources: list[SourceConfig] = Field(default_factory=list)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     tracker: TrackerConfig = Field(default_factory=TrackerConfig)
+    doppler: DopplerConfig = Field(default_factory=DopplerConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     ptt_policy: PttPolicy = PttPolicy.NEVER
     tick_rate_hz: float = Field(default=1.0, gt=0, le=5)

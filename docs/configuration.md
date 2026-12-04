@@ -227,17 +227,24 @@ Operator settings for one satellite.
 | `min_elevation_deg` | `10.0` | Lowest peak elevation worth tracking. Accepted and saved for the scheduler, which is not built yet. Pass listings use their own minimum: `stams passes --min-el`, 0 by default. |
 | `default_transponder` | unset | UUID of the transponder to use. Otherwise the first active one with an uplink, then the first active one |
 | `transponders` | `[]` | Per-transponder overrides, below |
-| `cal_down_hz` | `0` | Downlink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
-| `cal_up_hz` | `0` | Uplink calibration offset in hertz. Accepted and saved; nothing uses it yet. |
+| `cal_down_hz` | `0` | Downlink calibration offset in hertz. Added to the radio-frame downlink frequency after Doppler correction. A transponder's own `cal_down_hz` replaces this value for that transponder. |
+| `cal_up_hz` | `0` | Uplink calibration offset in hertz. Added to the radio-frame uplink frequency after Doppler correction. A transponder's own `cal_up_hz` replaces this value for that transponder. |
 | `device_overrides` | `{}` | Device name per role that wins over automatic selection; each name must be a configured device that holds that role |
 
 A `[[satellites.transponders]]` table needs a `uuid` and may set `description`,
 `uplink_low_hz`, `uplink_high_hz`, `downlink_low_hz`, `downlink_high_hz`,
-`uplink_mode`, `downlink_mode`, `inverting`, `baud`, `subtone_hz`, `callsign`, and
-`status` (`"active"`, `"inactive"`, or `"invalid"`). Any value you set replaces what
-the sources report for that transponder. When both edges of a link are set, the low
+`uplink_mode`, `downlink_mode`, `inverting`, `baud`, `subtone_hz`, `callsign`,
+`status` (`"active"`, `"inactive"`, or `"invalid"`), `cal_down_hz`, `cal_up_hz`, and
+`retune_threshold_hz`. Any value you set replaces what the sources report for that
+transponder. When both edges of a link are set, the low
 edge must not exceed the high edge; a single frequency sets both edges to the same
 value.
+
+| Transponder key | Default | Meaning |
+| --- | --- | --- |
+| `cal_down_hz` | unset | Downlink calibration offset in hertz for this transponder; replaces the satellite's `cal_down_hz` |
+| `cal_up_hz` | unset | Uplink calibration offset in hertz for this transponder; replaces the satellite's `cal_up_hz` |
+| `retune_threshold_hz` | unset | Greater than 0. Retune threshold in hertz for this transponder; replaces the `[doppler.retune]` value for its mode |
 
 ## `[[sources]]`
 
@@ -288,6 +295,30 @@ track; a track already running keeps the values it started with.
 | `stall_deg` | `5.0` | Greater than 0. A rotator is stalled when its readback is more than `stall_deg` from the commanded position and has moved less than `stall_min_motion_deg` over `stall_seconds` |
 | `stall_min_motion_deg` | `1.0` | Greater than 0. Minimum motion in degrees over `stall_seconds` that counts as moving |
 | `stall_seconds` | `15.0` | Greater than 0. Length in seconds of the window over which motion is measured |
+
+## `[doppler]`
+
+Doppler correction settings, used while a pass is tracked.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `tuning` | `"full"` | Which links are retuned: `"full"`, `"downlink_only"`, `"uplink_only"`, or `"off"` |
+| `master_dial` | `"downlink"` | Which link an operator's dial turn drives: `"downlink"`, `"uplink"`, or `"both"` |
+| `intent_threshold_hz` | `20` | Greater than 0. Smallest dial movement in hertz treated as an operator's intent to retune rather than drift |
+| `radio_retry_seconds` | `10.0` | Greater than 0. Seconds to wait before retrying a radio that refused or failed a command |
+
+### `[doppler.retune]`
+
+A radio is retuned only when its frequency is off by at least the threshold for its
+mode. Modes share four groups. A transponder's `retune_threshold_hz` replaces the
+group value for that transponder.
+
+| Key | Default | Modes | Meaning |
+| --- | --- | --- | --- |
+| `ssb_hz` | `50` | LSB, USB | Greater than 0 |
+| `cw_hz` | `50` | CW, CWR | Greater than 0 |
+| `fm_hz` | `500` | FM, AM | Greater than 0 |
+| `digital_hz` | `20` | DATA | Greater than 0 |
 
 ## Example
 

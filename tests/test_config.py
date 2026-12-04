@@ -10,16 +10,21 @@ from pydantic import ValidationError
 from stams.config import (
     DeadbandBand,
     DeviceConfig,
+    DopplerConfig,
+    MasterDial,
     PttPolicy,
+    SatelliteConfig,
     Settings,
     TrackerConfig,
+    TransponderOverride,
+    TuningMode,
     deadband_for,
     default_data_dir,
     default_settings,
     load_settings,
     save_settings,
 )
-from stams.drivers.radio import FrequencyRange, Role
+from stams.drivers.radio import FrequencyRange, Mode, Role
 from stams.errors import ConfigError
 
 FIXTURE = Path(__file__).parent / "fixtures" / "stams.toml"
@@ -392,3 +397,55 @@ def test_duplicate_deadband_band_elevations_are_rejected() -> None:
                 DeadbandBand(min_elevation_deg=30, deadband_deg=1.5),
             ]
         )
+
+
+def test_doppler_defaults() -> None:
+    cfg = DopplerConfig()
+    assert (cfg.tuning, cfg.master_dial, cfg.intent_threshold_hz) == (
+        TuningMode.FULL,
+        MasterDial.DOWNLINK,
+        20,
+    )
+    assert cfg.radio_retry_seconds == 10.0
+    modes = (Mode.LSB, Mode.USB, Mode.CW, Mode.CWR, Mode.FM, Mode.AM, Mode.DATA)
+    assert [cfg.retune.for_mode(m) for m in modes] == [50, 50, 50, 50, 500, 500, 20]
+    assert Settings().doppler == cfg
+
+
+def test_transponder_override_calibration_round_trips_through_toml(tmp_path: Path) -> None:
+    override = TransponderOverride(
+        uuid="abc", cal_down_hz=-150, cal_up_hz=200, retune_threshold_hz=30
+    )
+    settings = Settings(satellites=[SatelliteConfig(norad_id=25544, transponders=[override])])
+    target = tmp_path / "stams.toml"
+    save_settings(settings, target)
+    loaded = load_settings(target).satellites[0].transponders[0]
+    assert (loaded.cal_down_hz, loaded.cal_up_hz, loaded.retune_threshold_hz) == (-150, 200, 30)
+
+
+def test_doppler_section_round_trips_through_toml(tmp_path: Path) -> None:
+    settings = Settings(doppler=DopplerConfig(tuning=TuningMode.OFF, master_dial="both"))
+    target = tmp_path / "stams.toml"
+    save_settings(settings, target)
+    assert load_settings(target).doppler == settings.doppler
+
+
+@pytest.mark.parametrize("value", [0, -5])
+def test_retune_threshold_must_be_positive(value: int) -> None:
+    with pytest.raises(ValidationError):
+        TransponderOverride(uuid="x", retune_threshold_hz=value)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"intent_threshold_hz": 0},
+        {"radio_retry_seconds": 0},
+        {"retune": {"ssb_hz": 0}},
+        {"tuning": "sideways"},
+        {"master_dial": "neither"},
+    ],
+)
+def test_doppler_rejects_bad_values(kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        DopplerConfig(**kwargs)
