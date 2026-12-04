@@ -1,9 +1,11 @@
-"""Radio work of a tracked pass: configure once, then Doppler-tune every tick.
+"""Radio work of a tracked pass: configure each radio, then Doppler-tune every tick.
 
 No radio failure stops a pass. A radio that fails is logged, alerted once per
 pass, and left alone until the retry interval has passed on the monotonic clock.
-A radio is read and tuned only once it is configured. With tuning ``off`` nothing
-is configured or tuned, and the dials are only read.
+A radio is read and tuned only once it is configured, and it is configured again
+after its connection is replaced, since a reconnected radio may have lost its
+roles, modes, and tone. With tuning ``off`` nothing is configured or tuned, and
+the dials are only read.
 """
 
 import logging
@@ -59,7 +61,7 @@ class RadioStep:
         self._alert = alert
         tunes = config.tuning is not TuningMode.OFF
         self._unconfigured: set[str] = set(radios.devices) if tunes else set()
-        self._configure_at = float("-inf")
+        self._connections: dict[str, int | None] = {}
         self._retry_at: dict[str, float] = {}
         self._alerted: set[str] = set()
         self._behind: set[str] = set()
@@ -107,17 +109,29 @@ class RadioStep:
         await self._tune(self.last)
 
     async def _configure_when_due(self) -> None:
-        """Configure the radios not yet configured; retry the failed ones after the backoff."""
-        if not self._unconfigured or self._monotonic() < self._configure_at:
+        """Configure the unconfigured radios that are not resting after a failure."""
+        self._unconfigure_reconnected()
+        due = self._unconfigured - self._resting()
+        if not due:
             return
+        connections = {device: self.radios.connection(device) for device in due}
+        failed: set[str] = set()
         try:
-            await self.radios.configure(self._unconfigured)
+            await self.radios.configure(due)
         except RadioError as err:
             self._failed(err)
-            self._unconfigured &= set(err.errors)
-            self._configure_at = self._monotonic() + self._retry_seconds
-            return
-        self._unconfigured.clear()
+            failed = set(err.errors)
+        for device in due - failed:
+            self._connections[device] = connections[device]
+        self._unconfigured -= due - failed
+
+    def _unconfigure_reconnected(self) -> None:
+        """Count a configured radio as unconfigured once its connection has changed."""
+        for device, connection in list(self._connections.items()):
+            if self.radios.connection(device) != connection:
+                _log.info("%s: connection changed; configuring it again", device)
+                del self._connections[device]
+                self._unconfigured.add(device)
 
     async def _read(self, side: Side) -> int | None:
         """Read a side's dial; None when it has no readable radio or the radio is unavailable."""
@@ -169,11 +183,14 @@ class RadioStep:
             self._behind = {f for f in self.radios.followers if f in skip | failed}
         return failed_sides
 
+    def _resting(self) -> set[str]:
+        """Radios whose retry interval after a failure has not yet passed."""
+        now = self._monotonic()
+        return {device for device, at in self._retry_at.items() if now < at}
+
     def _unavailable(self) -> set[str]:
         """Radios resting after a failure or not yet configured."""
-        now = self._monotonic()
-        resting = {device for device, at in self._retry_at.items() if now < at}
-        return resting | self._unconfigured
+        return self._resting() | self._unconfigured
 
     def _failed(self, err: RadioError) -> None:
         """Log each failed radio, rest it, and alert the first time it fails this pass."""

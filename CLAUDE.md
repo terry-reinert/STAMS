@@ -53,7 +53,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
 - `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator, and `select_rotator` for a satellite
 - `src/stams/station/frame.py` conversion between the antenna frame and a rotator's device frame using its calibration offsets
-- `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
+- `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect, and a `connection` number that changes on every connect
 - `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator commands and readback in the antenna frame with their limit check, `rotator_for` a satellite, `assignment_for` giving each selected radio its roles and VFOs, and `replace_devices` restarting only changed devices
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
@@ -81,7 +81,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan, its transponder (named, else the default), and unless `with_radios=False` that transponder's `RadioControl` and `DopplerController` with calibration and retune threshold
 - `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` model with transponder, radios, frequencies, calibration offsets, retune count, and tuning mode, `TrackBusy`, and `TrackIdle`
 - `src/stams/tracker/snapshot.py` `snapshot` building a `TrackStatus` from the tracker's track, radio step, and readings
-- `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
+- `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed, and again after a radio's supervisor reconnects), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
 - `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall, with the radio step after the rotator step while prepositioning and tracking; `set_dial` and `set_calibration` for the running track, and `require_tuning` checking there is one to tune and its pass is not over; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues and keeping the last 500 (never `track.tick`) for `recent`
 - `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, an OpenAPI document that lists a 422 only on routes with parameters or a body, and the single-page-app fallback serving the web build's files and answering `index.html` for any other non-`/api` path
