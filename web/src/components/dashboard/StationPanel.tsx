@@ -5,12 +5,11 @@ import type { DecoderOut, DeviceOut, SourceStatus } from "@/api/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useSchedule } from "@/hooks/useSchedule";
 import { useSettingsPatch } from "@/hooks/useSettingsPatch";
 import { formatAge, formatUtcTime } from "@/lib/format";
 import { reportError } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useStation } from "@/store";
+import { useSchedule, useStation } from "@/store";
 
 const DOT_COLOR: Record<string, string> = {
   connected: "bg-accent",

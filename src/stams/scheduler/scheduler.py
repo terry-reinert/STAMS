@@ -177,6 +177,7 @@ class Scheduler:
         self._started: dict[int, PassKey] = {}
         self._seen: TrackStatus | None = None
         self._dirty: str | None = None
+        self._unannounced: str | None = None
         self._last_predicted: datetime | None = None
         self._retry_from: datetime | None = None
         self._unpredicted: frozenset[int] | None = None
@@ -200,10 +201,14 @@ class Scheduler:
     def invalidate(self, reason: str) -> None:
         """Mark the predictions dirty so the next tick predicts again.
 
+        The first prediction to succeed after this is published even when the table is
+        unchanged, so a client refetches the table on that event alone.
+
         Args:
             reason: Published as the reason of the update that prediction causes.
         """
         self._dirty = reason
+        self._unannounced = reason
 
     async def force(self, norad_id: int, aos: datetime, forced: bool) -> ScheduledPass:
         """Force a pass to be tracked, or withdraw that.
@@ -314,7 +319,8 @@ class Scheduler:
         ``REPREDICT_SECONDS`` old; otherwise the satellites whose prediction failed are
         predicted again ``PREDICT_RETRY_SECONDS`` after the failure. A failed satellite
         keeps its previous passes; a prediction that fails as a whole is logged, keeps every
-        previous pass, and is retried the same way.
+        previous pass, and is retried the same way. The first prediction to succeed after
+        ``invalidate``, a retry included, is published as that request's update.
         """
         if self._prediction_due(now):
             reason = self._dirty or "predicted"
@@ -322,7 +328,7 @@ class Scheduler:
             self._last_predicted = now
             only = None
         elif self._retry_due(now):
-            reason = "predicted"
+            reason = self._unannounced or "predicted"
             only = self._unpredicted
         else:
             return None
@@ -339,7 +345,19 @@ class Scheduler:
         predicted = attempted - failed
         kept = [p for p in self._passes if p.norad_id in satellites.keys() - predicted]
         self._adopt([p for p in found + kept if p.los > now], satellites)
+        self._announce()
         return reason
+
+    def _announce(self) -> None:
+        """Publish a successful prediction that ``invalidate`` asked for, changed or not.
+
+        The request stays pending while a newer one waits, so that prediction publishes too.
+        """
+        if self._unannounced is None:
+            return
+        self._published = None
+        if self._dirty is None:
+            self._unannounced = None
 
     async def _predict(
         self, now: datetime, only: frozenset[int] | None

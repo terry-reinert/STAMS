@@ -20,6 +20,7 @@ import {
 import type { Snapshot } from "@/test/fixtures";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -143,6 +144,8 @@ it("toasts a refused auto switch", async () => {
 });
 
 it("shows the next pass", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-03T13:00:00Z"));
   mount({
     routes: {
       "/schedule": [

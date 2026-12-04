@@ -815,6 +815,68 @@ async def test_invalidate_repredicts_on_next_tick(env):
     assert env.reasons() == ["predicted", "settings"]
 
 
+async def test_invalidate_publishes_even_when_the_table_is_unchanged(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    await env.scheduler.tick()
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted"]
+    env.scheduler.invalidate("catalog")
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "catalog"]
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "catalog"]
+
+
+async def test_invalidate_publishes_after_a_whole_failure_is_retried(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    failures: list[Exception] = []
+    observer = Observer.from_location(STATION)
+
+    def flaky() -> Observer:
+        if failures:
+            raise failures.pop()
+        return observer
+
+    env.scheduler = env.make(observer=flaky)
+    await env.scheduler.tick()
+    env.scheduler.invalidate("settings")
+    failures.append(RuntimeError("observer unavailable"))
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted"]
+    env.clock.advance(PREDICT_RETRY_SECONDS)
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "settings"]
+    env.clock.advance(PREDICT_RETRY_SECONDS)
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "settings"]
+
+
+async def test_invalidate_publishes_once_when_one_satellite_fails(env):
+    can(env, iss(T0 + timedelta(hours=1)), so50(T0 + timedelta(hours=3)))
+    await env.scheduler.tick()
+    env.scheduler.invalidate("catalog")
+    env.predict.fail_for = {SO50}
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "catalog"]
+    env.predict.fail_for = set()
+    env.clock.advance(PREDICT_RETRY_SECONDS)
+    calls = env.predict.calls
+    await env.scheduler.tick()
+    assert env.predict.calls == calls + 1
+    assert env.reasons() == ["predicted", "catalog"]
+
+
+async def test_invalidate_during_prediction_publishes_the_next_one_too(env):
+    can(env, iss(T0 + timedelta(hours=1)))
+    await env.scheduler.tick()
+    env.scheduler.invalidate("settings")
+    env.predict.on_call = lambda: env.scheduler.invalidate("catalog")
+    await env.scheduler.tick()
+    env.predict.on_call = None
+    await env.scheduler.tick()
+    assert env.reasons() == ["predicted", "settings", "catalog"]
+
+
 async def test_invalidate_during_prediction_is_kept(env):
     can(env, iss(T0 + timedelta(hours=1)))
     env.predict.on_call = lambda: env.scheduler.invalidate("catalog")
