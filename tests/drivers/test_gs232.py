@@ -26,6 +26,7 @@ class Sleeps:
 
 
 WAIT = 5.0  # long enough for the loopback peer to answer; never reached when it does
+# Only valid where the peer is silent: a reply racing the next loop iteration could win.
 EXPIRE = 0.0  # expires on the next loop iteration, for a wait the peer never answers
 
 
@@ -266,8 +267,10 @@ async def test_park_moves_to_home(peer, sleeps):
 
 
 async def test_park_defaults_to_zero_zero(peer, sleeps):
-    rotator = await connected(peer, sleeps, Timeouts(WAIT, WAIT, EXPIRE))
+    timeouts = Timeouts(WAIT, WAIT, EXPIRE)
+    rotator = await connected(peer, sleeps, timeouts)
     target = await rotator.park()
+    assert timeouts.delays == [0.05, 0.05, 0.05]
     await peer.wait_for_commands(1)
     await rotator.close()
     assert peer.received == [b"W000 000\r"]
@@ -275,13 +278,15 @@ async def test_park_defaults_to_zero_zero(peer, sleeps):
 
 
 async def test_fifty_ms_delay_follows_every_write(peer, sleeps):
-    rotator = make_rotator(peer, sleeps, Timeouts(WAIT, WAIT, WAIT, EXPIRE))
+    timeouts = Timeouts(WAIT, WAIT, WAIT, EXPIRE)
+    rotator = make_rotator(peer, sleeps, timeouts)
     await rotator.connect()
     await rotator.get_position()
     await rotator.set_position(AzEl(azimuth_deg=1, elevation_deg=2))
     await rotator.stop()
     await peer.wait_for_commands(4)
     await rotator.close()
+    assert timeouts.delays == [0.05, 0.05, 0.05, 0.05]
     assert sleeps.calls == [0.05, 0.05, 0.05, 0.05]
     assert peer.received == [b"C2\r", b"C2\r", b"W001 002\r", b"S\r"]
 
