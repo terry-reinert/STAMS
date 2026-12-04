@@ -123,8 +123,9 @@ A device with the `rotator` role is a rotator and is looked up among the rotator
 drivers. Any other device is a radio. A device cannot be both. Names must be unique
 and each `driver` must be an installed plugin; the server refuses to start otherwise.
 
-The bundled drivers are `sim`, available as both a radio and a rotator, and `hamlib_rot`,
-a rotator reached through a Hamlib `rotctld` daemon. Run
+The bundled drivers are `sim`, available as both a radio and a rotator, `hamlib_rot`,
+a rotator reached through a Hamlib `rotctld` daemon, and `gs232`, a rotator on a
+GS-232A or GS-232B serial controller. Run
 `GET /api/v1/schema/drivers` for the settings of every installed driver.
 
 Simulated radio settings:
@@ -163,6 +164,30 @@ roles = ["rotator"]
 [devices.settings]
 host = "127.0.0.1"
 port = 4533
+```
+
+`gs232` rotator settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `port` | required | Serial device path, or a serialx URL such as `socket://host:port` |
+| `baudrate` | `9600` | Serial speed, greater than 0; the link is 8N1 |
+| `variant` | `"B"` | `"A"` or `"B"`, the controller's position reply format |
+| `timeout_s` | `0.4` | Timeout for each read, greater than 0 |
+| `az_max_deg` | `450` | `360`, or `450` when overlap is enabled on the controller |
+| `el_max_deg` | `180` | `90` or `180` |
+| `home_az_deg` | `0` | Azimuth that `park` moves to |
+| `home_el_deg` | `0` | Elevation that `park` moves to |
+
+```toml
+[[devices]]
+name = "g5500"
+driver = "gs232"
+roles = ["rotator"]
+
+[devices.settings]
+port = "/dev/ttyUSB0"
+variant = "B"
 ```
 
 ## `[roles.preference]`

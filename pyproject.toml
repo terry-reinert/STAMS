@@ -13,6 +13,7 @@ dependencies = [
     "httpx==0.29.0",
     "pydantic==2.14.4",
     "rich==15.0.0",
+    "serialx==1.15.1",
     "sgp4==2.27",
     "skyfield==1.55",
     "tomli-w==1.2.0",
@@ -71,6 +72,7 @@ stams = "stams.cli.main:app"
 sim = "stams.drivers.sim_radio:SimRadio"
 
 [project.entry-points."stams.rotators"]
+gs232 = "stams.drivers.gs232:Gs232Rotator"
 hamlib_rot = "stams.drivers.hamlib_rot:HamlibRotator"
 sim = "stams.drivers.sim_rotator:SimRotator"
 

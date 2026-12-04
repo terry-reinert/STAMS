@@ -25,6 +25,8 @@ are simulated so far, and control of real radios comes later.
 - Simulated devices: the `sim` radio and `sim` rotator drivers.
 - Rotators: any az/el rotator reachable through a Hamlib `rotctld` daemon, with the
   `hamlib_rot` driver. See `docs/drivers.md`.
+- Rotators: GS-232A and GS-232B serial interfaces, with the `gs232` driver. The Yaesu
+  G-5500 with a GS-232B is the reference setup; see `docs/hardware-checklist.md`.
 - Radios: simulated only so far.
 
 ## Planned
@@ -34,7 +36,7 @@ are simulated so far, and control of real radios comes later.
 - Telemetry ingest from external decoders
 - Icom radios over CI-V
 - Hamlib-compatible rigs through `rigctld`
-- Rotators with a GS-232 interface
+- Rotators with an EasyComm interface
 - SDR applications that accept rigctl-style tuning commands
 
 ## Quick start

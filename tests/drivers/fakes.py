@@ -67,3 +67,63 @@ class FakeRotctld:
                 await asyncio.sleep(0)
         except OSError:
             return
+
+
+class FakeSerialPeer:
+    """Fake GS-232 controller on an ephemeral loopback port, reached as ``socket://`` URLs.
+
+    Commands are split on ``\\r``; each command including its ``\\r`` is recorded and answered
+    from ``replies``.
+
+    Attributes:
+        replies: Reply bytes keyed by the exact command bytes, for example ``b"C2\\r"``.
+        received: Every command received, in order.
+        move_reply: Bytes sent in answer to any ``W`` command; empty means silence.
+    """
+
+    def __init__(self, replies: dict[bytes, bytes] | None = None) -> None:
+        self.replies = replies or {}
+        self.received: list[bytes] = []
+        self.move_reply = b""
+        self._server: asyncio.Server | None = None
+        self._writers: list[asyncio.StreamWriter] = []
+
+    @property
+    def port(self) -> int:
+        assert self._server is not None
+        return self._server.sockets[0].getsockname()[1]
+
+    @property
+    def url(self) -> str:
+        return f"socket://127.0.0.1:{self.port}"
+
+    async def start(self) -> None:
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+
+    async def stop(self) -> None:
+        for writer in self._writers:
+            writer.close()
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._writers.append(writer)
+        try:
+            while True:
+                command = await reader.readuntil(b"\r")
+                self.received.append(command)
+                reply = self.replies.get(command, b"")
+                if command.startswith(b"W"):
+                    reply = self.move_reply
+                if reply:
+                    writer.write(reply)
+                    await writer.drain()
+        except asyncio.IncompleteReadError, ConnectionError:
+            return
+
+    async def wait_for_commands(self, count: int) -> None:
+        """Wait until ``count`` commands have been received."""
+        async with asyncio.timeout(2):
+            while len(self.received) < count:
+                await asyncio.sleep(0.001)

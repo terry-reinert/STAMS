@@ -39,6 +39,46 @@ The daemon ends each reply with `RPRT <code>`. A non-zero code maps as follows.
 The peer closing the connection before `RPRT` raises `ConnectionError`, and a read that
 exceeds `timeout_s` raises `TimeoutError`. Both are link faults.
 
+### `gs232`
+
+Drives a Yaesu GS-232A or GS-232B rotator controller, such as the one on a G-5500,
+over a serial port. The link is 8N1 at `baudrate`. Commands end with `\r`, and the
+driver waits 50 ms after every write before it does anything else.
+
+`connect()` opens the port and issues one `C2` (read position) to confirm the
+controller answers, so a wrong port or baud rate fails at connect time. A missing port
+raises `OSError`, and a silent controller raises `TimeoutError`.
+
+| Command | Wire bytes | Reply handling |
+| --- | --- | --- |
+| Move | `W<az> <el>\r`, each three digits, for example `W123 045\r` | Waits up to `timeout_s` for one reply. Silence or a bare `\r` is success. A reply containing `?` raises `CommandRejected`. |
+| Read position | `C2\r` | Reads through `\n`. A reply that does not parse raises `OSError`. |
+| Stop | `S\r` | No reply is read. |
+
+Targets are rounded to whole degrees first and then checked against the limits. A
+target outside them raises `CommandRejected` before anything is written. After each
+position readback the health `last_value` reads `az=<A> el=<E>`.
+
+The variants differ only in the `C2` reply. A GS-232B answers `AZ=123 EL=045\r\n`. A
+GS-232A answers `+0123+0045\r\n`. Set `variant` to match the controller; a mismatch
+shows up as an unparseable reply at connect time.
+
+The controller has no park command, so `park()` moves to `home_az_deg` and
+`home_el_deg` and capabilities report `has_park` false.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `port` | required | Serial device path, or a serialx URL such as `socket://host:port` |
+| `baudrate` | `9600` | Serial speed |
+| `variant` | `B` | `A` or `B`, the controller's reply format |
+| `timeout_s` | `0.4` | Timeout for each read |
+| `az_max_deg` | `450` | `360`, or `450` when overlap is enabled on the controller |
+| `el_max_deg` | `180` | `90`, or `180` for a mount that flips over |
+| `home_az_deg` | `0` | Azimuth `park()` moves to |
+| `home_el_deg` | `0` | Elevation `park()` moves to |
+
+See `docs/hardware-checklist.md` for the bench procedure on a G-5500 with a GS-232B.
+
 ## Registering a driver
 
 Declare an entry point in your package's `pyproject.toml`. The entry-point name is
