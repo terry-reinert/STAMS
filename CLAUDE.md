@@ -46,7 +46,7 @@ pnpm --dir web audit --audit-level=moderate # dependency audit
 - `src/stams/errors.py` `field_path`, `FieldError`, and `ConfigError`: the one field-path format behind every 422 body
 - `src/stams/db.py` SQLite connection setup and schema
 - `src/stams/catalog/store.py` SQLite persistence for elements, transponders, source status; writes serialized by one lock, and each source's records replaced wholesale
-- `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL callsign fill-in, operator overrides, search
+- `src/stams/catalog/catalog.py` merged `Satellite` view: JE9PEL callsign fill-in, operator overrides, search, and `configs` giving each configured satellite's settings by catalog number
 - `src/stams/sources/base.py` source protocols, `SourceHalted`, `SourceUnavailable`, and the cached polite HTTP fetcher
 - `src/stams/sources/registry.py` entry-point plugin discovery for the five plugin groups
 - `src/stams/sources/celestrak.py` Celestrak OMM CSV element source, one download per group per two hours
