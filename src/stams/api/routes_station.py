@@ -174,7 +174,7 @@ async def test_device(service: ServiceDep, name: str) -> DeviceHealth:
     responses=error_responses(404, 409, 422),
 )
 async def point_rotor(service: ServiceDep, name: str, target: AzEl) -> Response:
-    """Point a rotator at an azimuth and elevation."""
+    """Point a rotator at an antenna-frame azimuth and elevation; offsets are added."""
     _require_rotator(supervisor_or_404(service, name))
     await service.station.manual_rotor(name, target)
     return Response(status_code=204)
@@ -182,7 +182,7 @@ async def point_rotor(service: ServiceDep, name: str, target: AzEl) -> Response:
 
 @router.get("/devices/{name}/position", responses=error_responses(404, 409, 422))
 async def rotor_position(service: ServiceDep, name: str) -> AzEl:
-    """Read a rotator's current azimuth and elevation from the device."""
+    """Read a rotator's azimuth and elevation in the antenna frame; offsets are removed."""
     _require_rotator(supervisor_or_404(service, name))
     return await service.station.rotor_position(name)
 

@@ -380,7 +380,7 @@ def devices_test(ctx: typer.Context, name: DeviceName) -> None:
 @rotor.command("pos")
 @_handled
 def rotor_pos(ctx: typer.Context, name: DeviceName) -> None:
-    """Read the rotator's current position."""
+    """Read the rotator's current position in the antenna frame."""
     with _api(ctx) as api:
         data = api.get(f"/devices/{name}/position")
     _emit(
@@ -398,7 +398,7 @@ def rotor_goto(
     az: Annotated[float, typer.Argument(help="Azimuth in degrees.")],
     el: Annotated[float, typer.Argument(help="Elevation in degrees.")],
 ) -> None:
-    """Point the rotator at an azimuth and elevation."""
+    """Point the rotator at an azimuth and elevation in the antenna frame."""
     with _api(ctx) as api:
         api.post(f"/devices/{name}/rotor", {"azimuth_deg": az, "elevation_deg": el})
     _confirm(ctx, f"{name}: pointing at az {az:g} el {el:g}")
