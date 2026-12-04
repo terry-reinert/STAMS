@@ -23,9 +23,7 @@ export function Satellites() {
         onEdit={setChosen}
         onChanged={catalog.reload}
       />
-      {current !== null && (
-        <SatelliteEditor key={current.norad_id} satellite={current} onSaved={catalog.reload} />
-      )}
+      {current !== null && <SatelliteEditor satellite={current} onSaved={catalog.reload} />}
     </div>
   );
 }
