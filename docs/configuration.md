@@ -509,7 +509,10 @@ are kept in memory only, so a restart clears them.
 ## Telemetry
 
 Each enabled decoder is connected when the service starts and reconnected with backoff
-(1, 2, 5, 10, then 30 seconds) after its link ends. Every frame it delivers is stored
+(1, 2, 5, 10, then 30 seconds) after its link ends or a connect fails. The delays keep
+growing across reconnects and start over from 1 second only once a frame has been read
+on a connection, so a peer that accepts and at once closes is retried as slowly as one
+that refuses. Every frame it delivers is stored
 in the `telemetry` table. A frame that arrives while a track is armed, prepositioning,
 tracking, or parking is filed with that pass and its satellite's catalog number; a frame
 at any other time is stored without a pass.
@@ -517,8 +520,8 @@ at any other time is stored without a pass.
 Two events carry telemetry. `telemetry.frame` is published for every stored frame with
 the stored record, and is not kept in `GET /api/v1/events/recent`. `decoder.health` is
 published with the decoder's `name`, connection state, and message whenever the state
-changes. The count of frames received since the decoder last started is shown by
-`GET /api/v1/decoders` and sent with no event.
+changes. The count of frames received, with the count a decoder dropped as invalid, since the
+decoder was configured is shown by `GET /api/v1/decoders` and sent with no event.
 
 Stored frames are read with `GET /api/v1/telemetry?limit=50&pass_id=`, newest first:
 `limit` is 1 to 500 and `pass_id`, when given, is at least 1 and keeps only that pass's

@@ -97,7 +97,7 @@ commands.
 stams telemetry --limit 20      # newest stored telemetry frames
 stams telemetry --pass-id 7     # frames filed with one pass
 stams decoders list             # decoders and their connection state
-stams decoders test gr-sats     # reconnect one decoder
+stams decoders test decoder     # reconnect one decoder
 ```
 
 `stams demo` uses a small file bundled with the package that holds Celestrak element

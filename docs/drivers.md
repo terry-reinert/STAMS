@@ -386,7 +386,8 @@ downlink role.
    - Let I/O errors propagate (`OSError`, `TimeoutError`) for link faults. Do not
      catch them to return a default.
    - `set_recording(on)` starts or stops the application's own recorder at AOS and LOS.
-     A radio with `capabilities.recording` false raises `NotImplementedError`; STAMS
+     `capabilities.recording` defaults to false, so a radio without a recorder leaves it
+     out. A radio with it false raises `NotImplementedError`; STAMS
      only calls radios whose capability is true, and treats a `not supported` refusal
      as no recorder rather than a failure.
    - A radio's `configure` never raises `NotImplementedError`. It does what the radio
@@ -476,7 +477,8 @@ arguments, so any clock or sleep function must be a keyword-only argument with a
   reconnects with backoff, so `connect()` must forget any partial input from the
   previous link.
 - `health()` is synchronous and returns cached state. `read()` does not set a fault when
-  the link ends; the supervisor does.
+  the link ends; the supervisor does. A `last_value` the source reports, such as a count of
+  dropped frames, is appended to the supervisor's `<n> frames`.
 - `settings_model` is a pydantic model whose JSON schema the UI renders.
 
 `read()` returns a `RawFrame`: `raw` holds the frame's bytes exactly as the decoder
@@ -493,7 +495,12 @@ since the Unix epoch, gives the `received_at` of the data frame that follows it 
 that frame only. A timestamp frame of any other length is ignored. A data frame is any
 command whose low nibble is `0x0`, so the port nibble, such as Direwolf's channel, is
 ignored. Every other command is skipped. A frame with an invalid escape is dropped and
-counted in `KissDecoder.dropped`, and so is a frame whose payload exceeds 65536 bytes, which is discarded up to the next frame end so a stalled decoder cannot grow memory; the first drop on a connection is logged as a warning, later ones at debug, and `health()` then reports `last_value` such as `12 frames, 1 dropped`. When the decoder closes the connection, `read()`
+counted in `KissDecoder.dropped`, and so is a frame whose payload exceeds 65536 bytes,
+which is discarded up to the next frame end so a stalled decoder cannot grow memory.
+The first drop on a connection is logged as a warning and later ones at debug. `health()`
+reports `last_value` such as `1 dropped`, and the supervisor adds its own count of
+delivered frames, so the decoder's status reads `12 frames` or `12 frames, 1 dropped`.
+When the decoder closes the connection, `read()`
 raises `ConnectionError`.
 
 `sim` emits a frame every `interval_s` seconds (default 10) of `length` bytes (default
