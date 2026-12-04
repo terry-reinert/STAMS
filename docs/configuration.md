@@ -406,8 +406,8 @@ reports its home, as a move to `home_az_deg` and `home_el_deg` does, the readbac
 the stall watchdog: the pass is recorded `completed` with reason `parked` once the
 readback is within `stall_deg` of home, and `aborted` with the watchdog's reason if the
 rotator stalls or stops answering on the way. A rotator that refuses the park, for
-example because its home is outside its limits, still ends the pass `completed`, with
-reason `park refused: <message>`.
+example a daemon answering its park command with an error, still ends the pass
+`completed`, with reason `park refused: <message>`.
 
 A native park that does not report its home is verified by motion alone. The pass is
 `parked` once a readback has moved more than `stall_min_motion_deg` from where the park
