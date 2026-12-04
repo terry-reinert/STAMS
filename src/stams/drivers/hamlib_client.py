@@ -1,4 +1,4 @@
-"""Line client for a Hamlib control daemon speaking the ``+`` extended protocol."""
+"""Line client for a Hamlib control daemon, in the ``+`` extended or the plain protocol."""
 
 import asyncio
 import re
@@ -53,16 +53,14 @@ class HamlibClient:
             pass  # the link is being discarded; a failed goodbye changes nothing
 
     async def request(self, command: str) -> dict[str, str]:
-        r"""Send ``+<command>`` and return the reply's ``Key: value`` pairs.
+        """Send ``+<command>`` and return the reply's ``Key: value`` pairs.
 
         Args:
             command: Command and arguments without the leading ``+``, such as ``P 10.0 5.0``.
 
         Returns:
-            Every ``Key: value`` line of the reply, and every ``KEY value`` line without a
-            colon. The echoed command header is a line like any other, so it appears as a
-            key too. Callers read only the keys they expect and ignore the rest, so body
-            lines of a reply such as ``\dump_state`` cannot be mistaken for a real value.
+            Every ``Key: value`` line of the reply. The echoed command header is a line like
+            any other, so it appears as a key too.
 
         Raises:
             ConnectionError: If not connected, or the peer closes before ``RPRT``.
@@ -85,10 +83,44 @@ class HamlibClient:
                     return _parse_pairs(lines)
                 lines.append(line)
 
+    async def request_lines(self, command: str, count: int) -> list[str]:
+        """Send ``<command>`` in the plain protocol and return up to ``count`` reply lines.
+
+        Plain replies carry no ``RPRT`` after a value, so the reply is ``count`` bare lines,
+        unless its first line is ``RPRT <code>``: that line alone is the whole reply.
+
+        Args:
+            command: Command and arguments, such as ``F 145800000``.
+            count: Number of lines a value reply has.
+
+        Returns:
+            The reply lines, or an empty list for ``RPRT 0``.
+
+        Raises:
+            ConnectionError: If not connected, or the peer closes before the reply ends.
+            TimeoutError: If the whole exchange takes longer than the timeout.
+            NotImplementedError: If the daemon reports the command unsupported.
+            OSError: If the daemon reports a link error.
+            CommandRejected: For any other non-zero ``RPRT`` code, positive ones included.
+        """
+        if self._reader is None or self._writer is None:
+            raise ConnectionError(f"{self._name}: not connected")
+        async with asyncio.timeout(self._timeout_s):
+            self._writer.write(f"{command}\n".encode())
+            await self._writer.drain()
+            lines = [await self._read_line(self._reader)]
+            match = _RPRT.fullmatch(lines[0])
+            if match:
+                self._raise_for_code(int(match.group(1)), command)
+                return []
+            while len(lines) < count:
+                lines.append(await self._read_line(self._reader))
+            return lines
+
     async def _read_line(self, reader: asyncio.StreamReader) -> str:
         raw = await reader.readline()
         if not raw:
-            raise ConnectionError(f"{self._name}: connection closed before RPRT")
+            raise ConnectionError(f"{self._name}: connection closed before the reply ended")
         return raw.decode(errors="replace").strip()
 
     def _raise_for_code(self, code: int, command: str) -> None:
@@ -105,8 +137,6 @@ def _parse_pairs(lines: list[str]) -> dict[str, str]:
     pairs: dict[str, str] = {}
     for line in lines:
         key, separator, value = line.partition(":")
-        if not separator:
-            key, separator, value = line.partition(" ")
         if separator:
             pairs[key.strip()] = value.strip()
     return pairs

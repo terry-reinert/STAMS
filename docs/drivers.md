@@ -57,65 +57,92 @@ exceeds `timeout_s` raises `TimeoutError`. Both are link faults.
 ### `hamlib_net`
 
 Drives a radio through a Hamlib `rigctld` daemon, or an SDR application that answers
-the same text protocol, over TCP with the `+` extended framing. `profile` names the
-program on the other end and sets which commands are sent.
+the same text protocol, over TCP. `profile` names the program on the other end and
+sets which protocol and commands are sent.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `host` | `127.0.0.1` | Host running the daemon or the application |
 | `port` | unset | TCP port; unset means `7356` for `gqrx` and `4532` otherwise |
-| `timeout_s` | `2.0` | Timeout for each connect, read, and write |
+| `timeout_s` | `2.0` | Timeout for each connect and each request |
 | `profile` | `hamlib` | `hamlib`, `sdrpp`, `gqrx`, or `sdroxide` |
 | `full_duplex` | `false` | Whether the radio transmits and receives at once |
 | `coverage_mhz` | `[[0.1, 6000]]` | Tunable `[low, high]` ranges in MHz |
 
-| Profile | Program | Roles | PTT | Satellite mode | Subtone | VFO names | Modes |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `hamlib` | `rigctld` | uplink, downlink | `T` | `U SATMODE` | `C` | per `\chk_vfo` | all |
-| `sdrpp` | SDR++ | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
-| `gqrx` | GQRX | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
-| `sdroxide` | SDRoxide | uplink, downlink | `T` | no | no | per `\chk_vfo` | all |
+| Profile | Program | Protocol | Roles | PTT | Satellite mode | Subtone | VFO names | Modes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `hamlib` | `rigctld` | extended (`+`) | uplink, downlink | `T` | `U SATMODE` | `C` | per `\chk_vfo` | all |
+| `sdrpp` | SDR++ | plain | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
+| `gqrx` | GQRX | plain | downlink | no | no | no | never | FM, AM, USB, LSB, CW |
+| `sdroxide` | SDRoxide | extended (`+`) | uplink, downlink | `T` | no | no | per `\chk_vfo` | all |
 
 Capabilities follow the profile: `coverage` lists the `coverage_mhz` ranges for each
 role in the table, so role selection never gives an `sdrpp` or `gqrx` device the
 uplink. A missing PTT or subtone command raises `NotImplementedError`, and a mode the
 profile does not list raises `CommandRejected` before anything is written.
 
-`connect()` sends `+\chk_vfo`, then `+\dump_state`, whose reply is only checked for
-success. `CHKVFO 1` (or `ChkVFO: 1`) means the daemon expects a VFO name in every
-command; `CHKVFO 0`, or either command answered as unsupported or refused, means it
-does not. Only a link fault fails `connect()`.
-With the `sdroxide` profile, `connect()` also logs a warning: turn off the
-application's own satellite tracking lock, or it retunes against STAMS.
+#### Connect
 
-| Call | Wire command |
-| --- | --- |
-| `set_frequency` | `F [vfo] <hz>` |
-| `get_frequency` | `f [vfo]`, reading `Frequency` |
-| `set_mode` | `M [vfo] <mode> <passband>` |
-| `get_mode` | `m [vfo]`, reading `Mode` |
-| `set_ptt` | `T [vfo] 0` or `T [vfo] 1` |
-| `set_subtone` | `C [vfo] <tenths of Hz>`, such as `C 670` for 67.0 Hz; `C 0` clears it |
-| `configure` | `U [vfo] SATMODE 1` when the radio holds both roles, `U [vfo] SATMODE 0` for one |
+The `hamlib` and `sdroxide` profiles send one plain `\chk_vfo` line, never `+\chk_vfo`,
+because the daemon ends that reply without `RPRT` in either protocol. The reply is one
+line: a bare `0` or `1`, `CHKVFO 1`, or `ChkVFO: 1`; the last word is read. `1` means
+the daemon expects a VFO name in every command. A refusal of any `RPRT` code that is
+not a link error counts as `0`. A link error, a timeout, a closed connection, or a
+line that does not end in `0` or `1` fails `connect()`. The `sdrpp` and `gqrx`
+profiles send nothing at connect. With the `sdroxide` profile, `connect()` also logs a
+warning: turn off the application's own satellite tracking lock, or it retunes
+against STAMS.
 
-`[vfo]` is present only when `\chk_vfo` answered `1` and the profile uses VFO names.
-It is `Main`, `Sub`, `VFOA`, `VFOB`, or `currVFO` for the `main`, `sub`, `a`, `b`, and
-`current` VFOs; PTT, subtone, and satellite mode use `currVFO`. Without VFO names, a
-request for a named VFO on the `hamlib` and `sdroxide` profiles is preceded by
-`V Main`, `V Sub`, `V VFOA`, or `V VFOB`, and `current` sends nothing extra. The
-`sdrpp` and `gqrx` profiles have one VFO, accept any VFO, and never send a name.
+#### Extended profiles: `hamlib` and `sdroxide`
+
+Every request after the probe is sent as `+<command>`, and its reply is `Key: value`
+lines ending in `RPRT <code>`.
+
+| Call | Wire command | Reply read |
+| --- | --- | --- |
+| `set_frequency` | `+F [vfo] <hz>` | `RPRT` only |
+| `get_frequency` | `+f [vfo]` | `Frequency` |
+| `set_mode` | `+M [vfo] <mode> <passband>` | `RPRT` only |
+| `get_mode` | `+m [vfo]` | `Mode` |
+| `set_ptt` | `+T [vfo] 0` or `+T [vfo] 1` | `RPRT` only |
+| `set_subtone` | `+C [vfo] <tenths of Hz>`, such as `+C 670` for 67.0 Hz; `+C 0` clears it | `RPRT` only |
+| `configure` | `+U [vfo] SATMODE 1` when the radio holds both roles, `+U [vfo] SATMODE 0` for one | `RPRT` only |
+
+`[vfo]` is present only when `\chk_vfo` answered `1`. It is `Main`, `Sub`, `VFOA`,
+`VFOB`, or `currVFO` for the `main`, `sub`, `a`, `b`, and `current` VFOs; PTT,
+subtone, and satellite mode use `currVFO`. Without VFO names, a request for a named
+VFO is preceded by `+V Main`, `+V Sub`, `+V VFOA`, or `+V VFOB`, and `current` sends
+nothing extra. `configure` ignores a satellite mode command answered as unsupported.
+
+#### Receiver profiles: `sdrpp` and `gqrx`
+
+These programs do not accept the `+` prefix, so every request is a plain line. A reply
+that starts with `RPRT <code>` is that one line; a value reply is bare lines with no
+`RPRT`. They have one VFO, accept any VFO, and never send a VFO name or `V`.
+
+| Call | Wire command | Reply |
+| --- | --- | --- |
+| `set_frequency` | `F <hz>` | 1 line, `RPRT 0` |
+| `get_frequency` | `f` | 1 line, the frequency in Hz |
+| `set_mode` | `M <mode> <passband>`, exactly three words | 1 line, `RPRT 0` |
+| `get_mode` | `m` | 2 lines, the mode then the passband |
+
+Any non-zero `RPRT`, positive codes included, raises `CommandRejected` unless it is a
+link error code. A value line where `RPRT` was expected is a link fault.
+
+#### Modes, coverage, and health
 
 Modes go out as `USB`, `LSB`, `CW`, `CWR`, `FM`, `AM`, and `PKTUSB` for data, with
 passbands of 2400 Hz for SSB, 500 Hz for CW, 15000 Hz for FM, 6000 Hz for AM, and
 3000 Hz for data. Reported modes map back through the same names, with `PKTUSB`,
-`PKTLSB`, and `PKTFM` all read as data. An unknown mode name raises `CommandRejected`,
-and a reply missing `Frequency` or `Mode` is a link fault.
+`PKTLSB`, and `PKTFM` all read as data. An unknown mode name, such as `WFM`, raises
+`CommandRejected`, and a reply with no frequency or mode is a link fault.
 
 A frequency outside `coverage_mhz` raises `CommandRejected` before anything is
-written. `configure` ignores a satellite mode command answered as unsupported. After
-each frequency set or readback, the health `last_value` reads `main=<hz>`, followed by
-`sub=<hz>` once the sub VFO has been tuned or read. A `current` VFO reading is filed
-under the VFO last selected with `V`, or under `main` before any selection.
+written. After each frequency set or readback, the health `last_value` reads
+`main=<hz>`, followed by `sub=<hz>` once the sub VFO has been tuned or read. A
+`current` VFO reading is filed under the VFO last selected with `V`, or under `main`
+before any selection; the receiver profiles always report `main`.
 
 `RPRT` codes, a closed connection, and timeouts map to errors as for `hamlib_rot`.
 

@@ -145,14 +145,14 @@ Simulated radio settings:
 | --- | --- | --- |
 | `host` | `127.0.0.1` | Host running the daemon or the application |
 | `port` | unset | TCP port, 1 to 65535; unset means `7356` for `gqrx` and `4532` otherwise |
-| `timeout_s` | `2.0` | Timeout for each connect and request, greater than 0 |
+| `timeout_s` | `2.0` | Timeout for each connect and each request, greater than 0 |
 | `profile` | `"hamlib"` | `"hamlib"` for `rigctld`, `"sdrpp"` for SDR++, `"gqrx"` for GQRX, `"sdroxide"` for SDRoxide |
 | `full_duplex` | `false` | Whether the radio can transmit and receive at once |
 | `coverage_mhz` | `[[0.1, 6000]]` | Tunable `[low, high]` ranges in MHz; set it to the radio's bands |
 
-The `sdrpp` and `gqrx` profiles are receivers: they cover the downlink only, have no
-PTT, subtone, or data mode, and are never chosen for the uplink. See
-`docs/drivers.md` for the commands each profile sends.
+The `sdrpp` and `gqrx` profiles are receivers: they cover the downlink only, offer
+the FM, AM, USB, LSB, and CW modes, have no PTT or subtone, and are never chosen for
+the uplink. See `docs/drivers.md` for the commands each profile sends.
 
 A rig behind `rigctld`, transmitting and receiving at once on two bands:
 

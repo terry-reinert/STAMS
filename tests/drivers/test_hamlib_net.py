@@ -12,8 +12,8 @@ from stams.drivers.health import DeviceState
 from stams.drivers.radio import FrequencyRange, Mode, Radio, Role, RoleAssignment, Vfo
 from tests.drivers.fakes import FakeHamlibDaemon
 
-CONNECT = [b"+\\chk_vfo\n", b"+\\dump_state\n"]
 OK = "RPRT 0\n"
+RECEIVERS = [HamlibProfile.SDRPP, HamlibProfile.GQRX]
 
 
 @pytest.fixture
@@ -45,6 +45,7 @@ async def make_radio():
         radio = HamlibNetRadio("rig", settings)
         radios.append(radio)
         await radio.connect()
+        server.received.clear()
         return radio
 
     yield make
@@ -87,7 +88,7 @@ def test_hamlib_capabilities():
     assert caps.coverage == {Role.UPLINK: full_range, Role.DOWNLINK: full_range}
 
 
-@pytest.mark.parametrize("profile", [HamlibProfile.SDRPP, HamlibProfile.GQRX])
+@pytest.mark.parametrize("profile", RECEIVERS)
 def test_receiver_profiles_are_downlink_only(profile):
     caps = HamlibNetRadio("sdr", HamlibNetSettings(profile=profile)).capabilities
     assert (caps.ptt, caps.sat_mode, caps.subtone) == (False, False, False)
@@ -115,65 +116,94 @@ def test_coverage_and_duplex_follow_settings():
     ]
 
 
-async def test_connect_sends_chk_vfo_then_dump_state(server, make_radio):
+def connect_radio(server: FakeHamlibDaemon, **settings) -> HamlibNetRadio:
+    return HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.5, **settings))
+
+
+@pytest.mark.parametrize("profile", [HamlibProfile.HAMLIB, HamlibProfile.SDROXIDE])
+async def test_extended_profiles_probe_plain_chk_vfo_only(server, profile):
+    radio = connect_radio(server, profile=profile)
+    await radio.connect()
+    await radio.close()
+    assert server.received == [b"\\chk_vfo\n"]
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_profiles_send_nothing_at_connect(server, profile):
+    radio = connect_radio(server, profile=profile)
+    await radio.connect()
+    assert radio.health().state is DeviceState.CONNECTED
+    await radio.close()
+    assert server.received == []
+
+
+async def test_connect_reports_connected(server, make_radio):
     radio = await make_radio(server)
-    assert server.received == CONNECT
     assert radio.health().state is DeviceState.CONNECTED
 
 
-@pytest.mark.parametrize("command", ["\\chk_vfo", "\\dump_state"])
-async def test_connect_treats_unsupported_probe_as_no_vfo_tokens(make_server, make_radio, command):
-    server = await make_server(chk_vfo=1)
-    server.replies[command] = "RPRT -11\n"
+@pytest.mark.parametrize("reply", ["1\n", "CHKVFO 1\n", "ChkVFO: 1\n"])
+async def test_chk_vfo_reply_shapes_turn_vfo_names_on(server, make_radio, reply):
+    server.replies["\\chk_vfo"] = reply
+    server.replies["F Main 145800000"] = OK
+    radio = await make_radio(server)
+    await radio.set_frequency(Vfo.MAIN, 145_800_000)
+    assert server.received == [b"+F Main 145800000\n"]
+
+
+@pytest.mark.parametrize("reply", ["0\n", "CHKVFO 0\n", "ChkVFO: 0\n"])
+async def test_chk_vfo_reply_shapes_turn_vfo_names_off(server, make_radio, reply):
+    server.replies["\\chk_vfo"] = reply
     server.replies["F 145800000"] = OK
     radio = await make_radio(server)
     await radio.set_frequency(Vfo.CURRENT, 145_800_000)
-    assert server.received[-1] == b"+F 145800000\n"
+    assert server.received == [b"+F 145800000\n"]
 
 
-@pytest.mark.parametrize("reply", ["chk_vfo:\nRPRT 0\n", "chk_vfo:\nCHKVFO yes\nRPRT 0\n"])
+@pytest.mark.parametrize("reply", ["RPRT -1\n", "RPRT 1\n", "RPRT -11\n"])
+async def test_refused_probe_connects_without_vfo_names(server, make_radio, reply):
+    server.replies["\\chk_vfo"] = reply
+    server.replies["F 145800000"] = OK
+    radio = await make_radio(server)
+    assert radio.health().state is DeviceState.CONNECTED
+    await radio.set_frequency(Vfo.CURRENT, 145_800_000)
+    assert server.received == [b"+F 145800000\n"]
+
+
+@pytest.mark.parametrize("reply", ["yes\n", "\n", "RPRT 0\n"])
 async def test_malformed_chk_vfo_reply_faults(server, reply):
     server.replies["\\chk_vfo"] = reply
-    radio = HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.5))
+    radio = connect_radio(server)
     with pytest.raises(OSError, match="rig: malformed chk_vfo reply"):
         await radio.connect()
     assert radio.health().state is DeviceState.FAULTED
 
 
-async def test_refused_probes_connect_without_vfo_tokens(make_server, make_radio):
-    server = await make_server(chk_vfo=1)
-    server.replies["\\chk_vfo"] = "RPRT -1\n"
-    server.replies["\\dump_state"] = "RPRT -1\n"
-    server.replies["F 145800000"] = OK
-    radio = await make_radio(server)
-    assert radio.health().state is DeviceState.CONNECTED
-    await radio.set_frequency(Vfo.CURRENT, 145_800_000)
-    assert server.received[2:] == [b"+F 145800000\n"]
-
-
-async def test_refused_dump_state_alone_clears_vfo_tokens(make_server, make_radio):
-    server = await make_server(chk_vfo=1)
-    server.replies["\\dump_state"] = "RPRT -1\n"
-    server.replies["F 145800000"] = OK
-    radio = await make_radio(server)
-    await radio.set_frequency(Vfo.CURRENT, 145_800_000)
-    assert server.received[2:] == [b"+F 145800000\n"]
-
-
-async def test_connect_accepts_colon_form_of_chk_vfo(server, make_radio):
-    server.replies["\\chk_vfo"] = "chk_vfo:\nChkVFO: 1\nRPRT 0\n"
-    server.replies["F Main 145800000"] = OK
-    radio = await make_radio(server)
-    await radio.set_frequency(Vfo.MAIN, 145_800_000)
-    assert server.received[-1] == b"+F Main 145800000\n"
-
-
-async def test_connect_refused_dump_state_faults(server):
-    server.replies["\\dump_state"] = "RPRT -5\n"
-    radio = HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.5))
+async def test_link_error_on_probe_faults(server):
+    server.replies["\\chk_vfo"] = "RPRT -5\n"
+    radio = connect_radio(server)
     with pytest.raises(OSError, match="daemon reported link error -5"):
         await radio.connect()
     assert radio.health().state is DeviceState.FAULTED
+
+
+async def test_silent_probe_times_out(server):
+    server.silent = True
+    radio = HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.05))
+    with pytest.raises(TimeoutError):
+        await radio.connect()
+    assert radio.health().state is DeviceState.FAULTED
+
+
+async def test_extended_chk_vfo_is_never_sent(make_server, make_radio):
+    server = await make_server(chk_vfo=1)
+    server.replies["F Main 145800000"] = OK
+    radio = HamlibNetRadio("rig", HamlibNetSettings(port=server.port, timeout_s=0.5))
+    await radio.connect()
+    await radio.set_frequency(Vfo.MAIN, 145_800_000)
+    await radio.close()
+    assert not [line for line in server.received if line.startswith(b"+\\")]
+    assert b"\\dump_state\n" not in server.received
 
 
 async def test_connect_failure_leaves_faulted_health(server):
@@ -200,7 +230,7 @@ async def test_set_frequency_sends_vfo_token_when_chk_vfo_on(make_server, make_r
     server.replies[f"F {token} 145800000"] = OK
     radio = await make_radio(server)
     await radio.set_frequency(vfo, 145_800_000)
-    assert server.received[2:] == [f"+F {token} 145800000\n".encode()]
+    assert server.received == [f"+F {token} 145800000\n".encode()]
 
 
 @pytest.mark.parametrize(
@@ -212,24 +242,76 @@ async def test_set_frequency_selects_vfo_first_when_chk_vfo_off(server, make_rad
     server.replies["F 145800000"] = OK
     radio = await make_radio(server)
     await radio.set_frequency(vfo, 145_800_000)
-    assert server.received[2:] == [f"+{selection}\n".encode(), b"+F 145800000\n"]
+    assert server.received == [f"+{selection}\n".encode(), b"+F 145800000\n"]
 
 
 async def test_current_vfo_sends_nothing_extra_when_chk_vfo_off(server, make_radio):
     server.replies["F 145800000"] = OK
     radio = await make_radio(server)
     await radio.set_frequency(Vfo.CURRENT, 145_800_000)
-    assert server.received[2:] == [b"+F 145800000\n"]
+    assert server.received == [b"+F 145800000\n"]
 
 
-@pytest.mark.parametrize("profile", [HamlibProfile.SDRPP, HamlibProfile.GQRX])
+@pytest.mark.parametrize("profile", RECEIVERS)
 @pytest.mark.parametrize("vfo", list(Vfo))
-async def test_receiver_profiles_never_send_vfo_tokens(make_server, make_radio, profile, vfo):
+async def test_receiver_profiles_tune_in_plain_protocol(make_server, make_radio, profile, vfo):
     server = await make_server(chk_vfo=1)
     server.replies["F 145800000"] = OK
     radio = await make_radio(server, profile=profile)
     await radio.set_frequency(vfo, 145_800_000)
-    assert server.received[2:] == [b"+F 145800000\n"]
+    assert server.received == [b"F 145800000\n"]
+    assert radio.health().last_value == "main=145800000"
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_refusal_maps_to_command_rejected(server, make_radio, profile):
+    server.replies["F 145800000"] = "RPRT 1\n"
+    radio = await make_radio(server, profile=profile)
+    with pytest.raises(CommandRejected, match=r"RPRT 1\)"):
+        await radio.set_frequency(Vfo.CURRENT, 145_800_000)
+    assert radio.health().state is DeviceState.CONNECTED
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_unexpected_set_reply_is_link_fault(server, make_radio, profile):
+    server.replies["F 145800000"] = "145800000\n"
+    radio = await make_radio(server, profile=profile)
+    with pytest.raises(OSError, match="unexpected reply"):
+        await radio.set_frequency(Vfo.CURRENT, 145_800_000)
+    assert radio.health().state is DeviceState.FAULTED
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_get_frequency_reads_bare_line(server, make_radio, profile):
+    server.replies["f"] = "145800000\n"
+    radio = await make_radio(server, profile=profile)
+    assert await radio.get_frequency(Vfo.SUB) == 145_800_000
+    assert server.received == [b"f\n"]
+    assert radio.health().last_value == "main=145800000"
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_malformed_frequency_is_link_fault(server, make_radio, profile):
+    server.replies["f"] = "RPRT 0\n"
+    radio = await make_radio(server, profile=profile)
+    with pytest.raises(OSError, match="malformed frequency reply"):
+        await radio.get_frequency(Vfo.CURRENT)
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_get_mode_reads_two_lines(server, make_radio, profile):
+    server.replies["m"] = "USB\n2400\n"
+    radio = await make_radio(server, profile=profile)
+    assert await radio.get_mode(Vfo.CURRENT) is Mode.USB
+    assert server.received == [b"m\n"]
+
+
+@pytest.mark.parametrize("profile", RECEIVERS)
+async def test_receiver_unknown_mode_is_rejected(server, make_radio, profile):
+    server.replies["m"] = "WFM\n150000\n"
+    radio = await make_radio(server, profile=profile)
+    with pytest.raises(CommandRejected, match="WFM"):
+        await radio.get_mode(Vfo.CURRENT)
 
 
 async def test_sdroxide_uses_vfo_tokens_when_chk_vfo_on(make_server, make_radio):
@@ -237,7 +319,14 @@ async def test_sdroxide_uses_vfo_tokens_when_chk_vfo_on(make_server, make_radio)
     server.replies["F Sub 435000000"] = OK
     radio = await make_radio(server, profile=HamlibProfile.SDROXIDE)
     await radio.set_frequency(Vfo.SUB, 435_000_000)
-    assert server.received[2:] == [b"+F Sub 435000000\n"]
+    assert server.received == [b"+F Sub 435000000\n"]
+
+
+async def test_sdroxide_reads_extended_frequency(server, make_radio):
+    server.replies["f"] = "get_freq:\nFrequency: 435000000\nRPRT 0\n"
+    radio = await make_radio(server, profile=HamlibProfile.SDROXIDE)
+    assert await radio.get_frequency(Vfo.CURRENT) == 435_000_000
+    assert server.received == [b"+f\n"]
 
 
 async def test_sdroxide_warns_once_at_connect(server, make_radio, caplog):
@@ -260,7 +349,7 @@ async def test_out_of_coverage_rejected_without_write(server, make_radio, hz):
     radio = await make_radio(server)
     with pytest.raises(CommandRejected, match="outside coverage"):
         await radio.set_frequency(Vfo.MAIN, hz)
-    assert server.received == CONNECT
+    assert server.received == []
     assert radio.health().state is DeviceState.CONNECTED
 
 
@@ -270,7 +359,7 @@ async def test_coverage_edges_are_accepted(server, make_radio):
     radio = await make_radio(server, coverage_mhz=[(144, 148)])
     await radio.set_frequency(Vfo.CURRENT, 144_000_000)
     await radio.set_frequency(Vfo.CURRENT, 148_000_000)
-    assert server.received[2:] == [b"+F 144000000\n", b"+F 148000000\n"]
+    assert server.received == [b"+F 144000000\n", b"+F 148000000\n"]
 
 
 async def test_get_frequency_parses_reply(make_server, make_radio):
@@ -278,7 +367,7 @@ async def test_get_frequency_parses_reply(make_server, make_radio):
     server.replies["f Sub"] = "get_freq: Sub\nFrequency: 435000000\nRPRT 0\n"
     radio = await make_radio(server)
     assert await radio.get_frequency(Vfo.SUB) == 435_000_000
-    assert server.received[2:] == [b"+f Sub\n"]
+    assert server.received == [b"+f Sub\n"]
 
 
 async def test_get_frequency_accepts_decimal_reply(server, make_radio):
@@ -335,7 +424,7 @@ async def test_set_mode_sends_mode_and_passband(server, make_radio, mode, wire):
     server.replies[f"M {wire}"] = OK
     radio = await make_radio(server)
     await radio.set_mode(Vfo.CURRENT, mode)
-    assert server.received[2:] == [f"+M {wire}\n".encode()]
+    assert server.received == [f"+M {wire}\n".encode()]
 
 
 async def test_set_mode_with_vfo_token(make_server, make_radio):
@@ -343,26 +432,38 @@ async def test_set_mode_with_vfo_token(make_server, make_radio):
     server.replies["M Main USB 2400"] = OK
     radio = await make_radio(server)
     await radio.set_mode(Vfo.MAIN, Mode.USB)
-    assert server.received[2:] == [b"+M Main USB 2400\n"]
+    assert server.received == [b"+M Main USB 2400\n"]
 
 
 async def test_sdroxide_sends_data_as_pktusb(server, make_radio):
     server.replies["M PKTUSB 3000"] = OK
     radio = await make_radio(server, profile=HamlibProfile.SDROXIDE)
     await radio.set_mode(Vfo.CURRENT, Mode.DATA)
-    assert server.received[2:] == [b"+M PKTUSB 3000\n"]
+    assert server.received == [b"+M PKTUSB 3000\n"]
 
 
-@pytest.mark.parametrize("profile", [HamlibProfile.SDRPP, HamlibProfile.GQRX])
-async def test_receiver_profiles_send_three_token_mode(make_server, make_radio, profile):
+@pytest.mark.parametrize("profile", RECEIVERS)
+@pytest.mark.parametrize(
+    ("mode", "wire"),
+    [
+        (Mode.FM, b"M FM 15000\n"),
+        (Mode.AM, b"M AM 6000\n"),
+        (Mode.USB, b"M USB 2400\n"),
+        (Mode.LSB, b"M LSB 2400\n"),
+        (Mode.CW, b"M CW 500\n"),
+    ],
+)
+async def test_receiver_profiles_send_three_token_mode(
+    make_server, make_radio, profile, mode, wire
+):
     server = await make_server(chk_vfo=1)
-    server.replies["M FM 15000"] = OK
+    server.replies[wire.decode().strip()] = OK
     radio = await make_radio(server, profile=profile)
-    await radio.set_mode(Vfo.MAIN, Mode.FM)
-    assert server.received[2:] == [b"+M FM 15000\n"]
+    await radio.set_mode(Vfo.MAIN, mode)
+    assert server.received == [wire]
 
 
-@pytest.mark.parametrize("profile", [HamlibProfile.SDRPP, HamlibProfile.GQRX])
+@pytest.mark.parametrize("profile", RECEIVERS)
 @pytest.mark.parametrize("mode", [Mode.DATA, Mode.CWR])
 async def test_receiver_profiles_reject_unlisted_modes_without_write(
     server, make_radio, profile, mode
@@ -370,7 +471,7 @@ async def test_receiver_profiles_reject_unlisted_modes_without_write(
     radio = await make_radio(server, profile=profile)
     with pytest.raises(CommandRejected, match="not supported by the"):
         await radio.set_mode(Vfo.CURRENT, mode)
-    assert server.received == CONNECT
+    assert server.received == []
 
 
 @pytest.mark.parametrize(
@@ -398,7 +499,7 @@ async def test_get_mode_with_vfo_token(make_server, make_radio):
     server.replies["m Sub"] = "get_mode: Sub\nMode: USB\nPassband: 2400\nRPRT 0\n"
     radio = await make_radio(server)
     assert await radio.get_mode(Vfo.SUB) is Mode.USB
-    assert server.received[2:] == [b"+m Sub\n"]
+    assert server.received == [b"+m Sub\n"]
 
 
 async def test_unknown_mode_name_is_rejected(server, make_radio):
@@ -407,6 +508,12 @@ async def test_unknown_mode_name_is_rejected(server, make_radio):
     with pytest.raises(CommandRejected, match="WFM_ST"):
         await radio.get_mode(Vfo.CURRENT)
     assert radio.health().state is DeviceState.CONNECTED
+
+
+async def test_get_mode_without_passband_still_reads_mode(server, make_radio):
+    server.replies["m"] = "get_mode:\nMode: FM\nRPRT 0\n"
+    radio = await make_radio(server)
+    assert await radio.get_mode(Vfo.CURRENT) is Mode.FM
 
 
 async def test_mode_reply_without_mode_is_link_fault(server, make_radio):
@@ -421,7 +528,7 @@ async def test_set_ptt(server, make_radio, on, wire):
     server.replies[wire.decode().strip().removeprefix("+")] = OK
     radio = await make_radio(server)
     await radio.set_ptt(on)
-    assert server.received[2:] == [wire]
+    assert server.received == [wire]
 
 
 async def test_set_ptt_with_vfo_token(make_server, make_radio):
@@ -429,31 +536,31 @@ async def test_set_ptt_with_vfo_token(make_server, make_radio):
     server.replies["T currVFO 1"] = OK
     radio = await make_radio(server)
     await radio.set_ptt(True)
-    assert server.received[2:] == [b"+T currVFO 1\n"]
+    assert server.received == [b"+T currVFO 1\n"]
 
 
 async def test_sdroxide_keys_ptt(server, make_radio):
     server.replies["T 1"] = OK
     radio = await make_radio(server, profile=HamlibProfile.SDROXIDE)
     await radio.set_ptt(True)
-    assert server.received[2:] == [b"+T 1\n"]
+    assert server.received == [b"+T 1\n"]
 
 
-@pytest.mark.parametrize("profile", [HamlibProfile.SDRPP, HamlibProfile.GQRX])
+@pytest.mark.parametrize("profile", RECEIVERS)
 async def test_receiver_profiles_refuse_ptt_and_subtone(server, make_radio, profile):
     radio = await make_radio(server, profile=profile)
     with pytest.raises(NotImplementedError):
         await radio.set_ptt(True)
     with pytest.raises(NotImplementedError):
         await radio.set_subtone(67.0)
-    assert server.received == CONNECT
+    assert server.received == []
 
 
 async def test_sdroxide_refuses_subtone(server, make_radio):
     radio = await make_radio(server, profile=HamlibProfile.SDROXIDE)
     with pytest.raises(NotImplementedError):
         await radio.set_subtone(67.0)
-    assert server.received == CONNECT
+    assert server.received == []
 
 
 @pytest.mark.parametrize(
@@ -463,7 +570,7 @@ async def test_set_subtone_in_tenths_or_clear(server, make_radio, hz, wire):
     server.replies[wire.decode().strip().removeprefix("+")] = OK
     radio = await make_radio(server)
     await radio.set_subtone(hz)
-    assert server.received[2:] == [wire]
+    assert server.received == [wire]
 
 
 async def test_set_subtone_with_vfo_token(make_server, make_radio):
@@ -471,7 +578,7 @@ async def test_set_subtone_with_vfo_token(make_server, make_radio):
     server.replies["C currVFO 670"] = OK
     radio = await make_radio(server)
     await radio.set_subtone(67.0)
-    assert server.received[2:] == [b"+C currVFO 670\n"]
+    assert server.received == [b"+C currVFO 670\n"]
 
 
 def assignment(*roles: Role) -> RoleAssignment:
@@ -491,7 +598,7 @@ async def test_configure_sets_sat_mode_by_roles(server, make_radio, roles, wire)
     server.replies[wire.decode().strip().removeprefix("+")] = OK
     radio = await make_radio(server)
     await radio.configure(assignment(*roles))
-    assert server.received[2:] == [wire]
+    assert server.received == [wire]
 
 
 async def test_configure_sat_mode_with_vfo_token(make_server, make_radio):
@@ -499,7 +606,7 @@ async def test_configure_sat_mode_with_vfo_token(make_server, make_radio):
     server.replies["U currVFO SATMODE 1"] = OK
     radio = await make_radio(server)
     await radio.configure(assignment(Role.UPLINK, Role.DOWNLINK))
-    assert server.received[2:] == [b"+U currVFO SATMODE 1\n"]
+    assert server.received == [b"+U currVFO SATMODE 1\n"]
 
 
 @pytest.mark.parametrize("code", [-11, -4])
@@ -523,7 +630,7 @@ async def test_configure_propagates_refused_sat_mode(server, make_radio):
 async def test_profiles_without_sat_mode_configure_silently(server, make_radio, profile):
     radio = await make_radio(server, profile=profile)
     await radio.configure(assignment(Role.DOWNLINK))
-    assert server.received == CONNECT
+    assert server.received == []
 
 
 async def test_refused_command_keeps_connection_healthy(server, make_radio):

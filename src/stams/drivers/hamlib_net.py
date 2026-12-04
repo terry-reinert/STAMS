@@ -61,11 +61,13 @@ class HamlibProfile(StrEnum):
 
 @dataclass(frozen=True)
 class _ProfileTraits:
+    """What a profile offers; ``extended`` means the ``+`` protocol with VFO selection."""
+
     roles: tuple[Role, ...]
     ptt: bool
     sat_mode: bool
     subtone: bool
-    vfo_tokens: bool
+    extended: bool
     modes: tuple[Mode, ...]
 
 
@@ -74,7 +76,7 @@ _RECEIVER = _ProfileTraits(
     ptt=False,
     sat_mode=False,
     subtone=False,
-    vfo_tokens=False,
+    extended=False,
     modes=(Mode.FM, Mode.AM, Mode.USB, Mode.LSB, Mode.CW),
 )
 _PROFILES = {
@@ -83,7 +85,7 @@ _PROFILES = {
         ptt=True,
         sat_mode=True,
         subtone=True,
-        vfo_tokens=True,
+        extended=True,
         modes=tuple(Mode),
     ),
     HamlibProfile.SDRPP: _RECEIVER,
@@ -93,7 +95,7 @@ _PROFILES = {
         ptt=True,
         sat_mode=False,
         subtone=False,
-        vfo_tokens=True,
+        extended=True,
         modes=tuple(Mode),
     ),
 }
@@ -105,7 +107,7 @@ class HamlibNetSettings(BaseModel):
     Attributes:
         host: Host running the daemon or the application.
         port: TCP port; unset means 7356 for the ``gqrx`` profile and 4532 otherwise.
-        timeout_s: Timeout for each connect, read, and write.
+        timeout_s: Timeout for each connect and each request.
         profile: Program answering on the socket, which sets the commands sent.
         full_duplex: Whether the radio transmits and receives at once.
         coverage_mhz: Tunable ``(low, high)`` ranges in megahertz.
@@ -180,13 +182,13 @@ class HamlibNetRadio:
         token = _VFO_TOKENS[vfo]
         if self._use_tokens:
             return await self._client.request(" ".join(filter(None, (command, token, args))))
-        if self._profile.vfo_tokens and vfo is not Vfo.CURRENT:
+        if self._profile.extended and vfo is not Vfo.CURRENT:
             await self._client.request(f"V {token}")
             self._selected = self._side(vfo)
         return await self._client.request(" ".join(filter(None, (command, args))))
 
     def _side(self, vfo: Vfo) -> str:
-        if not self._profile.vfo_tokens:
+        if not self._profile.extended:
             return "main"
         if vfo is Vfo.CURRENT:
             return self._selected
@@ -201,38 +203,52 @@ class HamlibNetRadio:
 
     async def _probe_vfo_mode(self) -> bool:
         try:
-            reply = await self._client.request("\\chk_vfo")
+            lines = await self._client.request_lines("\\chk_vfo", 1)
         except (NotImplementedError, CommandRejected) as error:
             _LOG.debug("%s: chk_vfo not answered, sending no VFO names: %s", self.name, error)
             return False
-        value = next((v for k, v in reply.items() if k.upper() == "CHKVFO"), None)
+        words = lines[0].split() if lines else []
+        value = words[-1] if words else None
         if value not in ("0", "1"):
-            raise OSError(f"{self.name}: malformed chk_vfo reply {reply!r}")
+            raise OSError(f"{self.name}: malformed chk_vfo reply {lines!r}")
         return value == "1"
 
-    async def _probe(self) -> None:
-        uses_vfo_mode = await self._probe_vfo_mode()
-        try:
-            await self._client.request("\\dump_state")
-        except (NotImplementedError, CommandRejected) as error:
-            _LOG.debug("%s: dump_state not answered, sending no VFO names: %s", self.name, error)
-            uses_vfo_mode = False
-        self._use_tokens = self._profile.vfo_tokens and uses_vfo_mode
+    async def _set(self, vfo: Vfo, command: str, args: str) -> None:
+        if self._profile.extended:
+            await self._request(vfo, command, args)
+            return
+        lines = await self._client.request_lines(f"{command} {args}", 1)
+        if lines:
+            raise OSError(f"{self.name}: unexpected reply {lines!r} to {command}")
+
+    async def _get(self, vfo: Vfo, command: str, keys: tuple[str, ...]) -> list[str]:
+        if self._profile.extended:
+            reply = await self._request(vfo, command)
+            values: list[str] = []
+            for key in keys:
+                if key not in reply:
+                    break
+                values.append(reply[key])
+            return values
+        return await self._client.request_lines(command, len(keys))
 
     async def connect(self) -> None:
-        r"""Open the connection and ask whether commands must name a VFO.
+        r"""Open the connection and, on extended profiles, ask whether commands name a VFO.
 
-        Sends ``\chk_vfo`` then ``\dump_state``. Either one answered as unsupported or
-        refused counts as no VFO names; only link faults fail the connection. The
-        ``sdroxide`` profile logs a warning that the application's own satellite tracking
-        lock must be off, since it would fight the tuning sent here.
+        The ``hamlib`` and ``sdroxide`` profiles send a plain ``\chk_vfo``, whose one-line
+        reply ends in ``0`` or ``1``; a refusal counts as ``0``, and only a link fault or a
+        malformed line fails the connection. The ``sdrpp`` and ``gqrx`` profiles send
+        nothing. The ``sdroxide`` profile logs a warning that the application's own satellite
+        tracking lock must be off, since it would fight the tuning sent here.
         """
         self._health = DeviceHealth(state=DeviceState.CONNECTING)
         self._frequencies = {}
+        self._use_tokens = False
         self._selected = "main"
         try:
             await self._client.connect()
-            await self._probe()
+            if self._profile.extended:
+                self._use_tokens = await self._probe_vfo_mode()
         except Exception as error:
             await self._client.close()
             self._fault(error)
@@ -254,15 +270,15 @@ class HamlibNetRadio:
         """Return the VFO frequency in hertz.
 
         Raises:
-            OSError: If the reply carries no readable ``Frequency``.
+            OSError: If the reply carries no readable frequency.
         """
 
         async def read() -> int:
-            reply = await self._request(vfo, "f")
+            values = await self._get(vfo, "f", ("Frequency",))
             try:
-                hz = round(float(reply["Frequency"]))
-            except (KeyError, ValueError) as error:
-                raise OSError(f"{self.name}: malformed frequency reply {reply!r}") from error
+                hz = round(float(values[0]))
+            except (IndexError, ValueError) as error:
+                raise OSError(f"{self.name}: malformed frequency reply {values!r}") from error
             self._remember(vfo, hz)
             return hz
 
@@ -279,7 +295,7 @@ class HamlibNetRadio:
             raise CommandRejected(
                 f"{self.name}: {vfo.name} frequency {hz} Hz is outside coverage {coverage}"
             )
-        await self._guarded(lambda: self._request(vfo, "F", str(hz)))
+        await self._guarded(lambda: self._set(vfo, "F", str(hz)))
         self._remember(vfo, hz)
 
     async def get_mode(self, vfo: Vfo) -> Mode:
@@ -287,14 +303,14 @@ class HamlibNetRadio:
 
         Raises:
             CommandRejected: If the reported mode has no STAMS equivalent.
-            OSError: If the reply carries no ``Mode``.
+            OSError: If the reply carries no mode.
         """
 
         async def read() -> str:
-            reply = await self._request(vfo, "m")
-            if "Mode" not in reply:
-                raise OSError(f"{self.name}: malformed mode reply {reply!r}")
-            return reply["Mode"]
+            values = await self._get(vfo, "m", ("Mode", "Passband"))
+            if not values:
+                raise OSError(f"{self.name}: malformed mode reply {values!r}")
+            return values[0]
 
         name = await self._guarded(read)
         if name not in _MODES_FROM_WIRE:
@@ -313,7 +329,7 @@ class HamlibNetRadio:
                 f"{self._profile_name} profile"
             )
         args = f"{_WIRE_MODES[mode]} {_PASSBANDS_HZ[mode]}"
-        await self._guarded(lambda: self._request(vfo, "M", args))
+        await self._guarded(lambda: self._set(vfo, "M", args))
 
     async def set_ptt(self, on: bool) -> None:
         """Key or unkey the transmitter.

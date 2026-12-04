@@ -4,13 +4,14 @@ import asyncio
 
 
 class FakeHamlibDaemon:
-    """Fake Hamlib daemon speaking the ``+`` extended protocol on an ephemeral loopback port.
+    """Fake Hamlib daemon on an ephemeral loopback port, for the extended and plain protocols.
 
-    ``\\chk_vfo`` is answered ``CHKVFO <chk_vfo>`` and ``\\dump_state`` with success unless
-    ``replies`` says otherwise.
+    A request with or without the leading ``+`` is looked up by its command text, and the
+    reply text is sent exactly as given; nothing is appended. The plain ``\\chk_vfo`` is
+    answered with a bare ``<chk_vfo>`` line unless ``replies`` says otherwise.
 
     Attributes:
-        replies: Reply text keyed by command without the leading ``+``. A command with no
+        replies: Reply text keyed by command without any leading ``+``. A command with no
             entry is answered ``RPRT -1``.
         received: Every request line received as raw bytes, newline included.
         silent: When true, requests are read but never answered.
@@ -21,8 +22,7 @@ class FakeHamlibDaemon:
 
     def __init__(self, replies: dict[str, str] | None = None, *, chk_vfo: int = 0) -> None:
         self.replies = {
-            "\\chk_vfo": f"chk_vfo:\nCHKVFO {chk_vfo}\nRPRT 0\n",
-            "\\dump_state": "dump_state:\nRPRT 0\n",
+            "\\chk_vfo": f"{chk_vfo}\n",
             **(replies or {}),
         }
         self.received: list[bytes] = []
