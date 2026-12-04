@@ -200,3 +200,21 @@ def test_main_reports_a_bad_pin_and_fails(tmp_path, monkeypatch, capsys):
 
     assert code == 1
     assert "not an exact name==version pin" in out
+
+
+def test_main_names_each_young_package(tmp_path, monkeypatch, capsys):
+    code, out = _run_main(tmp_path, monkeypatch, capsys, LOCK, "")
+
+    assert code == 1
+    assert [line.split(" uploaded")[0] for line in out.splitlines()] == [
+        "fresh==2.0.0",
+        "mixed==3.0.0",
+    ]
+    assert all("under 7 days" in line for line in out.splitlines())
+
+
+def test_main_exits_zero_and_prints_nothing_when_all_are_old_enough(tmp_path, monkeypatch, capsys):
+    code, out = _run_main(tmp_path, monkeypatch, capsys, OLD_ONLY_LOCK, "", "--min-days", "7")
+
+    assert code == 0
+    assert out == ""

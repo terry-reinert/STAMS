@@ -200,6 +200,7 @@ async def test_writes_are_serialized_so_a_status_commit_cannot_split_a_replace(
             )
         )
     )
+    # 50 ms is how long the blocked write is observed; lengthen it if a slow runner flakes.
     done, _ = await asyncio.wait({status}, timeout=0.05)
     assert not done
     release.set()
