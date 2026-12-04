@@ -6,10 +6,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
 
 import stams
 from stams.api import (
@@ -142,9 +141,24 @@ def create_app(service: Service) -> FastAPI:
 
 def _mount_root(app: FastAPI) -> None:
     if WEB_DIST.is_dir():
-        app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
+        app.add_api_route("/{path:path}", _serve_web, methods=["GET"], include_in_schema=False)
         return
 
     @app.get("/", include_in_schema=False)
     async def root() -> dict[str, str]:
-        return {"api_docs": "/api/docs"}
+        return {"api_docs": "/api/docs", "web_ui": "not built"}
+
+
+async def _serve_web(path: str) -> FileResponse:
+    """Answer a file of the web build, else ``index.html`` so client-side routes load.
+
+    Raises:
+        HTTPException: 404 for a path under ``api/`` that matches no route.
+    """
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(status_code=404)
+    root = WEB_DIST.resolve()
+    candidate = (root / path).resolve()
+    if candidate.is_file() and candidate.is_relative_to(root):
+        return FileResponse(candidate)
+    return FileResponse(root / "index.html")

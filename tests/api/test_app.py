@@ -1,6 +1,9 @@
 """Tests for application construction and lifespan."""
 
+from pathlib import Path
+
 import httpx
+import pytest
 
 from stams.api.app import create_app
 from stams.service import Service
@@ -24,3 +27,34 @@ async def test_unexpected_runtime_error_is_not_reported_as_conflict(service: Ser
 
 async def test_redoc_is_not_served(api: httpx.AsyncClient) -> None:
     assert (await api.get("http://test/redoc")).status_code == 404
+
+
+@pytest.fixture
+def web_dist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text('<div id="root"></div>')
+    (dist / "assets" / "app.js").write_text("console.log(1)")
+    (tmp_path / "secret.txt").write_text("nope")
+    monkeypatch.setattr("stams.api.app.WEB_DIST", dist)
+    return dist
+
+
+async def test_deep_links_fall_back_to_index(service: Service, web_dist: Path) -> None:
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        assert '<div id="root">' in (await client.get("/station")).text
+        assert '<div id="root">' in (await client.get("/satellites/25544")).text
+        asset = await client.get("/assets/app.js")
+        assert asset.status_code == 200
+        assert asset.headers["content-type"].startswith("text/javascript")
+
+
+async def test_api_404_and_dist_escape_are_not_index(service: Service, web_dist: Path) -> None:
+    transport = httpx.ASGITransport(app=create_app(service))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        missing = await client.get("/api/v1/nope")
+        assert missing.status_code == 404
+        assert missing.json()["detail"] == "Not Found"
+        escaped = await client.get("/assets/../secret.txt")
+        assert "nope" not in escaped.text

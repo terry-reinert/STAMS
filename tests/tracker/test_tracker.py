@@ -741,6 +741,8 @@ async def test_status_dump_is_json(rig):
         f_up_radio=UP_HZ - 3000,
         retune_count=4,
         tuning=TuningMode.UPLINK_ONLY,
+        cal_down_hz=150,
+        cal_up_hz=-40,
     )
     dumped = status.model_dump(mode="json")
     assert dumped["state"] == "tracking"

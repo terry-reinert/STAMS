@@ -390,3 +390,17 @@ async def test_device_route_keeps_a_hand_edit_the_watcher_has_not_seen(
     saved = load_settings(service.settings_path)
     assert [d.name for d in saved.devices] == ["radio", "rot", "hand", "api"]
     assert [d.name for d in service.station.devices] == ["radio", "rot", "hand", "api"]
+
+
+async def test_selection_for_a_named_transponder(api: httpx.AsyncClient) -> None:
+    satellite = (await api.get("/satellites/25544")).json()
+    uuid = satellite["transponders"][0]["uuid"]
+    response = await api.get("/roles/selection/25544", params={"transponder": uuid})
+    assert response.status_code == 200
+    assert response.json()["downlink_primary"] == "radio"
+
+
+async def test_selection_for_an_unknown_transponder_is_404(api: httpx.AsyncClient) -> None:
+    response = await api.get("/roles/selection/25544", params={"transponder": "nope"})
+    assert response.status_code == 404
+    assert "nope" in response.json()["detail"]

@@ -67,22 +67,22 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband
 - `src/stams/tracker/history.py` `PassHistory` recording each tracked pass, its transponder, devices by role (followers as `follower:<name>`), outcome, and retune count in the `passes` table
 - `src/stams/tracker/track.py` `Track`, one pass prepared for tracking, and `prepare_track` choosing its rotator and pointing plan, its transponder (named, else the default), and unless `with_radios=False` that transponder's `RadioControl` and `DopplerController` with calibration and retune threshold
-- `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` model with transponder, radios, frequencies, retune count, and tuning mode, `TrackBusy`, and `TrackIdle`
+- `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` model with transponder, radios, frequencies, calibration offsets, retune count, and tuning mode, `TrackBusy`, and `TrackIdle`
 - `src/stams/tracker/snapshot.py` `snapshot` building a `TrackStatus` from the tracker's track, radio step, and readings
 - `src/stams/tracker/radio_step.py` `RadioStep`: configures each of a pass's radios once (retrying only the ones that failed), then each tick reads the dials, ticks the Doppler controller, and tunes the configured radios; a failing radio is logged, alerted once per pass, and rested for `radio_retry_seconds`, no radio failure stops a pass, and tuning `off` sends no radio command
 - `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall, with the radio step after the rotator step while prepositioning and tracking; `set_dial` and `set_calibration` for the running track, and `require_tuning` checking there is one to tune and its pass is not over; `tick` is the unit of work
-- `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues
-- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, static web mount
+- `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues and keeping the last 500 (never `track.tick`) for `recent`
+- `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, and the single-page-app fallback serving the web build's files and answering `index.html` for any other non-`/api` path
 - `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
 - `src/stams/api/schemas.py` `SatelliteOut`, `DeviceOut`, `ErrorOut` response models
-- `src/stams/api/routes_catalog.py` satellite and pass routes
-- `src/stams/api/routes_station.py` device CRUD, manual control, rotator position, PTT, and role routes
+- `src/stams/api/routes_catalog.py` satellite and pass routes, and `GET /passes/{norad_id}/path` sampling a pass's look angles
+- `src/stams/api/routes_station.py` device CRUD, manual control, rotator position, PTT, and role routes, the selection route taking an optional `transponder` uuid
 - `src/stams/api/routes_track.py` track start (with an optional transponder), stop, status, dial, calibration, and preposition routes, and pass history
 - `src/stams/api/routes_sources.py` source status, refresh, clear, and driver and source schema routes
 - `src/stams/api/routes_settings.py` settings get and patch routes
-- `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
+- `src/stams/api/routes_events.py` `WS /events` stream with ping and pong, and `GET /events/recent` returning the kept events oldest first
 - `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits, taken from the written bytes after a save
-- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, the tracker and pass history on their own database connection, `start_track` with an optional transponder (`TransponderNotFound` when the satellite lacks it), `set_dial`, `set_calibration` saving the offsets as the running transponder's override and applying them live, `stop_track`, `preposition`, and `track_status`, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections (a running track is stopped when its rotator or one of its radios is replaced), and `passes`
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, the tracker and pass history on their own database connection, `start_track` with an optional transponder (`TransponderNotFound` when the satellite lacks it), `set_dial`, `set_calibration` saving the offsets as the running transponder's override and applying them live, `stop_track`, `preposition`, `track_status`, and `pass_path` sampling a pass, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections (a running track is stopped when its rotator or one of its radios is replaced), and `passes`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
 - `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands, `track`, `dial`, `cal`, `stop`, `status`, and `history` among them
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding

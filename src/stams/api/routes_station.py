@@ -256,14 +256,29 @@ async def put_roles(service: ServiceDep, roles: RolesConfig) -> RolesConfig:
 
 
 @router.get("/roles/selection/{norad_id}", responses=error_responses(404, 409))
-async def role_selection(service: ServiceDep, norad_id: int) -> Selection:
-    """Choose devices for the satellite's default transponder."""
+async def role_selection(
+    service: ServiceDep, norad_id: int, transponder: str | None = None
+) -> Selection:
+    """Choose devices for one of the satellite's transponders.
+
+    Args:
+        service: The running service.
+        norad_id: Satellite catalog number.
+        transponder: Uuid of the transponder; omitted for the default transponder.
+    """
     satellite = await service.catalog.satellite(norad_id)
     if satellite is None:
         raise HTTPException(status_code=404, detail=f"unknown satellite {norad_id}")
-    transponder = satellite.default_transponder
-    if transponder is None:
-        raise HTTPException(
-            status_code=409, detail=f"satellite {norad_id} has no default transponder"
-        )
-    return service.station.selection_for(satellite, transponder)
+    if transponder is not None:
+        chosen = next((t for t in satellite.transponders if t.uuid == transponder), None)
+        if chosen is None:
+            raise HTTPException(
+                status_code=404, detail=f"satellite {norad_id} has no transponder {transponder!r}"
+            )
+    else:
+        chosen = satellite.default_transponder
+        if chosen is None:
+            raise HTTPException(
+                status_code=409, detail=f"satellite {norad_id} has no default transponder"
+            )
+    return service.station.selection_for(satellite, chosen)

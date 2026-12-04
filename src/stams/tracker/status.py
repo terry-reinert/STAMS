@@ -55,6 +55,9 @@ class TrackStatus(BaseModel):
         f_down_radio: Receive frequency in hertz from the last tuning decision.
         f_up_radio: Transmit frequency in hertz from the last tuning decision.
         retune_count: Radio retunes sent during the pass.
+        cal_down_hz: Downlink calibration offset in hertz of the running radio step; None
+            when the track tunes no radios or none runs.
+        cal_up_hz: Uplink calibration offset in hertz, None under the same conditions.
         tuning: Which links Doppler correction retunes: as set when the running track
             started, else the current setting.
     """
@@ -84,6 +87,8 @@ class TrackStatus(BaseModel):
     f_up_radio: int | None
     retune_count: int
     tuning: TuningMode
+    cal_down_hz: int | None
+    cal_up_hz: int | None
 
 
 class TrackBusy(RuntimeError):  # noqa: N818 - names the condition, like LocationUnset

@@ -4,10 +4,13 @@ import asyncio
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+
+from stams.api.deps import ServiceDep
+from stams.api.events import RECENT_SIZE
 
 _LOG = logging.getLogger("stams.api")
 
@@ -67,6 +70,14 @@ def _queue_pong(queue: asyncio.Queue[dict[str, Any]]) -> None:
         queue.put_nowait({"type": "pong", "time": datetime.now(UTC).isoformat()})
     except asyncio.QueueFull:
         _LOG.warning("dropping pong for a client with a full queue")
+
+
+@router.get("/events/recent")
+async def recent_events(
+    service: ServiceDep, limit: Annotated[int, Query(ge=1, le=RECENT_SIZE)] = 200
+) -> list[dict[str, Any]]:
+    """Return the newest ``limit`` kept events, oldest first; ``track.tick`` is never kept."""
+    return service.events.recent()[-limit:]
 
 
 @router.websocket("/events")

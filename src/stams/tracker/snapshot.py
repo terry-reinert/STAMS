@@ -38,6 +38,7 @@ def snapshot(  # noqa: PLR0913 - keyword-only parts of the snapshot
     transponder = track.transponder if track is not None else None
     radios = step.radios if step is not None else None
     last = step.last if step is not None else None
+    calibration = step.doppler.calibration if step is not None else None
     return TrackStatus(
         state=state,
         norad_id=p.norad_id if p is not None else None,
@@ -64,4 +65,6 @@ def snapshot(  # noqa: PLR0913 - keyword-only parts of the snapshot
         f_up_radio=last.f_up_radio if last is not None else None,
         retune_count=radios.retune_count if radios is not None else 0,
         tuning=tuning,
+        cal_down_hz=calibration.down_hz if calibration is not None else None,
+        cal_up_hz=calibration.up_hz if calibration is not None else None,
     )
