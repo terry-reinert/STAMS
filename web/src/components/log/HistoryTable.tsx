@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/table";
 import { formatDeg, formatUtcDate, formatUtcTime } from "@/lib/format";
 import { reportError } from "@/lib/toast";
-import { useStation } from "@/store";
+import { useTrack } from "@/store";
 
 const UUID_CHARS = 8;
 
@@ -51,9 +51,8 @@ function PassRow({ pass }: { pass: PassRecord }) {
 
 /** The last hundred tracked passes, reloaded when a track finishes. */
 export function HistoryTable() {
-  const { state } = useStation();
-  const [passes, setPasses] = useState<PassRecord[]>([]);
-  const trackState = state.track?.state;
+  const [passes, setPasses] = useState<PassRecord[] | null>(null);
+  const trackState = useTrack()?.state;
   const finished = trackState === "done" || trackState === "aborted";
 
   useEffect(() => {
@@ -78,7 +77,14 @@ export function HistoryTable() {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {passes.map((pass) => (
+          {passes?.length === 0 && (
+            <TableRow>
+              <TableCell colSpan={9} className="text-muted">
+                No passes recorded
+              </TableCell>
+            </TableRow>
+          )}
+          {passes?.map((pass) => (
             <PassRow key={pass.id} pass={pass} />
           ))}
         </TableBody>

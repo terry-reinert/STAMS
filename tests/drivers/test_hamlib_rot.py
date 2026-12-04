@@ -3,6 +3,7 @@
 from importlib.metadata import entry_points
 
 import pytest
+from pydantic import ValidationError
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.hamlib_rot import HamlibRotator, HamlibRotSettings
@@ -81,9 +82,10 @@ async def test_stop_and_park_write_commands(server):
     rotator = make_rotator(server)
     await rotator.connect()
     await rotator.stop()
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert server.received[1:] == [b"+S\n", b"+K\n"]
+    assert target is None
 
 
 @pytest.mark.parametrize("code", [-11, -4])
@@ -92,9 +94,10 @@ async def test_park_unsupported_falls_back_to_home_position(server, code):
     server.replies["P 0.0 0.0"] = "set_pos: 0.0 0.0\nRPRT 0\n"
     rotator = make_rotator(server)
     await rotator.connect()
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert server.received[1:] == [b"+K\n", b"+P 0.0 0.0\n"]
+    assert target == AzEl(azimuth_deg=0, elevation_deg=0)
 
 
 async def test_park_fallback_uses_configured_home(server):
@@ -102,9 +105,10 @@ async def test_park_fallback_uses_configured_home(server):
     server.replies["P 180.0 90.0"] = "set_pos: 180.0 90.0\nRPRT 0\n"
     rotator = make_rotator(server, home_az_deg=180, home_el_deg=90)
     await rotator.connect()
-    await rotator.park()
+    target = await rotator.park()
     await rotator.close()
     assert server.received[1:] == [b"+K\n", b"+P 180.0 90.0\n"]
+    assert target == AzEl(azimuth_deg=180, elevation_deg=90)
     assert rotator.capabilities.has_park
 
 
@@ -192,3 +196,30 @@ async def test_rounding_to_wire_precision_happens_before_range_check(server):
         await rotator.set_position(AzEl(azimuth_deg=359.98, elevation_deg=0))
     await rotator.close()
     assert server.received == [b"+p\n"]
+
+
+@pytest.mark.parametrize(
+    ("field", "overrides"),
+    [
+        ("home_az_deg", {"az_max_deg": 360, "home_az_deg": 360.5}),
+        ("home_az_deg", {"az_min_deg": -180, "home_az_deg": -180.5}),
+        ("home_el_deg", {"el_max_deg": 90, "home_el_deg": 90.5}),
+        ("home_el_deg", {"el_min_deg": 5, "home_el_deg": 0}),
+    ],
+)
+def test_home_outside_limits_is_rejected(field, overrides):
+    with pytest.raises(ValidationError) as info:
+        HamlibRotSettings(**overrides)
+    assert [error["loc"] for error in info.value.errors()] == [(field,)]
+
+
+def test_home_at_the_limits_is_accepted():
+    settings = HamlibRotSettings(
+        az_min_deg=-180,
+        az_max_deg=360,
+        el_min_deg=5,
+        el_max_deg=90,
+        home_az_deg=-180,
+        home_el_deg=90,
+    )
+    assert (settings.home_az_deg, settings.home_el_deg) == (-180, 90)

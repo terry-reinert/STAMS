@@ -98,9 +98,13 @@ class RotatorControl:
         await self._supervisor.call(lambda device: device.stop())
 
     async def park(self) -> None:
-        """Drive the rotator to its home position."""
-        await self._supervisor.call(lambda device: device.park())
-        self.commanded = None
+        """Drive the rotator to its home position.
+
+        ``commanded`` becomes the home in the antenna frame, or None when the driver
+        parks natively without reporting where its home is.
+        """
+        home: AzEl | None = await self._supervisor.call(lambda device: device.park())
+        self.commanded = None if home is None else self._antenna_frame(home)
 
     async def fault(self, reason: str) -> None:
         """Halt the rotator, then fault the device so the supervisor reconnects it.

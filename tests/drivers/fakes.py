@@ -16,6 +16,7 @@ class FakeHamlibDaemon:
         received: Every request line received as raw bytes, newline included.
         silent: When true, requests are read but never answered.
         close_without_rprt: When true, the connection is closed on the first request.
+        close_after_reply: When true, the connection is closed after the first reply.
         stream_junk: When true, endless non-RPRT lines are sent in answer to a request.
         line_ending: Line terminator used in replies.
         accept_any_frequency: When true, an ``F`` request with no entry is answered
@@ -30,6 +31,7 @@ class FakeHamlibDaemon:
         self.received: list[bytes] = []
         self.silent = False
         self.close_without_rprt = False
+        self.close_after_reply = False
         self.stream_junk = False
         self.line_ending = "\n"
         self.accept_any_frequency = False
@@ -68,6 +70,9 @@ class FakeHamlibDaemon:
             reply = self.replies.get(command, unknown)
             writer.write(reply.replace("\n", self.line_ending).encode())
             await writer.drain()
+            if self.close_after_reply:
+                writer.close()
+                return
 
     def _accepts(self, command: str) -> bool:
         return self.accept_any_frequency and command.startswith("F ")

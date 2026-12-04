@@ -62,3 +62,25 @@ it("reloads when the track finishes", async () => {
   );
   await vi.waitFor(() => expect(callsTo(fetchMock, "/api/v1/history?limit=100")).toBe(before + 1));
 });
+
+it("shows an empty-state row when no pass is recorded", async () => {
+  stubSnapshot({ routes: { "/history": [] } });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <HistoryTable />
+    </StationProvider>,
+  );
+  expect(await screen.findByText("No passes recorded")).toBeInTheDocument();
+});
+
+it("shows no empty-state row before the history loads or when passes exist", async () => {
+  stubSnapshot({ routes: { "/history": [pass] } });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <HistoryTable />
+    </StationProvider>,
+  );
+  expect(screen.queryByText("No passes recorded")).not.toBeInTheDocument();
+  await screen.findByText("ISS");
+  expect(screen.queryByText("No passes recorded")).not.toBeInTheDocument();
+});

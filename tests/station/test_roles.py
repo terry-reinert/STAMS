@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from stams.catalog.models import Transponder
@@ -329,7 +331,7 @@ def test_device_named_like_a_role_does_not_collide_with_the_role() -> None:
 
 
 @pytest.mark.parametrize("subject", [{}, {"device": "a", "role": Role.UPLINK}])
-def test_reason_names_exactly_one_of_device_and_role(subject: dict) -> None:
+def test_reason_names_exactly_one_of_device_and_role(subject: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="exactly one"):
         Reason(text="x", **subject)
 

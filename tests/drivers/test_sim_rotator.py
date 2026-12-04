@@ -81,7 +81,7 @@ async def test_sim_rotator_stop_holds_position(rotator, clock):
 async def test_sim_rotator_park_goes_home(rotator, clock):
     await rotator.set_position(AzEl(azimuth_deg=60, elevation_deg=30))
     clock.now += 100
-    await rotator.park()
+    assert await rotator.park() == AzEl(azimuth_deg=0, elevation_deg=0)
     clock.now += 100
     pos = await rotator.get_position()
     assert (pos.azimuth_deg, pos.elevation_deg) == (0, 0)

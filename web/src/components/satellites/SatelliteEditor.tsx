@@ -165,7 +165,14 @@ interface EditorProps {
 }
 
 /** Edit one satellite's tracking settings and transponder overrides, saved together. */
-export function SatelliteEditor({ satellite, onSaved }: EditorProps) {
+export function SatelliteEditor(props: EditorProps) {
+  const { satellite } = props;
+  return (
+    <EditorBody key={`${satellite.norad_id}|${JSON.stringify(satellite.config)}`} {...props} />
+  );
+}
+
+function EditorBody({ satellite, onSaved }: EditorProps) {
   const [draft, setDraft] = useState(() => draftOf(satellite.config));
   const [editing, setEditing] = useState<Transponder | null>(null);
   const [saved, setSaved] = useState(satellite);

@@ -1,9 +1,11 @@
 """Tests for the event hub."""
 
+import asyncio
 import logging
-import time
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -84,6 +86,75 @@ async def test_dropped_event_warning_is_logged_once_until_the_queue_drains(
     assert len(warnings()) == 2
 
 
+def _drain(queue: asyncio.Queue[dict[str, Any]]) -> list[str]:
+    types = []
+    while not queue.empty():
+        types.append(queue.get_nowait()["type"])
+    return types
+
+
+async def test_full_queue_of_ticks_makes_room_for_a_state_event() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "track.tick", "data": {}})
+    hub.publish({"type": "track.state", "data": {}})
+    types = _drain(queue)
+    assert len(types) == QUEUE_SIZE
+    assert types[-1] == "track.state"
+    assert types.count("track.tick") == QUEUE_SIZE - 1
+
+
+async def test_eviction_removes_the_oldest_tick_and_keeps_other_events_in_order() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    hub.publish({"type": "track.alert", "data": {"i": 0}})
+    for i in range(QUEUE_SIZE - 1):
+        hub.publish({"type": "track.tick", "data": {"i": i}})
+    hub.publish({"type": "track.state", "data": {"marker": "state"}})
+    events = [queue.get_nowait() for _ in range(queue.qsize())]
+    ticks = [e["data"]["i"] for e in events if e["type"] == "track.tick"]
+    assert 0 not in ticks
+    assert ticks[0] == 1
+    assert events[0]["type"] == "track.alert"
+    assert events[-1]["data"] == {"marker": "state"}
+
+
+async def test_full_queue_without_ticks_still_drops_the_new_event() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "fill", "data": {}})
+    hub.publish({"type": "track.state", "data": {}})
+    assert _drain(queue) == ["fill"] * QUEUE_SIZE
+
+
+async def test_tick_at_a_full_queue_is_dropped() -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "track.state", "data": {}})
+    hub.publish({"type": "track.tick", "data": {}})
+    assert _drain(queue) == ["track.state"] * QUEUE_SIZE
+
+
+async def test_evicted_ticks_are_counted_in_the_drop_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    hub = EventHub()
+    queue = hub.subscribe()
+    for _ in range(QUEUE_SIZE):
+        hub.publish({"type": "track.tick", "data": {}})
+    with caplog.at_level(logging.INFO, logger="stams.api"):
+        hub.publish({"type": "track.state", "data": {}})
+        hub.publish({"type": "track.state", "data": {}})
+        assert "track.tick" in caplog.text
+        queue.get_nowait()
+        queue.get_nowait()
+        hub.publish({"type": "track.state", "data": {}})
+    assert "resumed delivery after dropping 2 events" in caplog.text
+
+
 SIM_DEVICE = """
 [location]
 name = "Boulder"
@@ -105,7 +176,9 @@ enabled = false
 def test_ws_receives_device_health_event(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
-    with TestClient(create_app(service)) as client:
+    with TestClient(
+        create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+    ) as client:
         assert service.started
         with client.websocket_connect("/api/v1/events") as ws:
             ws.send_text("not json")
@@ -137,7 +210,9 @@ def test_ws_receives_device_health_event(tmp_path: Path) -> None:
 def test_websocket_disconnect_unsubscribes(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
-    with TestClient(create_app(service)) as client:
+    with TestClient(
+        create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+    ) as client:
         with client.websocket_connect("/api/v1/events") as ws:
             ws.send_json({"type": "ping"})
             ws.receive_json()
@@ -150,7 +225,9 @@ def test_ws_binary_frame_is_ignored(tmp_path: Path) -> None:
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
     with (
-        TestClient(create_app(service)) as client,
+        TestClient(
+            create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+        ) as client,
         client.websocket_connect("/api/v1/events") as ws,
     ):
         ws.send_bytes(b"\x00")
@@ -164,25 +241,22 @@ def test_ws_send_failure_ends_stream_cleanly(
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
 
+    send_attempted = threading.Event()
+
     async def failing_send_json(self: WebSocket, data: object, mode: str = "text") -> None:
+        send_attempted.set()
         raise WebSocketDisconnect(1006)
 
     monkeypatch.setattr(WebSocket, "send_json", failing_send_json)
     with (
         caplog.at_level(logging.DEBUG, logger="stams"),
-        TestClient(create_app(service)) as client,
-        client.websocket_connect("/api/v1/events"),
+        TestClient(
+            create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+        ) as client,
     ):
-        for _ in range(50):
-            if service.events._queues:
-                break
-            time.sleep(0.02)
-        assert len(service.events._queues) == 1
-        assert client.patch("/api/v1/settings", json={"tick_rate_hz": 3}).status_code == 200
-        for _ in range(50):
-            if not service.events._queues:
-                break
-            time.sleep(0.02)
+        with client.websocket_connect("/api/v1/events") as ws:
+            ws.send_json({"type": "ping"})
+            assert send_attempted.wait(timeout=5)
         assert len(service.events._queues) == 0
     noisy = [
         r for r in caplog.records if r.name.startswith("stams") and r.levelno >= logging.WARNING
@@ -196,24 +270,22 @@ def test_ws_send_bug_is_logged_at_warning(
     (tmp_path / "stams.toml").write_text(SIM_DEVICE)
     service = Service(tmp_path)
 
+    send_attempted = threading.Event()
+
     async def broken_send_json(self: WebSocket, data: object, mode: str = "text") -> None:
+        send_attempted.set()
         raise RuntimeError("boom")
 
     monkeypatch.setattr(WebSocket, "send_json", broken_send_json)
     with (
         caplog.at_level(logging.DEBUG, logger="stams"),
-        TestClient(create_app(service)) as client,
-        client.websocket_connect("/api/v1/events"),
+        TestClient(
+            create_app(service), base_url="http://localhost", headers={"host": "localhost"}
+        ) as client,
     ):
-        for _ in range(50):
-            if service.events._queues:
-                break
-            time.sleep(0.02)
-        assert client.patch("/api/v1/settings", json={"tick_rate_hz": 3}).status_code == 200
-        for _ in range(50):
-            if not service.events._queues:
-                break
-            time.sleep(0.02)
+        with client.websocket_connect("/api/v1/events") as ws:
+            ws.send_json({"type": "ping"})
+            assert send_attempted.wait(timeout=5)
         assert len(service.events._queues) == 0
     warnings = [
         r for r in caplog.records if r.name.startswith("stams") and r.levelno == logging.WARNING

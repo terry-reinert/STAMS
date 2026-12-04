@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from stams.drivers.errors import CommandRejected
 from stams.drivers.hamlib_client import HamlibClient
@@ -21,8 +21,10 @@ class HamlibRotSettings(BaseModel):
         az_max_deg: Highest azimuth the rotator accepts.
         el_min_deg: Lowest elevation the rotator accepts.
         el_max_deg: Highest elevation the rotator accepts.
-        home_az_deg: Azimuth driven to by ``park`` when the daemon has no park command.
-        home_el_deg: Elevation driven to by ``park`` when the daemon has no park command.
+        home_az_deg: Azimuth driven to by ``park`` when the daemon has no park command,
+            within the azimuth limits. It is in the device frame, without calibration offsets.
+        home_el_deg: Elevation driven to by ``park`` when the daemon has no park command,
+            within the elevation limits. It is in the device frame, without calibration offsets.
     """
 
     host: str = "127.0.0.1"
@@ -34,6 +36,19 @@ class HamlibRotSettings(BaseModel):
     el_max_deg: float = 180
     home_az_deg: float = 0
     home_el_deg: float = 0
+
+    @field_validator("home_az_deg", "home_el_deg")
+    @classmethod
+    def _home_within_limits(cls, value: float, info: ValidationInfo) -> float:
+        axis = "az" if info.field_name == "home_az_deg" else "el"
+        low = info.data.get(f"{axis}_min_deg")
+        high = info.data.get(f"{axis}_max_deg")
+        if low is not None and high is not None and not low <= value <= high:
+            raise ValueError(
+                f"{info.field_name} {value} is outside {axis}_min_deg {low} to "
+                f"{axis}_max_deg {high}"
+            )
+        return value
 
 
 class HamlibRotator:
@@ -133,16 +148,22 @@ class HamlibRotator:
         """Halt movement where the rotator currently points."""
         await self._guarded(lambda: self._client.request("S"))
 
-    async def park(self) -> None:
+    async def park(self) -> AzEl | None:
         """Send the daemon's park command, or move to the home position without one.
 
         A backend with no park function answers ``K`` as unsupported; the rotator is then
         sent to ``home_az_deg``/``home_el_deg``.
+
+        Returns:
+            The home position after a move, or None after the daemon's park command,
+            whose home the daemon does not report.
         """
         try:
             await self._guarded(lambda: self._client.request("K"))
         except NotImplementedError:
             await self.set_position(self._home)
+            return self._home
+        return None
 
     def health(self) -> DeviceHealth:
         """Return the cached connection health."""

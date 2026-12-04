@@ -100,12 +100,31 @@ with a patch that gives all four keys, such as
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `bind` | `"127.0.0.1:8730"` | `HOST:PORT` to listen on. An IPv6 host needs brackets, as in `[::1]:8730`. |
+| `allowed_hosts` | `[]` | Extra hostnames or addresses a request may name in its `Host` header, such as `["station.lan"]`. |
 
 The `--bind` option of `stams serve` overrides this value. The control API has no
 authentication. Binding a non-loopback address, such as `0.0.0.0:8730`, lets anyone
 who can reach that port move the rotator, retune radios, and change settings.
 STAMS prints a warning at startup when you do this. Keep it on loopback and put an
 authenticating proxy or an SSH tunnel in front of it if you need remote access.
+
+Because the API has no authentication, a web page open in your browser could
+otherwise send a request to the station, such as parking the rotator, without any
+preflight. STAMS refuses every request that is not GET, HEAD, or OPTIONS, and every
+WebSocket handshake, with `403` when its `Origin` header names a different host or
+port than its `Host` header. A request with no `Origin` is refused only when
+`Sec-Fetch-Site` is `cross-site`. Clients that send neither header, such as `curl` and
+the `stams` command line, are not affected. A reverse proxy in front of STAMS must pass
+the original `Host` header through, or the browser's own requests will be refused.
+
+A page can also rebind its own domain name to the station's address, which makes its
+`Origin` and `Host` agree and lets it read responses. To stop that, every request and
+WebSocket handshake, `GET` included, is refused with `403` unless the hostname in its
+`Host` header is `localhost`, `127.0.0.1`, `::1`, the host of `bind`, or listed in
+`allowed_hosts`. The port, letter case, and a trailing dot are ignored, and changes to
+`allowed_hosts` apply without a restart. When `bind` is a wildcard such as `0.0.0.0` and
+`allowed_hosts` is empty, any `Host` is accepted and only the `Origin` check applies, so
+that station is exposed to DNS rebinding until you set `allowed_hosts`.
 
 ## `[[devices]]`
 
@@ -254,12 +273,15 @@ Simulated rotator settings:
 | `az_max_deg` | `450` | Highest azimuth accepted |
 | `el_min_deg` | `0` | Lowest elevation accepted |
 | `el_max_deg` | `180` | Highest elevation accepted |
-| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command |
-| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command |
+| `home_az_deg` | `0` | Azimuth that `park` moves to when the daemon has no park command, from `az_min_deg` to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation that `park` moves to when the daemon has no park command, from `el_min_deg` to `el_max_deg` |
 
 `park` sends the daemon's park command. A backend without one, such as the GS-232
 backends, answers that it is unsupported, and the driver moves to `home_az_deg` and
-`home_el_deg` instead.
+`home_el_deg` instead. The home position is in the device frame: it is sent as given,
+without the device's calibration offsets. A home outside the limits is rejected when
+the device is configured, at startup or when settings change, as a field error on the
+home setting.
 
 ```toml
 [[devices]]
@@ -282,8 +304,12 @@ port = 4533
 | `timeout_s` | `0.4` | Timeout for each read, greater than 0 |
 | `az_max_deg` | `450` | `360`, or `450` when overlap is enabled on the controller |
 | `el_max_deg` | `180` | `90` or `180` |
-| `home_az_deg` | `0` | Azimuth that `park` moves to |
-| `home_el_deg` | `0` | Elevation that `park` moves to |
+| `home_az_deg` | `0` | Azimuth that `park` moves to, from 0 to `az_max_deg` |
+| `home_el_deg` | `0` | Elevation that `park` moves to, from 0 to `el_max_deg` |
+
+The home position is in the device frame: it is sent as given, without the device's
+calibration offsets. A home outside the limits is rejected when the device is
+configured, at startup or when settings change, as a field error on the home setting.
 
 ```toml
 [[devices]]
@@ -350,7 +376,7 @@ One table per element or transponder source. A fresh install lists all five.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `name` | required | Source plugin name |
+| `name` | required | Source plugin name; it must be registered in exactly one of the element-source and transponder-source groups |
 | `enabled` | `true` | Whether the source runs |
 | `settings` | `{}` | Source-specific settings table |
 
@@ -374,11 +400,25 @@ See [data-sources.md](data-sources.md) for what each source fetches and how ofte
 | `lead_seconds` | `120` | Greater than 0. How many seconds before AOS the tracker pre-positions the rotator |
 | `park_at_los` | `true` | Whether the tracker parks the rotator at loss of signal |
 
-At loss of signal with `park_at_los` set, the tracker sends one park command. The pass
-is recorded `completed` with reason `parked` as soon as the rotator accepts it; STAMS
-does not follow the readback while the rotator drives home. A rotator that refuses the
-park, for example because its home is outside its limits, still ends the pass
-`completed`, with reason `park refused: <message>`.
+At loss of signal with `park_at_los` set, the tracker sends one park command and stays
+`parking` while the rotator drives home, reading it back every tick. When the driver
+reports its home, as a move to `home_az_deg` and `home_el_deg` does, the readback feeds
+the stall watchdog: the pass is recorded `completed` with reason `parked` once the
+readback is within `stall_deg` of home, and `aborted` with the watchdog's reason if the
+rotator stalls or stops answering on the way. A rotator that refuses the park, for
+example because its home is outside its limits, still ends the pass `completed`, with
+reason `park refused: <message>`.
+
+A native park that does not report its home is verified by motion alone. The pass is
+`parked` once a readback has moved more than `stall_min_motion_deg` from where the park
+started and the readbacks over the following 2 s span less than that on both axes. If no
+readback moves that far within `stall_seconds`, the pass ends `completed` with reason
+`park unverified: no motion in <stall_seconds> s` and a warning in the log. STAMS cannot
+tell a rotator that was already home from a jammed one, so this is not an abort. A
+native park that moves and then jams short of home is still recorded `parked`, because
+motion alone cannot tell that from arriving home. A park that moves to a configured
+home, as `gs232` always does and `hamlib_rot` does when the daemon has no park command,
+is preferred because the tracker can follow it home.
 
 ## `[tracker]`
 
@@ -408,6 +448,14 @@ rotator is parking they answer 409.
 A dial frequency must be greater than 0 and, for a transponder with downlink edges,
 within 50 kHz of them; an offset must be within 50 kHz either way. Anything else
 answers 422 naming the field.
+
+A radio that refuses or fails a command during a pass is logged, reported once per
+pass as a `track.alert` event, and left alone for `radio_retry_seconds`. The pass
+goes on with the other radios. A radio that reconnects during a pass, for example
+after a power cycle, gets its role, mode, and tone commands again before it is next
+tuned. Whatever frequency it comes back on is not taken as a dial turn: it is set
+back to the Doppler-corrected frequency. A failed reconfigure is handled like any
+other radio failure.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

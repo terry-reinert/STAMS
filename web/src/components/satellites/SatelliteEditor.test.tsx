@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
@@ -135,4 +135,77 @@ it("toasts a failure that matches no field", async () => {
   await userEvent.type(await screen.findByLabelText("Priority"), "1");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(error).toHaveBeenCalledWith("no satellite 25544"));
+});
+
+it("disables Save and sends one patch while a save is in flight", async () => {
+  const { fetchMock, onSaved } = mount();
+  let finish: ((response: Response) => void) | null = null;
+  const answer = fetchMock.getMockImplementation() as (...args: unknown[]) => Promise<Response>;
+  fetchMock.mockImplementation((path: string, init?: RequestInit) =>
+    init?.method === "PATCH"
+      ? new Promise<Response>((resolve) => {
+          finish = resolve;
+        })
+      : answer(path, init),
+  );
+  const priority = await screen.findByLabelText("Priority");
+  await userEvent.clear(priority);
+  await userEvent.type(priority, "5");
+  const save = screen.getByRole("button", { name: "Save" });
+  await userEvent.click(save);
+  await waitFor(() => expect(save).toBeDisabled());
+  await userEvent.click(save);
+  expect(bodiesPatched(fetchMock, "/api/v1/satellites/25544")).toHaveLength(1);
+  expect(onSaved).not.toHaveBeenCalled();
+  await act(async () => finish?.(new Response(null, { status: 204 })));
+  await waitFor(() => expect(save).toBeEnabled());
+  expect(onSaved).toHaveBeenCalledTimes(1);
+});
+
+it("sends no override for a transponder applied untouched", async () => {
+  const { fetchMock } = mount();
+  await screen.findByText("FM voice");
+  await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Apply" }));
+  expect(screen.getAllByText("override")).toHaveLength(1);
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(bodiesPatched(fetchMock, "/api/v1/satellites/25544")).toEqual([
+      { transponders: [{ uuid: "u2", callsign: "RS0ISS" }] },
+    ]),
+  );
+});
+
+it("rejects a decimal calibration or retune threshold and sends nothing", async () => {
+  const { fetchMock } = mount();
+  await screen.findByText("FM voice");
+  await userEvent.click(screen.getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+  const dialog = await screen.findByRole("dialog");
+  await userEvent.type(within(dialog).getByLabelText("Downlink calibration (Hz)"), "1.5");
+  await userEvent.type(within(dialog).getByLabelText("Retune threshold (Hz)"), "20.5");
+  await userEvent.click(within(dialog).getByRole("button", { name: "Apply" }));
+  expect(within(dialog).getAllByText("must be a whole number")).toHaveLength(2);
+  expect(screen.getAllByText("override")).toHaveLength(1);
+  expect(bodiesPatched(fetchMock, "/api/v1/satellites/25544")).toEqual([]);
+});
+
+it("resyncs the draft when the saved config changes", async () => {
+  const sat = build();
+  stubSnapshot();
+  const { rerender } = render(
+    <StationProvider connect={fakeConnector().connect}>
+      <SatelliteEditor satellite={sat} onSaved={vi.fn()} />
+    </StationProvider>,
+  );
+  const priority = await screen.findByLabelText("Priority");
+  await userEvent.clear(priority);
+  await userEvent.type(priority, "7");
+  const changed = { ...sat, config: { ...sat.config, priority: 3 } };
+  rerender(
+    <StationProvider connect={fakeConnector().connect}>
+      <SatelliteEditor satellite={changed} onSaved={vi.fn()} />
+    </StationProvider>,
+  );
+  expect(screen.getByLabelText("Priority")).toHaveValue(3);
 });

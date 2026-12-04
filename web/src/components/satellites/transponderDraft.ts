@@ -76,6 +76,14 @@ function parseNumber(text: string): Parsed<number | null> {
   return Number.isFinite(value) ? { value } : { error: "not a number" };
 }
 
+function parseWhole(text: string): Parsed<number | null> {
+  const parsed = parseNumber(text);
+  if ("error" in parsed || parsed.value === null || Number.isInteger(parsed.value)) {
+    return parsed;
+  }
+  return { error: "must be a whole number" };
+}
+
 type NumericKey = {
   [K in keyof TransponderOverride]-?: TransponderOverride[K] extends number | null | undefined
     ? K
@@ -92,9 +100,9 @@ const NUMERIC_FIELDS: {
   { draft: "downlinkLow", key: "downlink_low_hz", parse: parseHz },
   { draft: "downlinkHigh", key: "downlink_high_hz", parse: parseHz },
   { draft: "subtone", key: "subtone_hz", parse: parseNumber },
-  { draft: "calDown", key: "cal_down_hz", parse: parseNumber },
-  { draft: "calUp", key: "cal_up_hz", parse: parseNumber },
-  { draft: "retuneThreshold", key: "retune_threshold_hz", parse: parseNumber },
+  { draft: "calDown", key: "cal_down_hz", parse: parseWhole },
+  { draft: "calUp", key: "cal_up_hz", parse: parseWhole },
+  { draft: "retuneThreshold", key: "retune_threshold_hz", parse: parseWhole },
 ];
 
 export type DraftErrors = Partial<Record<keyof TransponderDraft, string>>;
@@ -132,8 +140,25 @@ function numericEntries(
   return { entries, errors };
 }
 
+function keptFields(
+  base: Transponder,
+  existing: TransponderOverride | undefined,
+  entries: Entries,
+): Record<string, unknown> {
+  const prior = (existing ?? {}) as unknown as Record<string, unknown>;
+  const target: Record<string, unknown> = { uuid: base.uuid };
+  for (const [key, value, original] of entries) {
+    const changed = value !== (original ?? null) && value !== null;
+    if (prior[key] !== undefined || changed) {
+      target[key] = value;
+    }
+  }
+  return target;
+}
+
 /**
- * The override a draft describes, or the errors in it. A field is kept when the draft differs
+ * The override a draft describes, or the errors in it; `null` when nothing differs from the
+ * transponder and no override field was already set. A field is kept when the draft differs
  * from the transponder or the existing override already set it; the calibration and retune
  * fields have no transponder value, so they are kept when filled.
  */
@@ -141,18 +166,14 @@ export function overrideOf(
   base: Transponder,
   existing: TransponderOverride | undefined,
   draft: TransponderDraft,
-): { override: TransponderOverride } | { errors: DraftErrors } {
+): { override: TransponderOverride | null } | { errors: DraftErrors } {
   const numeric = numericEntries(draft, base);
   if (Object.keys(numeric.errors).length > 0) {
     return { errors: numeric.errors };
   }
-  const prior = (existing ?? {}) as unknown as Record<string, unknown>;
-  const target: Record<string, unknown> = { uuid: base.uuid };
-  for (const [key, value, original] of [...textEntries(draft, base), ...numeric.entries]) {
-    const changed = value !== (original ?? null) && value !== null;
-    if (prior[key] !== undefined || changed) {
-      target[key] = value;
-    }
+  const target = keptFields(base, existing, [...textEntries(draft, base), ...numeric.entries]);
+  if (Object.keys(target).length === 1) {
+    return { override: null };
   }
   return { override: target as unknown as TransponderOverride };
 }

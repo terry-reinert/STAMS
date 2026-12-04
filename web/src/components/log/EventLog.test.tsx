@@ -45,3 +45,27 @@ it("merges recent and live events and filters by type", async () => {
   expect(rows).toHaveLength(2);
   expect(within(rows[1] as HTMLElement).getByText("stalled")).toBeTruthy();
 });
+
+it("shows an empty-state row when there are no events", async () => {
+  stubSnapshot({ routes: { "/events/recent": [] } });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <EventLog />
+    </StationProvider>,
+  );
+  expect(await screen.findByText("No events yet")).toBeInTheDocument();
+});
+
+it("names the filtered type when it has no events", async () => {
+  stubSnapshot({ routes: { "/events/recent": recent } });
+  render(
+    <StationProvider connect={fakeConnector().connect}>
+      <EventLog />
+    </StationProvider>,
+  );
+  await screen.findByText("celestrak: 7 records");
+  expect(screen.queryByText("No events yet")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("combobox", { name: "Event type" }));
+  await userEvent.click(await screen.findByRole("option", { name: "device.health" }));
+  expect(screen.getByText("No device.health events yet")).toBeInTheDocument();
+});

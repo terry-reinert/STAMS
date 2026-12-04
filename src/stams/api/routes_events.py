@@ -82,7 +82,11 @@ async def recent_events(
 
 @router.websocket("/events")
 async def events(ws: WebSocket) -> None:
-    """Stream ``{"type", "time", "data"}`` events; send ``{"type": "ping"}`` for a pong."""
+    """Stream ``{"type", "time", "data"}`` events; send ``{"type": "ping"}`` for a pong.
+
+    A client that stops reading loses ``track.tick`` events first, so ``track.state`` and
+    ``track.alert`` still arrive until its queue holds nothing but other events.
+    """
     hub = ws.app.state.service.events
     await ws.accept()
     queue = hub.subscribe()

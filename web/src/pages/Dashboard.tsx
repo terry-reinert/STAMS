@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { ACTIVE_STATES } from "@/api/types";
 import type { Pass, SatelliteOut, TrackStatus } from "@/api/types";
@@ -9,18 +9,22 @@ import { StationPanel } from "@/components/dashboard/StationPanel";
 import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
-import { filterPasses, samePass } from "@/lib/passes";
-import { useStation } from "@/store";
+import { filterPasses, PASS_WINDOW_HOURS, samePass } from "@/lib/passes";
+import { useTrack } from "@/store";
 
 const MIN_ELEVATION_KEY = "stams.minElevation";
 const DEFAULT_MIN_ELEVATION = 10;
+
+function clampElevation(value: number): number {
+  return Math.min(Math.max(Number.isFinite(value) ? value : 0, 0), 90);
+}
 
 function readMinElevation(): number {
   try {
     const stored = localStorage.getItem(MIN_ELEVATION_KEY);
     const value = Number(stored);
     if (stored !== null && stored.trim() !== "" && Number.isFinite(value)) {
-      return value;
+      return clampElevation(value);
     }
   } catch {
     // Storage is blocked; the default applies.
@@ -90,19 +94,27 @@ function showsLive(track: TrackStatus, dismissed: { passId: number | null } | un
 }
 
 export function Dashboard() {
-  const { state } = useStation();
+  const track = useTrack();
   const [minElevation, setMinElevation] = useState(readMinElevation);
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Pass | null>(null);
-  const { passes, error } = usePasses({ hours: 24, minElevation });
+  const { passes, error, loading } = usePasses({ hours: PASS_WINDOW_HOURS, minElevation });
   const satellites = useSatellites();
 
   const shown = filterPasses(passes, { query, minElevation, now: new Date() });
   const selected = shown.find((pass) => samePass(picked, pass)) ?? shown[0] ?? null;
 
+  const pickedGone = picked !== null && !shown.some((pass) => samePass(picked, pass));
+  useEffect(() => {
+    if (pickedGone) {
+      setPicked(null);
+    }
+  }, [pickedGone]);
+
   const changeMinElevation = (value: number) => {
-    setMinElevation(value);
-    saveMinElevation(value);
+    const clamped = clampElevation(value);
+    setMinElevation(clamped);
+    saveMinElevation(clamped);
   };
 
   return (
@@ -111,17 +123,19 @@ export function Dashboard() {
         <PassList
           passes={shown}
           selected={selected}
-          track={state.track}
+          track={track}
           onSelect={setPicked}
           minElevation={minElevation}
           onMinElevation={changeMinElevation}
           query={query}
           onQuery={setQuery}
           satellites={satellites}
+          loading={loading}
+          error={error}
         />
         {error !== null && <p className="text-sm text-fault">{error}</p>}
       </div>
-      <CenterPanel track={state.track} selected={selected} satellites={satellites} />
+      <CenterPanel track={track} selected={selected} satellites={satellites} />
       <StationPanel />
     </div>
   );

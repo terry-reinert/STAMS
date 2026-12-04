@@ -181,6 +181,14 @@ async def test_request_lines_eof_raises_connection_error(server, make_client):
         await client.request_lines("f", 1)
 
 
+async def test_request_lines_peer_closing_after_first_line_is_a_link_fault(server, make_client):
+    server.replies["m"] = "FM\n"
+    server.close_after_reply = True
+    client = await make_client()
+    with pytest.raises(ConnectionError, match="closed before the reply ended"):
+        await client.request_lines("m", 2)
+
+
 async def test_request_lines_before_connect_raises(server):
     client = HamlibClient("rot", "127.0.0.1", server.port, 1.0)
     with pytest.raises(ConnectionError, match="rot: not connected"):

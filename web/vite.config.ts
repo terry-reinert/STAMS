@@ -15,6 +15,7 @@ export default defineConfig({
   },
   server: {
     proxy: {
+      // Leave changeOrigin off: the API refuses requests whose Origin differs from Host.
       "/api": { target: "http://127.0.0.1:8730", ws: true },
     },
   },

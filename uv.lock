@@ -2,13 +2,6 @@ version = 1
 revision = 3
 requires-python = ">=3.14"
 
-[manifest]
-constraints = [
-    { name = "coverage", specifier = "==7.17.5" },
-    { name = "opentelemetry-api", specifier = "==1.45.2" },
-    { name = "platformdirs", specifier = "==4.14.8" },
-]
-
 [[package]]
 name = "aiosqlite"
 version = "0.22.1"

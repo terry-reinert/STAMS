@@ -59,7 +59,6 @@ export function connectEvents(options: ConnectOptions): () => void {
     clearTimeout(silenceTimer);
     silenceTimer = setTimeout(() => {
       current.onclose = null;
-      current.onerror = null;
       current.close();
       dropped();
     }, 2 * pingMs);
@@ -68,6 +67,7 @@ export function connectEvents(options: ConnectOptions): () => void {
   function open(): void {
     const current = new WebSocketImpl(url);
     socket = current;
+    watchSilence(current);
     current.onopen = () => {
       backoff = minBackoffMs;
       onStatus("connected");
@@ -81,7 +81,6 @@ export function connectEvents(options: ConnectOptions): () => void {
         onEvent(event);
       }
     };
-    current.onerror = () => onStatus("disconnected");
     current.onclose = dropped;
   }
 
@@ -93,7 +92,6 @@ export function connectEvents(options: ConnectOptions): () => void {
     clearTimeout(silenceTimer);
     if (socket !== null) {
       socket.onclose = null;
-      socket.onerror = null;
       socket.close();
     }
   };
