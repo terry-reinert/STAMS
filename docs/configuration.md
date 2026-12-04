@@ -388,9 +388,11 @@ A native park that does not report its home is verified by motion alone. The pas
 started and the readbacks over the following 2 s span less than that on both axes. If no
 readback moves that far within `stall_seconds`, the pass ends `completed` with reason
 `park unverified: no motion in <stall_seconds> s` and a warning in the log. STAMS cannot
-tell a rotator that was already home from a jammed one, so this is not an abort. A park
-that moves to a configured home, as `gs232` always does and `hamlib_rot` does when the
-daemon has no park command, is preferred because the tracker can follow it home.
+tell a rotator that was already home from a jammed one, so this is not an abort. A
+native park that moves and then jams short of home is still recorded `parked`, because
+motion alone cannot tell that from arriving home. A park that moves to a configured
+home, as `gs232` always does and `hamlib_rot` does when the daemon has no park command,
+is preferred because the tracker can follow it home.
 
 ## `[tracker]`
 
