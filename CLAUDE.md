@@ -55,6 +55,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`
 - `src/stams/predict/propagate.py` skyfield propagation, look angles with range rate, and the Doppler sign convention
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
+- `src/stams/doppler/frames.py` pure frame arithmetic: `Passband` mapping between uplink and downlink in the satellite frame, Doppler scaling to and from radio frequencies, and `mode_for`
 - `src/stams/tracker/__init__.py` rotator tracking package
 - `src/stams/tracker/path.py` `plan_path` choosing normal, overlap, or flip pointing for a pass
 - `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
