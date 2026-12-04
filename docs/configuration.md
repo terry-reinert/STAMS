@@ -467,7 +467,8 @@ reason `preempted by operator` or `preempted by <satellite>`.
 The scheduler keeps a table of the passes of every enabled satellite over
 `horizon_hours`, with a status for each. It predicts them again every 30 minutes, and
 at once when the catalog, the location, the satellite list, or the `[scheduler]` settings
-change. `stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside
+change. Each satellite is predicted on its own. A satellite whose prediction fails keeps
+its previous passes, and its prediction is tried again after 60 seconds. `stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside
 each pass that is a candidate or skipped. Every change is published as a
 `schedule.updated` event.
 
@@ -487,7 +488,8 @@ Two passes overlap when their spans, each starting `lead_seconds` before AOS, in
 Only one runs. The stronger pass is chosen by, in order: forced before queued, higher
 `priority`, higher peak elevation, earlier AOS, then lower catalog number. The other is
 `skipped` with a reason naming the winner, and is never partly run. Its history row is
-written when its AOS arrives.
+written when its AOS arrives. A skipped pass whose history row cannot be written is logged
+once and written on a later tick, and never delays the start of another pass.
 
 The scheduler starts a pass `lead_seconds` before its AOS. A queued pass waits for a
 running manual track and for a rotator that is still parking. A forced pass stops an
@@ -503,7 +505,8 @@ with reason `preempted by operator`. The web dashboard asks before doing this.
 pass by its AOS. `stams schedule unforce NORAD` withdraws a force; without `--aos` it
 targets the forced pass. The same is `POST /api/v1/schedule/force` with `norad_id`,
 `aos`, and `forced`, which answers 404 for a pass not in the table and 409 for a pass
-that is not trackable, already started, over, or already skipped for good. Forced marks
+that is not trackable, already started, over, or already skipped for good. Like
+`GET /api/v1/schedule`, it answers 409 naming `location` while the location is unset. Forced marks
 are kept in memory only, so a restart clears them.
 
 ## Telemetry
