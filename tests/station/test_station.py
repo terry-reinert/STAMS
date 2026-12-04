@@ -283,3 +283,29 @@ async def test_health_callback_reaches_kept_and_added_devices_once() -> None:
     seen.clear()
     await station.stop()
     assert sorted(seen) == sorted((d.name, "disconnected") for d in grown.devices)
+
+
+def _satellite(overrides: dict[Role, str]) -> Satellite:
+    return Satellite(
+        norad_id=1,
+        name="X",
+        elements=None,
+        transponders=[],
+        config=SatelliteConfig(norad_id=1, device_overrides=overrides),
+    )
+
+
+async def test_station_rotator_for_uses_override_then_preference():
+    settings = make_settings()
+    settings.devices.append(DeviceConfig(name="az2", driver="sim_rotator", roles=[Role.ROTATOR]))
+    settings.roles = RolesConfig(preference={Role.ROTATOR: ["az2"]})
+    station = Station(lambda: settings, RADIOS, ROTATORS)
+    assert station.rotator_for(_satellite({})) == "az2"
+    assert station.rotator_for(_satellite({Role.ROTATOR: "g5500"})) == "g5500"
+
+
+async def test_station_rotator_for_is_none_without_a_rotator():
+    settings = make_settings()
+    settings.devices = settings.devices[:1]
+    station = Station(lambda: settings, RADIOS, ROTATORS)
+    assert station.rotator_for(_satellite({})) is None

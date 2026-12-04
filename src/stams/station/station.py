@@ -7,9 +7,9 @@ from collections.abc import Callable, Mapping
 from stams.catalog.models import Satellite, Transponder
 from stams.config import PttPolicy, Settings, driver_registry_for, validate_drivers
 from stams.drivers.errors import CommandRejected
-from stams.drivers.radio import Mode, RadioCapabilities, Vfo
+from stams.drivers.radio import Mode, RadioCapabilities, Role, Vfo
 from stams.drivers.rotator import AzEl, RotatorCapabilities
-from stams.station.roles import DeviceSummary, Selection, select_devices
+from stams.station.roles import DeviceSummary, Selection, select_devices, select_rotator
 from stams.station.supervisor import DeviceSupervisor, HealthCallback
 
 _log = logging.getLogger("stams.station")
@@ -159,6 +159,14 @@ class Station:
             self._settings().roles.preference,
             transponder,
             satellite.config.device_overrides,
+        )
+
+    def rotator_for(self, satellite: Satellite) -> str | None:
+        """Name the rotator for a satellite: its override, else the preference order."""
+        return select_rotator(
+            self.summaries(),
+            self._settings().roles.preference,
+            satellite.config.device_overrides.get(Role.ROTATOR),
         )
 
     async def set_ptt(self, device: str, on: bool) -> None:

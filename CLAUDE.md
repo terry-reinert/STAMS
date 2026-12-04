@@ -39,9 +39,9 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/sources/amsat.py` AMSAT bare-TLE element source with optional OMM JSON feed, daily downloads
 - `src/stams/sources/je9pel.py` JE9PEL semicolon CSV transponder source with content-derived ids, weekly downloads
 - `src/stams/sources/refresh.py` interval-driven source refresh loop with persisted halt status
-- `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator
+- `src/stams/station/roles.py` band-aware `select_devices` choosing uplink, downlink, followers, rotator, and `select_rotator` for a satellite
 - `src/stams/station/supervisor.py` per-device connection lifecycle, serialized calls, backoff reconnect
-- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator limit check, and `replace_devices` restarting only changed devices
+- `src/stams/station/station.py` `Station` holding all devices, role selection, the PTT policy guard, the manual rotator limit check, `rotator_for` a satellite, and `replace_devices` restarting only changed devices
 - `src/stams/drivers/radio.py` radio types and the `Radio` driver protocol
 - `src/stams/drivers/rotator.py` rotator types and the `Rotator` driver protocol
 - `src/stams/drivers/health.py` device connection state and health snapshot
@@ -50,9 +50,16 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/drivers/hamlib_rot.py` `hamlib_rot` rotator driver over that client
 - `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
 - `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
-- `src/stams/predict/observer.py` ground observer built from a configured location
+- `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`
 - `src/stams/predict/propagate.py` skyfield propagation, look angles with range rate, and the Doppler sign convention
 - `src/stams/predict/passes.py` pass prediction (AOS, peak, LOS) and per-second look angles for one pass
+- `src/stams/tracker/__init__.py` rotator tracking package
+- `src/stams/tracker/path.py` `plan_path` choosing normal, overlap, or flip pointing for a pass
+- `src/stams/tracker/watchdog.py` `StallWatchdog` tripping on no progress or failed readbacks
+- `src/stams/tracker/rotor.py` `RotatorControl` applying calibration offsets, limit clamping, and the deadband
+- `src/stams/tracker/history.py` `PassHistory` recording each tracked pass and its outcome in the `passes` table
+- `src/stams/tracker/status.py` `TrackState`, the published `TrackStatus` snapshot, and `TrackBusy`
+- `src/stams/tracker/tracker.py` `Tracker` state machine: arm, preposition, track, park or hold at LOS, abort on stall; `tick` is the unit of work
 - `src/stams/api/events.py` `EventHub` fanning service events out to subscriber queues
 - `src/stams/api/app.py` `create_app(service)` FastAPI app under `/api/v1`: error mapping, lifespan, static web mount
 - `src/stams/api/deps.py` `get_service` dependency and device lookup returning 404
@@ -63,7 +70,7 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/api/routes_settings.py` settings get and patch routes
 - `src/stams/api/routes_events.py` `WS /events` stream with ping and pong
 - `src/stams/settings_watch.py` settings-file stamps (mtime, size, SHA-256) used to detect external edits, taken from the written bytes after a save
-- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections, `passes` and `LocationUnset`
+- `src/stams/service.py` `Service` composition root: settings, database, catalog, sources, station, observer, `update_settings` and `modify_settings`, the settings-file watcher, selective apply of changed sections, and `passes`
 - `src/stams/cli/client.py` `ApiClient` sync HTTP client and `ApiError`
 - `src/stams/cli/main.py` `stams` typer app: `serve`, `demo`, and HTTP client subcommands
 - `src/stams/cli/server.py` bind parsing, loopback warning, uvicorn launch, and demo settings and seeding

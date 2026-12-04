@@ -29,7 +29,7 @@ from stams.config import (
 from stams.db import open_db
 from stams.drivers.health import DeviceHealth
 from stams.errors import ConfigError
-from stams.predict.observer import Observer
+from stams.predict.observer import LocationUnset, Observer
 from stams.predict.passes import Pass, find_passes
 from stams.settings_watch import UNREADABLE, FileStamp, same_content, stamp_file, stamp_written
 from stams.sources.base import ElementSource, PoliteFetcher, TransponderSource
@@ -51,14 +51,6 @@ _LOG = logging.getLogger("stams.service")
 USER_AGENT = f"stams/{__version__} (+https://github.com/terry-reinert/stams)"
 HTTP_TIMEOUT_S = 30.0
 SETTINGS_POLL_S = 2.0
-
-
-class LocationUnset(RuntimeError):  # noqa: N818 - names the condition, like SourceHalted
-    """Pass prediction was requested before the station location was set."""
-
-    def __init__(self) -> None:
-        """Create the error."""
-        super().__init__("location is not set")
 
 
 def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:

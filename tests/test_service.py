@@ -17,7 +17,8 @@ from stams import service as service_module
 from stams.catalog.omm import parse_omm_csv
 from stams.config import PttPolicy, Settings, default_settings, load_settings
 from stams.errors import ConfigError
-from stams.service import LocationUnset, Service
+from stams.predict.observer import LocationUnset
+from stams.service import Service
 from stams.sources import registry
 from stams.sources.registry import ELEMENT_SOURCES
 

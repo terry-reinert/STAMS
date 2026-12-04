@@ -2,7 +2,13 @@ import pytest
 
 from stams.catalog.models import Transponder
 from stams.drivers.radio import FrequencyRange, Role
-from stams.station.roles import DeviceSummary, Reason, Selection, select_devices
+from stams.station.roles import (
+    DeviceSummary,
+    Reason,
+    Selection,
+    select_devices,
+    select_rotator,
+)
 
 VHF = [FrequencyRange(low_hz=144_000_000, high_hz=148_000_000)]
 UHF = [FrequencyRange(low_hz=430_000_000, high_hz=450_000_000)]
@@ -326,3 +332,16 @@ def test_device_named_like_a_role_does_not_collide_with_the_role() -> None:
 def test_reason_names_exactly_one_of_device_and_role(subject: dict) -> None:
     with pytest.raises(ValueError, match="exactly one"):
         Reason(text="x", **subject)
+
+
+def test_select_rotator_honours_override_then_preference() -> None:
+    devices = [radio("rx", VHF), rotator("a"), rotator("b")]
+    assert select_rotator(devices, {Role.ROTATOR: ["b"]}, "a") == "a"
+    assert select_rotator(devices, {Role.ROTATOR: ["b"]}, None) == "b"
+    assert select_rotator(devices, {}, None) == "a"
+    assert select_rotator([radio("rx", VHF)], {}, None) is None
+
+
+def test_select_rotator_rejects_an_override_that_is_not_a_rotator() -> None:
+    with pytest.raises(ValueError, match="does not hold that role"):
+        select_rotator([radio("rx", VHF), rotator("a")], {}, "rx")

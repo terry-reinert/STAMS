@@ -16,7 +16,8 @@ from stams.api import routes_catalog, routes_events, routes_settings, routes_sou
 from stams.api.schemas import error_responses
 from stams.drivers.errors import CommandRejected
 from stams.errors import ConfigError, FieldError, field_path
-from stams.service import LocationUnset, Service
+from stams.predict.observer import LocationUnset
+from stams.service import Service
 from stams.station.station import PttForbidden
 from stams.station.supervisor import DeviceUnavailable
 
