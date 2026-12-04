@@ -273,7 +273,7 @@ async def test_connect_failures_are_oserror_and_fault(sleeps, port):
 
 
 async def test_late_reply_to_stop_does_not_answer_next_c2(peer, sleeps):
-    peer.replies[b"S\r"] = b"\r"
+    peer.replies[b"S\r"] = b"AZ=001 EL=001\r\n"
     rotator = await connected(peer, sleeps)
     await rotator.stop()
     await peer.wait_for_commands(1)
