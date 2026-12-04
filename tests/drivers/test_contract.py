@@ -8,6 +8,7 @@ import pytest
 from stams.drivers.gs232 import Gs232Rotator, Gs232Settings
 from stams.drivers.hamlib_net import HamlibNetRadio, HamlibNetSettings
 from stams.drivers.hamlib_rot import HamlibRotator, HamlibRotSettings
+from stams.drivers.icom_civ import IcomCivRadio, IcomCivSettings
 from stams.drivers.radio import Radio
 from stams.drivers.rotator import Rotator
 from stams.drivers.sim_radio import SimRadio, SimRadioSettings
@@ -37,6 +38,10 @@ def test_hamlib_rotator_constructor_does_no_io(forbid_io):
 
 def test_hamlib_net_radio_constructor_does_no_io(forbid_io):
     HamlibNetRadio("radio", HamlibNetSettings())
+
+
+def test_icom_civ_radio_constructor_does_no_io(forbid_io):
+    IcomCivRadio("radio", IcomCivSettings(port="/dev/ttyUSB0"))
 
 
 def test_gs232_rotator_constructor_does_no_io(forbid_io):

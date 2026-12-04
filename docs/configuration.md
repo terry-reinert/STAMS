@@ -127,7 +127,8 @@ and each `driver` must be an installed plugin; the server refuses to start other
 
 The bundled drivers are `sim`, available as both a radio and a rotator, `hamlib_net`,
 a radio reached through a Hamlib `rigctld` daemon or an SDR application that answers
-its protocol, `hamlib_rot`, a rotator reached through a Hamlib `rotctld` daemon, and
+its protocol, `icom_civ`, an Icom radio on a CI-V serial port, `hamlib_rot`, a
+rotator reached through a Hamlib `rotctld` daemon, and
 `gs232`, a rotator on a GS-232A or GS-232B serial controller. Run
 `GET /api/v1/schema/drivers` for the settings of every installed driver.
 
@@ -184,6 +185,51 @@ port = 4534
 ```
 
 A downlink receiver that is not the primary downlink is tuned as a follower.
+
+`icom_civ` radio settings:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `port` | required | Serial device path, or a serialx URL such as `socket://host:port` |
+| `baudrate` | `19200` | Serial speed, greater than 0; must match the radio's CI-V baud rate |
+| `model` | `"ic9100"` | `"ic9100"`, `"ic7410"`, or `"generic"` |
+| `address` | unset | CI-V address, `0x01` to `0xDF`; unset means `0x7C` for `ic9100` and `generic`, `0x80` for `ic7410` |
+| `timeout_s` | `0.5` | Time allowed for each reply, greater than 0 |
+| `filter` | `1` | IF filter, `1`, `2`, or `3`, sent with every mode change |
+
+The model sets coverage: `ic9100` covers 1.8 to 54, 144 to 148, and 430 to 450 MHz and
+transmits and receives at once in satellite mode; `ic7410` and `generic` cover 1.8 to
+54 MHz. Narrow it further with `coverage`. See `docs/drivers.md` for the frames each
+call sends.
+
+An IC-9100 holding both roles, receiving on MAIN and transmitting on SUB in satellite
+mode:
+
+```toml
+[[devices]]
+name = "ic9100"
+driver = "icom_civ"
+roles = ["uplink", "downlink"]
+
+[devices.settings]
+port = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_IC-9100_02010101-if00-port0"
+model = "ic9100"
+```
+
+An IC-7410 as the uplink for a 10 m pass, such as a satellite with a 29 MHz uplink,
+with the downlink on another receiver. `coverage` limits it to the 10 m band:
+
+```toml
+[[devices]]
+name = "ic7410"
+driver = "icom_civ"
+roles = ["uplink"]
+coverage = { uplink = [{ low_hz = 28_000_000, high_hz = 29_700_000 }] }
+
+[devices.settings]
+port = "/dev/serial/by-id/usb-Silicon_Labs_CP2102_IC-7410_02010101-if00-port0"
+model = "ic7410"
+```
 
 Simulated rotator settings:
 

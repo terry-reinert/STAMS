@@ -4,7 +4,8 @@ Satellite Tracking and Monitoring Station, a service for amateur radio satellite
 ground stations: pass prediction, rotator tracking of a pass, the satellite catalog,
 device selection, and the HTTP API and command line. Rotators can be driven through a
 Hamlib `rotctld` daemon or a GS-232 serial interface. Radios can be driven through a
-Hamlib `rigctld` daemon, and SDR++, GQRX, and SDRoxide can be tuned as receivers.
+Hamlib `rigctld` daemon or Icom CI-V, and SDR++, GQRX, and SDRoxide can be tuned as
+receivers.
 
 ## What it does today
 
@@ -40,6 +41,8 @@ Hamlib `rigctld` daemon, and SDR++, GQRX, and SDRoxide can be tuned as receivers
   G-5500 with a GS-232B is the reference setup; see `docs/hardware-checklist.md`.
 - Radios: any rig reachable through a Hamlib `rigctld` daemon, with the `hamlib_net`
   driver and the `hamlib` profile. See `docs/drivers.md`.
+- Radios: Icom IC-9100, with satellite mode, and IC-7410 over CI-V, with the `icom_civ`
+  driver. See `docs/drivers.md` and `docs/hardware-checklist.md`.
 - Receivers: SDR++, GQRX, and SDRoxide through their rigctl-compatible servers, with
   the `hamlib_net` driver and the `sdrpp`, `gqrx`, or `sdroxide` profile.
 
@@ -47,7 +50,6 @@ Hamlib `rigctld` daemon, and SDR++, GQRX, and SDRoxide can be tuned as receivers
 
 - Unattended, scheduled passes
 - Telemetry ingest from external decoders
-- Icom radios over CI-V
 - Rotators with an EasyComm interface
 
 ## Quick start

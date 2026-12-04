@@ -70,6 +70,7 @@ stams = "stams.cli.main:app"
 
 [project.entry-points."stams.radios"]
 hamlib_net = "stams.drivers.hamlib_net:HamlibNetRadio"
+icom_civ = "stams.drivers.icom_civ:IcomCivRadio"
 sim = "stams.drivers.sim_radio:SimRadio"
 
 [project.entry-points."stams.rotators"]

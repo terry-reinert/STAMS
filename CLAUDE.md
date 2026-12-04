@@ -51,6 +51,8 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `src/stams/drivers/gs232.py` `gs232` rotator driver for GS-232A/B serial controllers
 - `src/stams/drivers/hamlib_rot.py` `hamlib_rot` rotator driver over that client
 - `src/stams/drivers/hamlib_net.py` `hamlib_net` radio driver over that client, with `hamlib`, `sdrpp`, `gqrx`, and `sdroxide` profiles setting capabilities and commands, and VFO names sent per `\chk_vfo`
+- `src/stams/drivers/civ.py` pure CI-V frame codec: BCD frequencies, `build_frame`, `parse_frames`, the sub-command table, and mode bytes
+- `src/stams/drivers/icom_civ.py` `icom_civ` radio driver over CI-V with `ic9100`, `ic7410`, and `generic` models, IC-9100 satellite mode, and the reply matching that skips echoes and transceive frames
 - `src/stams/drivers/sim_radio.py` in-memory simulated radio with a command log and `turn_dial`
 - `src/stams/drivers/sim_rotator.py` simulated rotator slewing on an injectable clock, with `jam`
 - `src/stams/predict/observer.py` ground observer built from a configured location, and `LocationUnset`
@@ -94,14 +96,14 @@ through `prek` (`prek install`, config in `.pre-commit-config.yaml`).
 - `deploy/stams.service` systemd unit running `stams serve --data-dir /var/lib/stams` as the `stams` user
 - `docs/configuration.md` every `stams.toml` setting and its default
 - `docs/data-sources.md` source URLs, intervals, cache files, attribution, and halt handling
-- `docs/hardware-checklist.md` bench procedure for a G-5500 with a GS-232B
+- `docs/hardware-checklist.md` bench procedures for a G-5500 with a GS-232B and an IC-9100 over CI-V
 - `docs/drivers.md` driver contract for plugin authors: entry points, timeouts, error classes, testing
 
 ## Plugins
 
 Drivers and sources load through entry points declared in `pyproject.toml`. The
 groups are `stams.radios`, `stams.rotators`, `stams.element_sources`,
-`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators, `hamlib_net` for radios, `hamlib_rot` and `gs232` for rotators,
+`stams.transponder_sources`, and `stams.telemetry_sources` (no built-in plugin yet). The built-in plugins are `sim` for radios and rotators, `hamlib_net` and `icom_civ` for radios, `hamlib_rot` and `gs232` for rotators,
 and `amsat`, `celestrak`, `satnogs_tle` for elements and `je9pel`,
 `satnogs_transmitters` for transponders.
 
