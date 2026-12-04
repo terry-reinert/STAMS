@@ -194,7 +194,7 @@ driver = "gs232"
 roles = ["rotator"]
 
 [devices.settings]
-port = "/dev/ttyUSB0"
+port = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A1B2C3-if00-port0"
 variant = "B"
 ```
 

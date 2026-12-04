@@ -36,6 +36,12 @@ function and answer `RPRT -11` or `RPRT -4`. The driver then sends `+P` to
 parking works by one path or the other. A home outside the limits raises
 `CommandRejected` from that fallback.
 
+Set the four limit settings to match the rotator and the daemon's model. The tracker
+plans each pass from them: it chooses an overlap path past north from `az_max_deg` and
+a flip over the top from `el_max_deg`. Limits wider than the rotator really allows make
+the tracker plan a path the daemon or the rotator refuses mid-pass, which aborts the
+pass. Limits narrower than the rotator allows only lose overlap or flip passes.
+
 The daemon ends each reply with `RPRT <code>`. A non-zero code maps as follows.
 
 | `RPRT` code | Raised | Effect on the device |
@@ -63,6 +69,11 @@ raises `OSError`, and a silent controller raises `TimeoutError`.
 | Read position | `C2\r` | Reads through `\n`. A reply that does not parse raises `OSError`. |
 | Stop | `S\r` | No reply is read. |
 
+A controller that stays silent after `W` costs `timeout_s` on every move, because the
+driver waits that long for a reply that never comes. While tracking, that wait is part
+of each tick, so the effective tick rate falls below `tick_rate_hz` when `timeout_s` is
+longer than the tick interval. Keep `timeout_s` short for such a controller.
+
 Each command first drains pending input for up to 5 ms (`DRAIN_TIMEOUT_S`), so a late
 reply to the previous command cannot be misread as the next answer, at the cost of 5 ms
 per command.
@@ -88,6 +99,15 @@ The controller has no park command, so `park()` moves to `home_az_deg` and
 | `el_max_deg` | `180` | `90`, or `180` for a mount that flips over |
 | `home_az_deg` | `0` | Azimuth `park()` moves to |
 | `home_el_deg` | `0` | Elevation `park()` moves to |
+
+Use a stable port path such as `/dev/serial/by-id/usb-...` rather than `/dev/ttyUSB0`.
+USB serial adapters are numbered in the order they are found, so a `ttyUSB` number can
+change after a reboot or a replug and point the driver at another device. The
+`by-id` path names the adapter itself.
+
+The `az_max_deg` and `el_max_deg` settings must match the controller and the mount, for
+the same reason as for `hamlib_rot`: the tracker chooses overlap and flip paths from
+them, and a path beyond what the controller accepts is refused mid-pass.
 
 See `docs/hardware-checklist.md` for the bench procedure on a G-5500 with a GS-232B.
 
