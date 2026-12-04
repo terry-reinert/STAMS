@@ -93,3 +93,21 @@ async def test_history_survives_reopening(tmp_path: Path):
     finally:
         await connection.close()
     assert [r.id for r in records] == [pass_id]
+
+
+async def test_close_open_aborts_only_unfinished_records(db):
+    history = PassHistory(db)
+    done = await history.start(make_pass(), {})
+    open_id = await history.start(make_pass(norad_id=7530), {"rotator": "g5500"})
+    await history.finish(done, "completed", "parked", 3)
+
+    assert await history.close_open("service restarted") == 1
+    assert await history.close_open("service restarted") == 0
+
+    records = {r.id: r for r in await history.recent()}
+    assert (records[open_id].outcome, records[open_id].outcome_reason) == (
+        "aborted",
+        "service restarted",
+    )
+    assert (records[done].outcome, records[done].outcome_reason) == ("completed", "parked")
+    assert records[done].command_count == 3

@@ -263,9 +263,15 @@ class Service:
             _LOG.warning("station location is not set; pass predictions are refused until it is")
 
     async def _start_tracker(self, station: Station) -> None:
-        """Open the pass history on its own connection and build the idle tracker."""
+        """Open the pass history on its own connection and build the idle tracker.
+
+        Records left without an outcome by an earlier run are closed as aborted.
+        """
         self._history_db = await open_db(self._data_dir / "stams.db")
         self._history = PassHistory(self._history_db)
+        closed = await self._history.close_open("service restarted")
+        if closed:
+            _LOG.info("closed pass records left open by a previous run: %d", closed)
         self._tracker = Tracker(
             observer=lambda: self.observer,
             station=station,

@@ -124,6 +124,22 @@ class PassHistory:
         if cursor.rowcount == 0:
             raise KeyError(f"no pass record {pass_id}")
 
+    async def close_open(self, reason: str) -> int:
+        """Mark every record still without an outcome as aborted.
+
+        Args:
+            reason: Recorded as why each of those tracks ended.
+
+        Returns:
+            How many records were closed.
+        """
+        cursor = await self._db.execute(
+            "UPDATE passes SET outcome = 'aborted', outcome_reason = ? WHERE outcome IS NULL",
+            (reason,),
+        )
+        await self._db.commit()
+        return cursor.rowcount
+
     async def recent(self, limit: int = 50) -> list[PassRecord]:
         """Return up to ``limit`` records, the most recently started first."""
         async with self._db.execute(_SELECT_RECENT, (limit,)) as cursor:

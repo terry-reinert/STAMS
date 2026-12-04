@@ -51,6 +51,23 @@ enabled = false
 """
 
 
+OPEN_PASS = Pass(
+    norad_id=25544,
+    name="ISS (ZARYA)",
+    aos=NOW,
+    aos_azimuth_deg=180.0,
+    max_time=NOW + timedelta(minutes=4),
+    max_elevation_deg=20.0,
+    max_azimuth_deg=130.0,
+    los=NOW + timedelta(minutes=9),
+    los_azimuth_deg=70.0,
+    duration_s=540.0,
+    stale=False,
+    trackable=True,
+    transponder_uuid=None,
+)
+
+
 def not_found(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
@@ -722,6 +739,42 @@ async def recorded(data_dir: Path) -> list[PassRecord]:
         return await PassHistory(db).recent()
     finally:
         await db.close()
+
+
+async def test_start_closes_passes_left_open_by_a_previous_run(
+    tmp_path: Path, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = await open_db(tmp_path / "stams.db")
+    try:
+        history = PassHistory(db)
+        finished = await history.start(OPEN_PASS, {})
+        await history.finish(finished, "completed", "parked", 1)
+        left_open = await history.start(OPEN_PASS, {"rotator": "b"})
+    finally:
+        await db.close()
+    service = make_service(tmp_path, client)
+    with caplog.at_level(logging.INFO, logger="stams.service"):
+        await service.start()
+    try:
+        records = {r.id: r for r in await service.history.recent()}
+    finally:
+        await service.stop()
+    assert (records[left_open].outcome, records[left_open].outcome_reason) == (
+        "aborted",
+        "service restarted",
+    )
+    assert records[finished].outcome_reason == "parked"
+    assert "closed pass records left open by a previous run: 1" in caplog.text
+
+
+async def test_start_logs_nothing_when_no_pass_was_left_open(
+    tmp_path: Path, client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = make_service(tmp_path, client)
+    with caplog.at_level(logging.INFO, logger="stams.service"):
+        await service.start()
+    await service.stop()
+    assert "left open" not in caplog.text
 
 
 async def test_track_status_is_idle_before_any_track(two_devices: Service) -> None:

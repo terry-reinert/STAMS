@@ -18,7 +18,8 @@ control of real radios comes later.
 - Tracks a pass with the satellite's rotator: `stams track` pre-positions the rotator
   before AOS, follows the satellite, parks or holds at LOS, and stops on a stall.
   `stams status` shows the track and `stams history` lists past passes and how each
-  one ended.
+  one ended. A pass still open when the service stopped is recorded as aborted with
+  reason `service restarted` at the next start.
 - Chooses which radio takes the uplink and which takes the downlink for a transponder,
   from each device's frequency coverage and your preference order.
 - Serves an HTTP API with a WebSocket stream of live events, and a `stams` command
