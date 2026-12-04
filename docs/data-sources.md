@@ -108,6 +108,11 @@ stams sources status
 stams sources clear celestrak
 ```
 
+Each status lists the source's name, last success, last attempt, last error, halt flag,
+message, and `interval_s`, the seconds between its fetches. The interval comes from the
+configured source, so a status whose source is no longer configured reports `null`. A
+configured source that has never run is listed with a blank status and its interval.
+
 The same operations are `GET /api/v1/sources` and
 `POST /api/v1/sources/{name}/clear`. Clearing a halt does not bypass the cache, so
 a source whose cache file is still fresh does not contact the server again.

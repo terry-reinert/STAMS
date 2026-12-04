@@ -6,7 +6,6 @@ import type { Role, SatelliteOut, Transponder, TransponderOverride } from "@/api
 import { ROLES } from "@/api/types";
 import {
   changesOf,
-  configOf,
   DEFAULT_CHOICE,
   draftOf,
   NO_DEFAULT_TRANSPONDER,
@@ -144,12 +143,12 @@ function useSave(
     }
     setBusy(true);
     try {
-      const reply = await patch<SatelliteOut | undefined>(
+      const reply = await patch<SatelliteOut>(
         `/satellites/${satellite.norad_id}`,
         changesOf(satellite.config, draft),
       );
       toast.success("saved");
-      onSaved(reply ?? { ...satellite, config: configOf(satellite.config, draft) });
+      onSaved(reply);
     } catch (err) {
       setErrors(reportUnplaced(err, draft));
     } finally {
@@ -198,7 +197,7 @@ function EditorBody({ satellite, onSaved }: EditorProps) {
       <h2 className="label">
         {satellite.name} <span className="num text-muted">{satellite.norad_id}</span>
       </h2>
-      <Scalars draft={draft} errors={errors} satellite={satellite} update={update} />
+      <Scalars draft={draft} errors={errors} satellite={saved} update={update} />
       <DeviceOverrides draft={draft} onChange={(devices) => update({ devices })} />
       <TransponderList
         transponders={saved.transponders}

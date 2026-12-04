@@ -54,7 +54,15 @@ export function rotator(name: string, state: DeviceState): DeviceOut {
 }
 
 export function source(name: string): SourceStatus {
-  return { name, last_ok: null, last_attempt: null, last_error: null, halted: false, message: "" };
+  return {
+    name,
+    last_ok: null,
+    last_attempt: null,
+    last_error: null,
+    halted: false,
+    message: "",
+    interval_s: 7200,
+  };
 }
 
 export function track(state: TrackState): TrackStatus {

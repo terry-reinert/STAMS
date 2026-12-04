@@ -14,7 +14,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useSettingsPatch } from "@/hooks/useSettingsPatch";
-import { formatAge } from "@/lib/format";
+import { formatAge, formatDuration } from "@/lib/format";
 import { reportError } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useStation } from "@/store";
@@ -60,6 +60,9 @@ function SourceRow({ config, status, locked, onToggle, onEdit }: RowProps) {
           onCheckedChange={onToggle}
         />
       </TableCell>
+      <TableCell className="num text-muted">
+        {status?.interval_s == null ? "-" : formatDuration(status.interval_s)}
+      </TableCell>
       <TableCell className={cn("text-muted", status?.halted === true && "text-fault")}>
         {statusText(status)}
       </TableCell>
@@ -104,6 +107,7 @@ export function SourcesTable() {
           <TableRow>
             <TableHead>Name</TableHead>
             <TableHead>Enabled</TableHead>
+            <TableHead>Interval</TableHead>
             <TableHead>Status</TableHead>
             <TableHead />
           </TableRow>

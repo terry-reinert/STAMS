@@ -73,7 +73,7 @@ it("shows how long ago a source last succeeded", async () => {
   const lastOk = new Date(Date.now() - 3 * 3600_000).toISOString();
   mount({ sources: [{ ...source("celestrak"), last_ok: lastOk }, source("amsat")] });
   expect(await rowOf("celestrak")).toHaveTextContent("ok 3h ago");
-  expect(await rowOf("amsat")).toHaveTextContent("ok never");
+  expect(await rowOf("amsat")).toHaveTextContent("never run");
 });
 
 it("shows a source error and a halted source with its message", async () => {

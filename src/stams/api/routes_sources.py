@@ -25,7 +25,7 @@ def _schemas(group: str) -> dict[str, Any]:
 
 
 async def _status_of(service: Service, name: str) -> SourceStatus:
-    for status in await service.store.source_statuses():
+    for status in await service.refresh.statuses():
         if status.name == name:
             return status
     raise HTTPException(status_code=404, detail=f"no status recorded for source {name!r}")
@@ -33,8 +33,8 @@ async def _status_of(service: Service, name: str) -> SourceStatus:
 
 @router.get("/sources")
 async def list_sources(service: ServiceDep) -> list[SourceStatus]:
-    """List the recorded status of every source that has run."""
-    return await service.store.source_statuses()
+    """List the recorded status of every source that has run, with its fetch interval."""
+    return await service.refresh.statuses()
 
 
 @router.post("/sources/{name}/refresh", responses=error_responses(404))

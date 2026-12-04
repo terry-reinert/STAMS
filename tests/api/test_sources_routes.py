@@ -19,12 +19,14 @@ async def test_sources_lists_statuses(api: httpx.AsyncClient) -> None:
     await api.post("/sources/celestrak/refresh")
     statuses = (await api.get("/sources")).json()
     assert [s["name"] for s in statuses] == ["celestrak"]
+    assert statuses[0]["interval_s"] == 7200
 
 
 async def test_source_refresh_runs_now_and_reports_halt(api: httpx.AsyncClient) -> None:
     response = await api.post("/sources/celestrak/refresh")
     assert response.status_code == 200
     assert response.json()["halted"] is True
+    assert response.json()["interval_s"] == 7200
 
 
 async def test_source_clear_resets_halt(api: httpx.AsyncClient) -> None:
@@ -68,3 +70,10 @@ async def test_static_files_served_at_root_when_web_build_exists(
     async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
         assert "<h1>stams</h1>" in (await client.get("/")).text
         assert (await client.get("/api/v1/sources")).status_code == 200
+
+
+async def test_sources_lists_the_configured_source_with_its_interval(
+    api: httpx.AsyncClient,
+) -> None:
+    [status] = (await api.get("/sources")).json()
+    assert (status["name"], status["interval_s"]) == ("celestrak", 7200)

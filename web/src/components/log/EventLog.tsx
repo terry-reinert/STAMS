@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/table";
 import { describeEvent } from "@/lib/events";
 import { formatUtcTime } from "@/lib/format";
-import { mergeEvents } from "@/lib/log";
+import { eventKey, mergeEvents } from "@/lib/log";
 import { reportError } from "@/lib/toast";
 import { useStation } from "@/store";
 
@@ -67,7 +67,7 @@ export function EventLog() {
             </TableRow>
           )}
           {events.map((event) => (
-            <TableRow key={`${event.time}${event.type}${JSON.stringify(event.data)}`}>
+            <TableRow key={eventKey(event)}>
               <TableCell className="num text-muted">{formatUtcTime(event.time)}</TableCell>
               <TableCell>
                 <Badge variant="outline">{event.type}</Badge>

@@ -25,6 +25,12 @@ class EmptyFetch(Exception):  # noqa: N818 - names the condition, like SourceHal
     """A fetch succeeded but produced no records, so nothing stored is replaced."""
 
 
+def _blank_status(name: str) -> SourceStatus:
+    return SourceStatus(
+        name=name, last_ok=None, last_attempt=None, last_error=None, halted=False, message=""
+    )
+
+
 class RefreshLoop:
     """Runs each source on its interval and records the outcome in the store."""
 
@@ -64,19 +70,26 @@ class RefreshLoop:
 
     async def _status(self, name: str) -> SourceStatus:
         statuses = await self._load()
-        return statuses.get(
-            name,
-            SourceStatus(
-                name=name,
-                last_ok=None,
-                last_attempt=None,
-                last_error=None,
-                halted=False,
-                message="",
-            ),
-        )
+        return statuses.get(name, _blank_status(name))
+
+    def _with_interval(self, status: SourceStatus) -> SourceStatus:
+        source = next((s for s in self._sources if s.name == status.name), None)
+        seconds = None if source is None else int(source.interval.total_seconds())
+        return status.model_copy(update={"interval_s": seconds})
+
+    async def statuses(self) -> list[SourceStatus]:
+        """Return a status for every recorded or configured source, ordered by name.
+
+        A configured source that has never run gets a blank status. Each status carries
+        its source's interval, or None when no configured source has the name.
+        """
+        by_name = {status.name: status for status in await self._store.source_statuses()}
+        for source in self._sources:
+            by_name.setdefault(source.name, _blank_status(source.name))
+        return [self._with_interval(by_name[name]) for name in sorted(by_name)]
 
     async def _save(self, status: SourceStatus, stored: int = 0) -> None:
+        status = self._with_interval(status)
         statuses = await self._load()
         await self._store.set_source_status(status)
         statuses[status.name] = status

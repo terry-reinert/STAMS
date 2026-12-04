@@ -460,7 +460,7 @@ async def test_failed_status_write_leaves_cache_unchanged(
     cached = await loop._status("a")
     assert cached.last_attempt == T0
     assert cached.last_ok is None
-    assert cached == await status_of(store, "a")
+    assert cached == (await status_of(store, "a")).model_copy(update={"interval_s": 7200})
 
 
 async def test_empty_fetch_message_includes_skipped_count(
@@ -471,3 +471,37 @@ async def test_empty_fetch_message_includes_skipped_count(
     loop = make_loop([source], store, fetcher)
     await loop.refresh_now("a")
     assert (await status_of(store, "a")).message == "empty: fetch returned no records; 1 skipped"
+
+
+async def test_status_carries_the_source_interval_in_seconds(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    seen: list[SourceStatus] = []
+    source = FakeElementSource("el", interval=timedelta(hours=2))
+    loop = RefreshLoop(
+        [source],  # ty: ignore[invalid-argument-type]  # fake source
+        store,
+        fetcher,
+        now=lambda: T0,
+        on_status=lambda status, _: seen.append(status),
+    )
+    await loop.run_once(T0)
+    assert {status.interval_s for status in seen} == {7200}
+    assert [(s.name, s.interval_s) for s in await loop.statuses()] == [("el", 7200)]
+
+
+async def test_statuses_include_a_configured_source_that_never_ran(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    loop = make_loop([FakeElementSource("el", interval=timedelta(hours=3))], store, fetcher)
+    [status] = await loop.statuses()
+    assert (status.name, status.interval_s, status.last_attempt) == ("el", 10800, None)
+
+
+async def test_statuses_report_no_interval_for_a_source_no_longer_configured(
+    store: CatalogStore, fetcher: PoliteFetcher
+) -> None:
+    await make_loop([FakeElementSource("old")], store, fetcher).run_once(T0)
+    assert [(s.name, s.interval_s) for s in await make_loop([], store, fetcher).statuses()] == [
+        ("old", None)
+    ]

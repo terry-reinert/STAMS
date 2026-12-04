@@ -21,6 +21,21 @@ interface Draft {
   horizon: string;
 }
 
+/** The settings path each draft field edits; an error on any of these shows next to its field. */
+const FIELD_PATHS = {
+  bind: "server.bind",
+  tickRate: "tick_rate_hz",
+  tuning: "doppler.tuning",
+  masterDial: "doppler.master_dial",
+  horizon: "scheduler.horizon_hours",
+} as const satisfies Record<keyof Draft, string>;
+
+const RENDERED_PATHS: ReadonlySet<string> = new Set(Object.values(FIELD_PATHS));
+
+function renderedKey(field: string): string | undefined {
+  return RENDERED_PATHS.has(field) ? field : undefined;
+}
+
 function draftOf(settings: Settings): Draft {
   return {
     bind: settings.server.bind,
@@ -54,18 +69,6 @@ function changesOf(settings: Settings, draft: Draft): Record<string, unknown> {
     changes["scheduler"] = { horizon_hours: Number(draft.horizon) };
   }
   return changes;
-}
-
-const RENDERED_FIELDS = new Set([
-  "server.bind",
-  "tick_rate_hz",
-  "doppler.tuning",
-  "doppler.master_dial",
-  "scheduler.horizon_hours",
-]);
-
-function renderedKey(field: string): string | undefined {
-  return RENDERED_FIELDS.has(field) ? field : undefined;
 }
 
 function blank(draft: Draft): boolean {
@@ -115,7 +118,7 @@ function ServerFields({ settings }: { settings: Settings }) {
         label="Bind address"
         value={draft.bind}
         note={BIND_NOTE}
-        error={errors["server.bind"]}
+        error={errors[FIELD_PATHS.bind]}
         onChange={(bind) => set({ bind })}
       />
       <TextField
@@ -123,7 +126,7 @@ function ServerFields({ settings }: { settings: Settings }) {
         numeric
         label="Tick rate (Hz)"
         value={draft.tickRate}
-        error={errors["tick_rate_hz"]}
+        error={errors[FIELD_PATHS.tickRate]}
         onChange={(tickRate) => set({ tickRate })}
       />
       <div className="flex flex-col gap-1">
@@ -133,10 +136,10 @@ function ServerFields({ settings }: { settings: Settings }) {
           label="Tuning"
           value={draft.tuning}
           options={TUNING_MODES}
-          describedBy={errors["doppler.tuning"] === undefined ? undefined : "server-tuning-error"}
+          describedBy={errors[FIELD_PATHS.tuning] === undefined ? undefined : "server-tuning-error"}
           onChange={(tuning) => set({ tuning: tuning as TuningMode })}
         />
-        <FieldError id="server-tuning-error" message={errors["doppler.tuning"]} />
+        <FieldError id="server-tuning-error" message={errors[FIELD_PATHS.tuning]} />
       </div>
       <div className="flex flex-col gap-1">
         <Label htmlFor="server-master-dial">Master dial</Label>
@@ -146,18 +149,18 @@ function ServerFields({ settings }: { settings: Settings }) {
           value={draft.masterDial}
           options={MASTER_DIALS}
           describedBy={
-            errors["doppler.master_dial"] === undefined ? undefined : "server-master-dial-error"
+            errors[FIELD_PATHS.masterDial] === undefined ? undefined : "server-master-dial-error"
           }
           onChange={(masterDial) => set({ masterDial: masterDial as MasterDial })}
         />
-        <FieldError id="server-master-dial-error" message={errors["doppler.master_dial"]} />
+        <FieldError id="server-master-dial-error" message={errors[FIELD_PATHS.masterDial]} />
       </div>
       <TextField
         id="server-horizon"
         numeric
         label="Scheduler horizon (hours)"
         value={draft.horizon}
-        error={errors["scheduler.horizon_hours"]}
+        error={errors[FIELD_PATHS.horizon]}
         onChange={(horizon) => set({ horizon })}
       />
       <Button
