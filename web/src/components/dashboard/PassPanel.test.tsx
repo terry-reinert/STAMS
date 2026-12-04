@@ -120,5 +120,9 @@ it("toasts the detail of a refused start and re-enables the button", async () =>
 it("pre-positions the rotator", async () => {
   const fetchMock = mount();
   await userEvent.click(await screen.findByRole("button", { name: "Pre-position" }));
-  await waitFor(() => expect(bodiesPosted(fetchMock, "/api/v1/track/preposition")).toHaveLength(1));
+  await waitFor(() =>
+    expect(bodiesPosted(fetchMock, "/api/v1/track/preposition")).toEqual([
+      { norad_id: 25544, aos: AOS },
+    ]),
+  );
 });

@@ -150,7 +150,7 @@ function Actions({ pass, transponder }: { pass: Pass; transponder: string | null
     });
   const preposition = () =>
     run(async () => {
-      await post("/track/preposition", body);
+      await post("/track/preposition", { norad_id: pass.norad_id, aos: pass.aos });
       toast.success("Rotator pre-positioned");
     });
 

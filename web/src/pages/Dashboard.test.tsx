@@ -31,6 +31,7 @@ const ao91 = pass(43770, "AO-91", iso(1200_000), iso(1800_000));
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -83,6 +84,25 @@ it("falls back to 10 for an unusable stored minimum", async () => {
   mount();
   await screen.findAllByRole("option");
   expect(screen.getByLabelText("Minimum elevation")).toHaveValue(10);
+});
+
+it("uses the default minimum when storage cannot be read", async () => {
+  vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+    throw new DOMException("blocked", "SecurityError");
+  });
+  mount();
+  await screen.findAllByRole("option");
+  expect(screen.getByLabelText("Minimum elevation")).toHaveValue(10);
+});
+
+it("keeps the typed minimum when storage cannot be written", async () => {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
+  mount();
+  await screen.findAllByRole("option");
+  await userEvent.type(screen.getByLabelText("Minimum elevation"), "5");
+  expect(screen.getByLabelText("Minimum elevation")).toHaveValue(105);
 });
 
 it("shows the live panel while a track is active", async () => {

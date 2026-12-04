@@ -14,11 +14,24 @@ const MIN_ELEVATION_KEY = "stams.minElevation";
 const DEFAULT_MIN_ELEVATION = 10;
 
 function readMinElevation(): number {
-  const stored = localStorage.getItem(MIN_ELEVATION_KEY);
-  const value = Number(stored);
-  return stored !== null && stored.trim() !== "" && Number.isFinite(value)
-    ? value
-    : DEFAULT_MIN_ELEVATION;
+  try {
+    const stored = localStorage.getItem(MIN_ELEVATION_KEY);
+    const value = Number(stored);
+    if (stored !== null && stored.trim() !== "" && Number.isFinite(value)) {
+      return value;
+    }
+  } catch {
+    // Storage is blocked; the default applies.
+  }
+  return DEFAULT_MIN_ELEVATION;
+}
+
+function saveMinElevation(value: number): void {
+  try {
+    localStorage.setItem(MIN_ELEVATION_KEY, String(value));
+  } catch {
+    // The value still applies for this session.
+  }
 }
 
 function LivePanel({ track }: { track: TrackStatus }) {
@@ -43,8 +56,8 @@ export function Dashboard() {
   const tracking = state.track !== null && ACTIVE_STATES.has(state.track.state);
 
   const changeMinElevation = (value: number) => {
-    localStorage.setItem(MIN_ELEVATION_KEY, String(value));
     setMinElevation(value);
+    saveMinElevation(value);
   };
 
   return (
