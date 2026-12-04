@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import logging
 import re
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint
@@ -1741,11 +1742,23 @@ async def test_invalid_decoder_settings_are_refused_before_saving(with_decoders:
 async def test_retest_decoder_reconnects(with_decoders: Service) -> None:
     service = with_decoders
     health = await service.retest_decoder("d1")
-    assert health.state.value in {"connecting", "connected"}
+    assert health.state.value == "connected"
     off = await service.retest_decoder("off")
     assert (off.state.value, off.message) == ("disconnected", "disabled")
     with pytest.raises(KeyError):
         await service.retest_decoder("nope")
+
+
+async def test_retest_decoder_reports_a_failed_connect(with_decoders: Service) -> None:
+    service = with_decoders
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    refused = {"name": "kiss", "driver": "kiss_tcp", "settings": {"port": port}}
+    await service.update_settings({"decoders": [refused]})
+    health = await service.retest_decoder("kiss")
+    assert health.state.value == "faulted"
+    assert health.message
 
 
 async def test_stop_stops_decoders(tmp_path: Path, client: httpx.AsyncClient) -> None:

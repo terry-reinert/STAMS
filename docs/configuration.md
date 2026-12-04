@@ -513,8 +513,9 @@ at any other time is stored without a pass.
 
 Two events carry telemetry. `telemetry.frame` is published for every stored frame with
 the stored record, and is not kept in `GET /api/v1/events/recent`. `decoder.health` is
-published with the decoder's `name`, connection state, message, and a count of frames
-received since it last started, whenever either changes.
+published with the decoder's `name`, connection state, and message whenever the state
+changes. The count of frames received since the decoder last started is shown by
+`GET /api/v1/decoders` and sent with no event.
 
 ## `[tracker]`
 

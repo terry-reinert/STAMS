@@ -769,7 +769,7 @@ class Service:
             name: Configured decoder name.
 
         Returns:
-            The decoder's health right after it was restarted.
+            The decoder's health once its first connect attempt has settled.
 
         Raises:
             KeyError: No decoder has that name.

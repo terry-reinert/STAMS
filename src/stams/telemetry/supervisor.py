@@ -56,6 +56,7 @@ class DecoderSupervisor:
         self._sleep = sleep
         self._callbacks: list[HealthCallback] = []
         self._task: asyncio.Task[None] | None = None
+        self._settled = asyncio.Event()
         self._frames = 0
         self._health = DeviceHealth(state=DeviceState.DISCONNECTED)
 
@@ -92,6 +93,7 @@ class DecoderSupervisor:
         if self._task is not None and not self._task.done():
             return
         self._frames = 0
+        self._settled = asyncio.Event()
         self._set_state(DeviceState.CONNECTING)
         self._task = asyncio.create_task(self._run(on_frame))
 
@@ -107,9 +109,14 @@ class DecoderSupervisor:
         self._set_state(DeviceState.DISCONNECTED)
 
     async def restart(self, on_frame: FrameCallback) -> None:
-        """Stop the decoder and start it again."""
+        """Stop the decoder, start it again, and wait for its first connect attempt.
+
+        Returns once the attempt has ended connected or faulted; a faulted decoder keeps
+        retrying in the background.
+        """
         await self.stop()
         self.start(on_frame)
+        await self._settled.wait()
 
     async def _close(self) -> None:
         try:
@@ -141,11 +148,13 @@ class DecoderSupervisor:
                 await self.source.connect()
             except Exception as err:
                 self._set_state(DeviceState.FAULTED, str(err) or type(err).__name__)
+                self._settled.set()
                 delay = self._backoff_s[min(attempt, len(self._backoff_s) - 1)]
                 attempt += 1
                 await self._sleep(delay)
                 continue
             self._set_state(DeviceState.CONNECTED, last_value=self._last_value())
+            self._settled.set()
             return
 
     def _last_value(self) -> str | None:
@@ -155,7 +164,7 @@ class DecoderSupervisor:
         while True:
             frame = await self.source.read()
             self._frames += 1
-            self._set_state(DeviceState.CONNECTED, last_value=self._last_value())
+            self._health = self._health.model_copy(update={"last_value": self._last_value()})
             try:
                 await on_frame(self.name, frame)
             except Exception:

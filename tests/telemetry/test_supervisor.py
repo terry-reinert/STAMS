@@ -153,6 +153,41 @@ async def test_supervisor_counts_frames_in_last_value() -> None:
         await sup.stop()
 
 
+async def test_a_frame_updates_last_value_without_a_health_callback() -> None:
+    sup = make([b"a", b"b"])
+    rec = Recorder()
+    sup.on_health(rec.on_health)
+    sup.start(rec.on_frame)
+    try:
+        await wait_for(lambda: sup.health.last_value == "2 frames")
+        assert rec.states == [DeviceState.CONNECTING, DeviceState.CONNECTED]
+    finally:
+        await sup.stop()
+
+
+async def test_restart_waits_for_a_successful_first_connect() -> None:
+    sup = make()
+    rec = Recorder()
+    await sup.restart(rec.on_frame)
+    try:
+        assert sup.health.state is DeviceState.CONNECTED
+    finally:
+        await sup.stop()
+
+
+async def test_restart_reports_a_faulted_first_connect() -> None:
+    async def never(delay: float) -> None:
+        await asyncio.Event().wait()
+
+    sup = make(failures=1, sleep=never)
+    rec = Recorder()
+    await sup.restart(rec.on_frame)
+    try:
+        assert (sup.health.state, sup.health.message) == (DeviceState.FAULTED, "link down")
+    finally:
+        await sup.stop()
+
+
 async def test_supervisor_keeps_reading_when_the_callback_raises(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -214,7 +249,7 @@ async def test_supervisor_restart_reconnects() -> None:
     await wait_for(lambda: sup.health.state is DeviceState.CONNECTED)
     await sup.restart(rec.on_frame)
     try:
-        await wait_for(lambda: sup.health.state is DeviceState.CONNECTED)
+        assert sup.health.state is DeviceState.CONNECTED
         assert source_of(sup).connects == 2
     finally:
         await sup.stop()
