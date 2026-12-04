@@ -19,6 +19,10 @@ ROT = """
 name = "rot"
 driver = "sim"
 roles = ["rotator"]
+
+[[sources]]
+name = "celestrak"
+enabled = false
 """
 REBOUND = {"Origin": "http://evil.example:8730", "Host": "evil.example:8730"}
 
