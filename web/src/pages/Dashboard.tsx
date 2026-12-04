@@ -6,6 +6,7 @@ import { LivePanel } from "@/components/dashboard/LivePanel";
 import { PassList } from "@/components/dashboard/PassList";
 import { PassPanel } from "@/components/dashboard/PassPanel";
 import { StationPanel } from "@/components/dashboard/StationPanel";
+import { TelemetryFeed } from "@/components/dashboard/TelemetryFeed";
 import { usePassPath } from "@/hooks/usePassPath";
 import { usePasses } from "@/hooks/usePasses";
 import { useSatellites } from "@/hooks/useSatellites";
@@ -186,6 +187,9 @@ export function Dashboard() {
         satellites={satellites}
       />
       <StationPanel />
+      <div className="col-span-3">
+        <TelemetryFeed />
+      </div>
     </div>
   );
 }

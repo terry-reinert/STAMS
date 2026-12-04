@@ -172,6 +172,29 @@ export interface DeviceHealth {
   last_value: string | null;
 }
 
+export interface DecoderConfig {
+  name: string;
+  driver: string;
+  enabled: boolean;
+  settings: Record<string, unknown>;
+}
+
+export interface DecoderOut {
+  config: DecoderConfig;
+  health: DeviceHealth;
+}
+
+export interface TelemetryRecord {
+  id: number;
+  pass_id: number | null;
+  norad_id: number | null;
+  source: string;
+  received_at: string;
+  raw_hex: string;
+  length: number;
+  decoded: null;
+}
+
 export interface RadioCapabilities {
   full_duplex: boolean;
   sat_mode: boolean;
@@ -287,6 +310,7 @@ export interface Settings {
   roles: RolesConfig;
   satellites: SatelliteConfig[];
   sources: SourceConfig[];
+  decoders: DecoderConfig[];
   scheduler: SchedulerConfig;
   tracker: TrackerConfig;
   doppler: DopplerConfig;

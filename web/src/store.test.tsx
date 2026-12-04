@@ -4,7 +4,15 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { StationEvent } from "@/api/types";
 import { StationProvider, useStation, useTrack } from "@/store";
-import { callsTo, device, fakeConnector, settings, stubSnapshot, track } from "@/test/fixtures";
+import {
+  callsTo,
+  decoder,
+  device,
+  fakeConnector,
+  settings,
+  stubSnapshot,
+  track,
+} from "@/test/fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -17,6 +25,7 @@ function Probe() {
     <div>
       <span data-testid="count">{Object.keys(state.devices).length}</span>
       <span data-testid="rig">{state.devices["rig"]?.health.state ?? "none"}</span>
+      <span data-testid="decoders">{Object.keys(state.decoders).join(",")}</span>
       <span data-testid="settings">{loaded?.location?.name ?? "none"}</span>
       <span data-testid="settings-version">{state.settingsVersion}</span>
     </div>
@@ -80,6 +89,12 @@ it("loads devices and settings on mount", async () => {
   mount();
   await waitFor(() => expect(screen.getByTestId("count")).toHaveTextContent("1"));
   expect(screen.getByTestId("settings")).toHaveTextContent("Home");
+});
+
+it("loads decoders into the snapshot", async () => {
+  stubSnapshot({ decoders: [decoder("dec", "connected")] });
+  mount();
+  await waitFor(() => expect(screen.getByTestId("decoders")).toHaveTextContent("dec"));
 });
 
 it("applies a device.health event to the device", async () => {

@@ -8,6 +8,7 @@ import { StationPanel } from "@/components/dashboard/StationPanel";
 import { StationProvider } from "@/store";
 import {
   bodiesPatched,
+  decoder,
   device,
   fakeConnector,
   requestsWith,
@@ -156,4 +157,21 @@ it("shows the next pass", async () => {
 it("shows none when nothing is queued", async () => {
   mount({ routes: { "/schedule": [scheduledPass({ status: "candidate" })] } });
   expect(await screen.findByText("Next: none")).toBeInTheDocument();
+});
+
+it("lists each decoder with its state dot and last value under a Decoders heading", async () => {
+  mount({ decoders: [decoder("gr-satellites", "connected", "12 frames")] });
+  expect(await screen.findByRole("heading", { name: "Decoders" })).toBeInTheDocument();
+  const row = await rowOf("gr-satellites");
+  expect(within(row).getByTitle("gr-satellites: connected")).toHaveAttribute(
+    "data-state",
+    "connected",
+  );
+  expect(within(row).getByText("12 frames")).toBeInTheDocument();
+});
+
+it("renders no Decoders heading when none is configured", async () => {
+  mount({ devices: [radio("rot", "connected", ["rotator"])] });
+  await rowOf("rot");
+  expect(screen.queryByRole("heading", { name: "Decoders" })).toBeNull();
 });

@@ -1,12 +1,14 @@
 import { vi } from "vitest";
 
 import type {
+  DecoderOut,
   DeviceOut,
   DeviceState,
   Settings,
   SatelliteOut,
   ScheduledPass,
   SourceStatus,
+  TelemetryRecord,
   TrackState,
   Transponder,
   TrackStatus,
@@ -36,6 +38,31 @@ export function device(name: string, state: DeviceState): DeviceOut {
       min_step_hz: 1,
       coverage: {},
     },
+  };
+}
+
+export function decoder(
+  name: string,
+  state: DeviceState,
+  lastValue: string | null = null,
+): DecoderOut {
+  return {
+    config: { name, driver: "sim", enabled: true, settings: {} },
+    health: { state, message: "", since: "2026-12-03T00:00:00Z", last_value: lastValue },
+  };
+}
+
+export function frame(id: number, overrides: Partial<TelemetryRecord> = {}): TelemetryRecord {
+  return {
+    id,
+    pass_id: 1,
+    norad_id: 25544,
+    source: "sim",
+    received_at: "2026-12-03T12:15:30Z",
+    raw_hex: "c0ffee",
+    length: 3,
+    decoded: null,
+    ...overrides,
   };
 }
 
@@ -133,6 +160,7 @@ export function settings(locationName: string | null): Settings {
     devices: [],
     roles: { preference: {} },
     sources: [],
+    decoders: [],
     scheduler: { auto: false, horizon_hours: 48, lead_seconds: 120, park_at_los: true },
     doppler: { tuning: "full", master_dial: "downlink" },
     server: { bind: "127.0.0.1:8080", allowed_hosts: [] },
@@ -145,6 +173,7 @@ export interface Snapshot {
   track?: TrackStatus;
   devices?: DeviceOut[];
   sources?: SourceStatus[];
+  decoders?: DecoderOut[];
   settings?: Settings;
   /** Extra GET bodies keyed by full path under `/api/v1`; a path without its query is the fallback. */
   routes?: Record<string, unknown>;
@@ -163,6 +192,7 @@ function getRoutes(snapshot: Snapshot): Record<string, unknown> {
     "/api/v1/track": snapshot.track ?? track("idle"),
     "/api/v1/devices": snapshot.devices ?? [],
     "/api/v1/sources": snapshot.sources ?? [],
+    "/api/v1/decoders": snapshot.decoders ?? [],
     "/api/v1/settings": snapshot.settings ?? settings(null),
   };
   for (const [path, body] of Object.entries(snapshot.routes ?? {})) {
