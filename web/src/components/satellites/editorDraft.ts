@@ -113,3 +113,17 @@ export function placeErrors(err: ApiError, draft: EditorDraft): PlacedErrors {
   }
   return { errors, unplaced };
 }
+
+/** The config a successful save of `draft` leaves behind, for when the reply carries none. */
+export function configOf(config: SatelliteConfig, draft: EditorDraft): SatelliteConfig {
+  return {
+    ...config,
+    priority: Number(draft.priority),
+    min_elevation_deg: Number(draft.minElevation),
+    default_transponder: draft.defaultTransponder,
+    cal_down_hz: Number(draft.calDown),
+    cal_up_hz: Number(draft.calUp),
+    device_overrides: draft.devices,
+    transponders: draft.overrides,
+  };
+}

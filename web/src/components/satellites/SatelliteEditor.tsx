@@ -6,6 +6,7 @@ import type { Role, SatelliteOut, Transponder, TransponderOverride } from "@/api
 import { ROLES } from "@/api/types";
 import {
   changesOf,
+  configOf,
   DEFAULT_CHOICE,
   draftOf,
   NO_DEFAULT_TRANSPONDER,
@@ -128,7 +129,11 @@ function reportUnplaced(err: unknown, draft: EditorDraft): EditorErrors {
   return errors;
 }
 
-function useSave(satellite: SatelliteOut, draft: EditorDraft, onSaved: () => void) {
+function useSave(
+  satellite: SatelliteOut,
+  draft: EditorDraft,
+  onSaved: (saved: SatelliteOut) => void,
+) {
   const [errors, setErrors] = useState<EditorErrors>({});
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -139,9 +144,12 @@ function useSave(satellite: SatelliteOut, draft: EditorDraft, onSaved: () => voi
     }
     setBusy(true);
     try {
-      await patch(`/satellites/${satellite.norad_id}`, changesOf(satellite.config, draft));
+      const reply = await patch<SatelliteOut | undefined>(
+        `/satellites/${satellite.norad_id}`,
+        changesOf(satellite.config, draft),
+      );
       toast.success("saved");
-      onSaved();
+      onSaved(reply ?? { ...satellite, config: configOf(satellite.config, draft) });
     } catch (err) {
       setErrors(reportUnplaced(err, draft));
     } finally {
@@ -160,7 +168,11 @@ interface EditorProps {
 export function SatelliteEditor({ satellite, onSaved }: EditorProps) {
   const [draft, setDraft] = useState(() => draftOf(satellite.config));
   const [editing, setEditing] = useState<Transponder | null>(null);
-  const { errors, busy, save } = useSave(satellite, draft, onSaved);
+  const [saved, setSaved] = useState(satellite);
+  const { errors, busy, save } = useSave(saved, draft, (next) => {
+    setSaved(next);
+    onSaved();
+  });
   const update = (change: Partial<EditorDraft>) =>
     setDraft((current) => ({ ...current, ...change }));
   const apply = (uuid: string, override: TransponderOverride | null) => {
@@ -182,8 +194,8 @@ export function SatelliteEditor({ satellite, onSaved }: EditorProps) {
       <Scalars draft={draft} errors={errors} satellite={satellite} update={update} />
       <DeviceOverrides draft={draft} onChange={(devices) => update({ devices })} />
       <TransponderList
-        transponders={satellite.transponders}
-        config={{ ...satellite.config, transponders: draft.overrides }}
+        transponders={saved.transponders}
+        config={{ ...saved.config, transponders: draft.overrides }}
         errors={errors}
         onEdit={setEditing}
       />
