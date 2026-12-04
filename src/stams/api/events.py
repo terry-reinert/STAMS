@@ -11,7 +11,7 @@ _LOG = logging.getLogger("stams.api")
 QUEUE_SIZE = 256
 RECENT_SIZE = 500
 TICK = "track.tick"
-UNLOGGED = frozenset({TICK})
+UNLOGGED = frozenset({TICK, "telemetry.frame"})
 
 
 class EventHub:

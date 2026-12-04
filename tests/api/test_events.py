@@ -311,6 +311,13 @@ async def test_recent_skips_track_ticks() -> None:
     assert [e["type"] for e in hub.recent()] == ["track.state"]
 
 
+async def test_recent_skips_telemetry_frames() -> None:
+    hub = EventHub()
+    hub.publish({"type": "telemetry.frame", "data": {}})
+    hub.publish({"type": "decoder.health", "data": {}})
+    assert [e["type"] for e in hub.recent()] == ["decoder.health"]
+
+
 async def test_recent_route_limits_and_orders(api: httpx.AsyncClient, service: Service) -> None:
     for i in range(3):
         service.events.publish({"type": "source.status", "data": {"i": i}})

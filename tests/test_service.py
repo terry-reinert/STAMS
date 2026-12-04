@@ -38,6 +38,7 @@ from stams.tracker.status import TrackBusy, TrackIdle, TrackOrigin, TrackState, 
 from tests.catalog.test_store import make_transponder
 from tests.fake_sleep import BoundedSleep, ParkTickSleep
 from tests.service_factory import parked_service
+from tests.telemetry.fakes import FakeKissServer
 
 CSV = Path(__file__).parent / "fixtures" / "celestrak_amateur_sample.csv"
 FETCHED = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
@@ -1652,3 +1653,156 @@ async def test_manual_start_over_scheduler_track_needs_preempt(
     records = await scheduled.history.recent()
     assert near(records[-1].aos, first.aos)
     assert records[-1].outcome_reason == "preempted by operator"
+
+
+DECODERS = (
+    LOCATED
+    + """
+[[decoders]]
+name = "d1"
+driver = "sim"
+
+[decoders.settings]
+interval_s = 3600.0
+
+[[decoders]]
+name = "d2"
+driver = "sim"
+
+[decoders.settings]
+interval_s = 3600.0
+
+[[decoders]]
+name = "off"
+driver = "sim"
+enabled = false
+
+[[sources]]
+name = "celestrak"
+enabled = false
+"""
+)
+
+
+def decoder_events(events: list[dict[str, Any]]) -> set[str]:
+    return {e["data"]["name"] for e in events if e["type"] == "decoder.health"}
+
+
+@pytest.fixture
+async def with_decoders(tmp_path: Path, client: httpx.AsyncClient) -> AsyncIterator[Service]:
+    (tmp_path / "stams.toml").write_text(DECODERS)
+    service = make_service(tmp_path, client)
+    await service.start()
+    try:
+        yield service
+    finally:
+        await service.stop()
+
+
+async def test_start_builds_decoders_and_publishes_their_health(
+    tmp_path: Path, client: httpx.AsyncClient
+) -> None:
+    (tmp_path / "stams.toml").write_text(DECODERS)
+    service = make_service(tmp_path, client)
+    queue = service.events.subscribe()
+    await service.start()
+    try:
+        await asyncio.sleep(0)
+        assert decoder_events(drain(queue)) == {"d1", "d2"}
+        by_name = {d.config.name: d.health for d in service.decoders()}
+        assert by_name["d1"].state.value == "connected"
+        assert (by_name["off"].state.value, by_name["off"].message) == ("disconnected", "disabled")
+    finally:
+        await service.stop()
+
+
+async def test_changing_a_decoder_restarts_only_that_decoder(with_decoders: Service) -> None:
+    service = with_decoders
+    kept = service.telemetry.supervisor("d1")
+    queue = service.events.subscribe()
+    decoders = [d.model_dump(mode="json") for d in service.settings.decoders]
+    decoders[1]["settings"] = {"interval_s": 7200.0}
+    await service.update_settings({"decoders": decoders})
+    await asyncio.sleep(0)
+    assert decoder_events(drain(queue)) == {"d2"}
+    assert service.telemetry.supervisor("d1") is kept
+
+
+async def test_invalid_decoder_settings_are_refused_before_saving(with_decoders: Service) -> None:
+    service = with_decoders
+    before = service.settings_path.read_bytes()
+    bad = {"name": "k", "driver": "kiss_tcp", "settings": {"host": "127.0.0.1", "port": "x"}}
+    with pytest.raises(ConfigError) as err:
+        await service.update_settings({"decoders": [bad]})
+    assert err.value.errors[0].field == "decoders[0].settings.port"
+    assert service.settings_path.read_bytes() == before
+
+
+async def test_retest_decoder_reconnects(with_decoders: Service) -> None:
+    service = with_decoders
+    health = await service.retest_decoder("d1")
+    assert health.state.value in {"connecting", "connected"}
+    off = await service.retest_decoder("off")
+    assert (off.state.value, off.message) == ("disconnected", "disabled")
+    with pytest.raises(KeyError):
+        await service.retest_decoder("nope")
+
+
+async def test_stop_stops_decoders(tmp_path: Path, client: httpx.AsyncClient) -> None:
+    (tmp_path / "stams.toml").write_text(DECODERS)
+    service = make_service(tmp_path, client)
+    await service.start()
+    decoders = list(service.telemetry.decoders)
+    await service.stop()
+    assert all(d.health.state.value == "disconnected" for d in decoders)
+    with pytest.raises(RuntimeError):
+        _ = service.telemetry
+
+
+async def test_decoder_reconnects_mid_pass_and_frames_keep_filing(
+    tmp_path: Path, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("stams.telemetry.supervisor.DEFAULT_BACKOFF_S", (0.01,))
+    server = FakeKissServer()
+    await server.start()
+    kiss = {
+        "name": "kiss",
+        "driver": "kiss_tcp",
+        "settings": {"host": "127.0.0.1", "port": server.port},
+    }
+    service = None
+    try:
+        service, _ = await tracking_iss(tmp_path, client)
+        await service.start_track(25544, None)
+        before = service.track_status()
+        await service.update_settings({"decoders": [kiss]})
+        await server.wait_for_clients(1)
+        await server.send_frame(b"one")
+        await wait_frames(service, 1)
+        await server.disconnect_clients()
+        await wait_decoder(service, "faulted")
+        await wait_decoder(service, "connected")
+        await server.wait_for_clients(2)
+        await server.send_frame(b"two")
+        await wait_frames(service, 2)
+        records = await service.telemetry_frames(10)
+        assert {r.pass_id for r in records} == {before.pass_id}
+        assert before.pass_id is not None
+        assert {r.norad_id for r in records} == {25544}
+        assert service.track_status().state is before.state
+    finally:
+        if service is not None:
+            await service.stop()
+        await server.stop()
+
+
+async def wait_frames(service: Service, count: int) -> None:
+    async with asyncio.timeout(2):
+        while len(await service.telemetry_frames(10)) < count:
+            await asyncio.sleep(0.005)
+
+
+async def wait_decoder(service: Service, state: str) -> None:
+    async with asyncio.timeout(2):
+        while service.telemetry.supervisor("kiss").health.state.value != state:
+            await asyncio.sleep(0)

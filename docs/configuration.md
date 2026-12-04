@@ -503,6 +503,19 @@ targets the forced pass. The same is `POST /api/v1/schedule/force` with `norad_i
 that is not trackable, already started, over, or already skipped for good. Forced marks
 are kept in memory only, so a restart clears them.
 
+## Telemetry
+
+Each enabled decoder is connected when the service starts and reconnected with backoff
+(1, 2, 5, 10, then 30 seconds) after its link ends. Every frame it delivers is stored
+in the `telemetry` table. A frame that arrives while a track is armed, prepositioning,
+tracking, or parking is filed with that pass and its satellite's catalog number; a frame
+at any other time is stored without a pass.
+
+Two events carry telemetry. `telemetry.frame` is published for every stored frame with
+the stored record, and is not kept in `GET /api/v1/events/recent`. `decoder.health` is
+published with the decoder's `name`, connection state, message, and a count of frames
+received since it last started, whenever either changes.
+
 ## `[tracker]`
 
 These settings are read once when a track starts. A change applies from the next
