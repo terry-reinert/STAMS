@@ -137,7 +137,8 @@ it("toasts a refused auto switch", async () => {
   const auto = await screen.findByRole("switch", { name: "AUTO" });
   await waitFor(() => expect(auto).toBeEnabled());
   await userEvent.click(auto);
-  await waitFor(() => expect(error).toHaveBeenCalled());
+  await waitFor(() => expect(error).toHaveBeenCalledWith("scheduler needs a location"));
+  await waitFor(() => expect(auto).not.toBeChecked());
 });
 
 it("shows the next pass", async () => {

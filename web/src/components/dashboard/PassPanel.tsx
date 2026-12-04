@@ -261,7 +261,7 @@ function Actions({ pass, transponder, scheduled }: ActionsProps) {
   const { refresh } = useStation();
   const track = useTrack();
   const { busy, run } = useRunner();
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const running = track !== null && ACTIVE_STATES.has(track.state);
   const body = { norad_id: pass.norad_id, aos: pass.aos, transponder };
 
@@ -275,7 +275,7 @@ function Actions({ pass, transponder, scheduled }: ActionsProps) {
       await post("/track/preposition", { norad_id: pass.norad_id, aos: pass.aos });
       toast.success("Rotator pre-positioned");
     });
-  const clickStart = () => (running ? setConfirming(true) : start(false));
+  const clickStart = () => (running ? setConfirming(track.name ?? "") : start(false));
 
   return (
     <div className="flex flex-col gap-2">
@@ -293,11 +293,11 @@ function Actions({ pass, transponder, scheduled }: ActionsProps) {
         <ScheduleButton pass={pass} scheduled={scheduled} />
       </div>
       <PreemptDialog
-        name={track?.name ?? ""}
-        open={confirming}
-        onClose={() => setConfirming(false)}
+        name={confirming ?? ""}
+        open={confirming !== null}
+        onClose={() => setConfirming(null)}
         onPreempt={() => {
-          setConfirming(false);
+          setConfirming(null);
           start(true);
         }}
       />

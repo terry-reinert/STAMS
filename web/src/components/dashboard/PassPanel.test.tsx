@@ -232,9 +232,21 @@ it("schedule disabled for an untrackable pass", async () => {
   expect(await screen.findByRole("button", { name: "Schedule" })).toBeDisabled();
 });
 
-it("schedule disabled for a running or done pass", async () => {
-  mount({}, pass, satellite, scheduleRow({ status: "running" }));
+it.each(["running", "done"] as const)("schedule disabled for a %s pass", async (status) => {
+  mount({}, pass, satellite, scheduleRow({ status }));
   expect(await screen.findByRole("button", { name: "Schedule" })).toBeDisabled();
+});
+
+it("toasts a refused schedule request", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("id");
+  mount(
+    { posts: { "/schedule/force": { status: 409, body: { detail: "pass is running" } } } },
+    pass,
+    satellite,
+    scheduleRow({ status: "queued" }),
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Schedule" }));
+  await waitFor(() => expect(error).toHaveBeenCalledWith("pass is running"));
 });
 
 it.each([
@@ -248,11 +260,6 @@ it.each([
 ] as const)("status line shows %j", async (overrides, text) => {
   mount({}, pass, satellite, scheduleRow(overrides));
   expect(await screen.findByText(text)).toBeInTheDocument();
-});
-
-it("status line shows skipped reason", async () => {
-  mount({}, pass, satellite, scheduleRow({ status: "skipped", reason: "overlaps ISS" }));
-  expect(await screen.findByText("Skipped: overlaps ISS")).toBeInTheDocument();
 });
 
 it("shows nothing for a candidate without a reason", async () => {

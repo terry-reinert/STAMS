@@ -59,15 +59,17 @@ function CenterPanel({
   track,
   selected,
   scheduled,
+  peeking,
   satellites,
 }: {
   track: TrackStatus | null;
+  peeking: boolean;
   selected: Pass | null;
   scheduled: ScheduledPass | undefined;
   satellites: Record<number, SatelliteOut>;
 }) {
   const [dismissed, setDismissed] = useState<{ passId: number | null } | undefined>();
-  if (track !== null && showsLive(track, dismissed)) {
+  if (track !== null && !peeking && showsLive(track, dismissed)) {
     return (
       <LiveTrack
         track={track}
@@ -97,6 +99,33 @@ function showsLive(track: TrackStatus, dismissed: { passId: number | null } | un
   return ended && (dismissed === undefined || dismissed.passId !== track.pass_id);
 }
 
+interface Peek {
+  key: string;
+  passId: number | null;
+}
+
+/**
+ * The pass the operator clicked while a track was active, shown in the center in place of the
+ * live panel. It ends when the track ends or another one starts, and the tracked row ends it.
+ */
+function usePeek(track: TrackStatus | null) {
+  const [peek, setPeek] = useState<Peek | null>(null);
+  const active = track !== null && ACTIVE_STATES.has(track.state);
+  const stale = peek !== null && (!active || peek.passId !== track.pass_id);
+  useEffect(() => {
+    if (stale) {
+      setPeek(null);
+    }
+  }, [stale]);
+  const trackKey = active ? passKey(track) : null;
+  const choose = (pass: Pass) => {
+    const key = passKey(pass);
+    setPeek(active && key !== trackKey ? { key, passId: track.pass_id } : null);
+  };
+  const peeking = peek !== null && !stale && peek.key !== trackKey;
+  return { peeking, choose };
+}
+
 export function Dashboard() {
   const track = useTrack();
   const [minElevation, setMinElevation] = useState(readMinElevation);
@@ -105,6 +134,7 @@ export function Dashboard() {
   const { passes, error, loading } = usePasses({ hours: PASS_WINDOW_HOURS, minElevation });
   const satellites = useSatellites();
   const { byKey: schedule } = useSchedule();
+  const { peeking: peekedAt, choose } = usePeek(track);
 
   const shown = filterPasses(passes, { query, minElevation, now: new Date() });
   const selected = shown.find((pass) => samePass(picked, pass)) ?? shown[0] ?? null;
@@ -115,6 +145,12 @@ export function Dashboard() {
       setPicked(null);
     }
   }, [pickedGone]);
+
+  const peeking = peekedAt && selected !== null && samePass(picked, selected);
+  const select = (pass: Pass) => {
+    setPicked(pass);
+    choose(pass);
+  };
 
   const changeMinElevation = (value: number) => {
     const clamped = clampElevation(value);
@@ -130,7 +166,7 @@ export function Dashboard() {
           selected={selected}
           track={track}
           schedule={schedule}
-          onSelect={setPicked}
+          onSelect={select}
           minElevation={minElevation}
           onMinElevation={changeMinElevation}
           query={query}
@@ -144,6 +180,7 @@ export function Dashboard() {
       <CenterPanel
         track={track}
         selected={selected}
+        peeking={peeking}
         scheduled={selected === null ? undefined : schedule.get(passKey(selected))}
         satellites={satellites}
       />
