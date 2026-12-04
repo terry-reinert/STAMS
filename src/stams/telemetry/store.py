@@ -87,7 +87,7 @@ class TelemetryStore:
             pass_id=pass_id,
             norad_id=norad_id,
             source=source,
-            received_at=frame.received_at,
+            received_at=frame.received_at.astimezone(UTC),
             raw_hex=frame.raw.hex(),
             length=len(frame.raw),
             decoded=None,

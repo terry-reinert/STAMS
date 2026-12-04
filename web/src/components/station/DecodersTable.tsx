@@ -94,20 +94,19 @@ function DecoderRow({ config, decoder, locked, onToggle, onEdit, onRemove }: Row
 }
 
 interface ConfirmRemoveProps {
-  name: string | null;
+  name: string;
+  open: boolean;
   onConfirm: (name: string) => void;
   onClose: () => void;
 }
 
-function ConfirmRemove({ name, onConfirm, onClose }: ConfirmRemoveProps) {
+function ConfirmRemove({ name, open, onConfirm, onClose }: ConfirmRemoveProps) {
   const remove = () => {
-    if (name !== null) {
-      onConfirm(name);
-    }
+    onConfirm(name);
     onClose();
   };
   return (
-    <AlertDialog open={name !== null} onOpenChange={(open) => !open && onClose()}>
+    <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Remove {name}?</AlertDialogTitle>
@@ -133,7 +132,7 @@ export function DecodersTable() {
   const { state, settings } = useStation();
   const patchSettings = useSettingsPatch();
   const [editing, setEditing] = useState<Editing>(null);
-  const [removing, setRemoving] = useState<string | null>(null);
+  const [removing, setRemoving] = useState({ name: "", open: false });
   const [saving, setSaving] = useState(false);
   const decoders = settings?.decoders ?? [];
   const save = (next: DecoderConfig[]) => {
@@ -178,15 +177,16 @@ export function DecodersTable() {
                 save(decoders.map((e) => (e.name === config.name ? { ...e, enabled } : e)))
               }
               onEdit={() => setEditing({ decoder: config })}
-              onRemove={() => setRemoving(config.name)}
+              onRemove={() => setRemoving({ name: config.name, open: true })}
             />
           ))}
         </TableBody>
       </Table>
       <ConfirmRemove
-        name={removing}
+        name={removing.name}
+        open={removing.open}
         onConfirm={(name) => save(decoders.filter((entry) => entry.name !== name))}
-        onClose={() => setRemoving(null)}
+        onClose={() => setRemoving((current) => ({ ...current, open: false }))}
       />
       {editing !== null && (
         <DecoderDialog decoder={editing.decoder} onClose={() => setEditing(null)} />

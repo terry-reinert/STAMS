@@ -1,7 +1,7 @@
 """Tests for the telemetry store."""
 
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import aiosqlite
@@ -43,6 +43,17 @@ async def test_add_and_recent_newest_first(db):
     assert [r.id for r in records] == [second.id, first.id]
     assert records[0].received_at == NOW + timedelta(seconds=1)
     assert records[0].decoded is None
+
+
+async def test_added_record_reports_received_at_in_utc_like_recent(db):
+    store = TelemetryStore(db)
+    local = NOW.astimezone(timezone(timedelta(hours=9)))
+    added = await store.add(
+        RawFrame(received_at=local, raw=b"\x01"), source="d", pass_id=None, norad_id=None
+    )
+    (stored,) = await store.recent()
+    assert added.received_at.isoformat() == stored.received_at.isoformat()
+    assert added.received_at.utcoffset() == timedelta(0)
 
 
 async def test_recent_honours_limit(db):

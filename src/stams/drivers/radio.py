@@ -77,7 +77,7 @@ class RadioCapabilities(BaseModel):
     ptt: bool
     vfo_readback: bool
     subtone: bool
-    recording: bool
+    recording: bool = False
     modes: list[Mode]
     min_step_hz: int
     coverage: dict[Role, list[FrequencyRange]]
