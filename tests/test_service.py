@@ -1668,6 +1668,53 @@ async def test_manual_start_over_scheduler_track_needs_preempt(
     assert records[-1].outcome_reason == "preempted by operator"
 
 
+async def park_scheduler_track(service: Service, clock: MovingClock) -> ScheduledPass:
+    """Start a scheduler track and tick it past LOS, where its rotator starts parking."""
+    first = await scheduler_track(service, clock)
+    clock.set(first.aos + timedelta(seconds=30))
+    await service.tracker.tick()
+    assert service.track_status().state is TrackState.TRACKING
+    clock.set(first.los + timedelta(seconds=1))
+    await service.tracker.tick()
+    assert service.track_status().state is TrackState.PARKING
+    return first
+
+
+async def test_operator_preempt_while_parking_completes_the_pass(
+    scheduled: Service, clock: MovingClock
+) -> None:
+    first = await park_scheduler_track(scheduled, clock)
+    second = next(p for p in await iss_passes(scheduled) if p.aos > first.los)
+
+    await scheduled.start_track(second.norad_id, second.aos, preempt=True)
+
+    record = next(r for r in await scheduled.history.recent() if near(r.aos, first.aos))
+    assert (record.outcome, record.outcome_reason) == (
+        "completed",
+        "park cut short: preempted by operator",
+    )
+
+
+async def test_forced_pass_preempting_a_parking_track_completes_it(
+    scheduled: Service, clock: MovingClock
+) -> None:
+    first = await park_scheduler_track(scheduled, clock)
+    second = next(r for r in scheduled.schedule() if r.aos - timedelta(seconds=120) > first.los)
+    await scheduled.force_pass(second.norad_id, second.aos, forced=True)
+    clock.set(second.aos - timedelta(seconds=120))
+
+    await scheduled.scheduler.tick()
+
+    status = scheduled.track_status()
+    assert (status.norad_id, status.origin) == (second.norad_id, TrackOrigin.SCHEDULER)
+    assert near(status.aos, second.aos)
+    record = next(r for r in await scheduled.history.recent() if near(r.aos, first.aos))
+    assert (record.outcome, record.outcome_reason) == (
+        "completed",
+        f"park cut short: preempted by {second.name}",
+    )
+
+
 DECODERS = (
     LOCATED
     + """

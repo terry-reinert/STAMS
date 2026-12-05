@@ -503,8 +503,9 @@ class Service:
         """Stop the decoders, scheduler, tracker, loops, and station, then close the databases.
 
         The decoders stop first, so no frame is written once the databases close, then the
-        scheduler, so it cannot start a pass during shutdown. A running
-        track is aborted with the reason ``service stopping``. Safe to call more than once.
+        scheduler, so it cannot start a pass during shutdown. A running track is stopped
+        with the reason ``service stopping``: aborted, or completed as ``park cut short:
+        service stopping`` when it is parking. Safe to call more than once.
         Waits for a settings update in progress to finish. An injected HTTP client is left
         open.
         """
@@ -898,7 +899,8 @@ class Service:
             transponder: Uuid of the transponder to work; None for the satellite's
                 default transponder.
             preempt: Stop a running track the scheduler started, with the reason
-                ``preempted by operator``, and start this one in its place.
+                ``preempted by operator`` (completed as ``park cut short: preempted by
+                operator`` when it is parking), and start this one in its place.
 
         Returns:
             The tracker status after arming.
@@ -996,9 +998,10 @@ class Service:
         return tracker.status
 
     async def stop_track(self) -> None:
-        """Abort the running track, if any, and halt its rotator.
+        """Stop the running track, if any, and halt its rotator.
 
-        Does nothing while the service is stopped or stopping.
+        The track is aborted, or completed as ``park cut short: stopped by operator`` when
+        it is parking. Does nothing while the service is stopped or stopping.
         """
         async with self._update_lock:
             if self._tracker is not None:

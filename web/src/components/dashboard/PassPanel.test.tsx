@@ -285,7 +285,7 @@ it("start over an automatic track asks for confirmation then preempts", async ()
   await userEvent.click(start);
   expect(await screen.findByText("Cut the running pass short?")).toBeInTheDocument();
   expect(
-    screen.getByText("The automatic pass of AO-91 will be aborted and recorded as preempted."),
+    screen.getByText("The automatic pass of AO-91 will be stopped and recorded as preempted."),
   ).toBeInTheDocument();
   expect(bodiesPosted(fetchMock, "/api/v1/track")).toEqual([]);
   await userEvent.click(screen.getByRole("button", { name: "Preempt" }));

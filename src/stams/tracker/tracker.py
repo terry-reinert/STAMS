@@ -232,16 +232,22 @@ class Tracker:
         return self._radio_step
 
     async def stop(self, reason: str = "stopped by operator") -> None:
-        """Abort a running track and halt its rotator; does nothing when none runs.
+        """End a running track and halt its rotator; does nothing when none runs.
 
-        A tick in progress is allowed to finish first, so no device call is cut off.
+        A track stopped before LOS is aborted with ``reason``. A track already parking
+        tracked its whole pass, so it completes with ``park cut short: <reason>`` and the
+        rest of the park is abandoned. A tick in progress is allowed to finish first, so
+        no device call is cut off.
 
         Args:
             reason: Recorded as the reason the track ended.
         """
         async with self._lock:
             await self._end_task()
-            if self._state in ACTIVE_STATES:
+            if self._state is TrackState.PARKING:
+                await self._halt_rotator()
+                await self._finish(TrackState.DONE, f"park cut short: {reason}")
+            elif self._state in ACTIVE_STATES:
                 await self._abort(reason)
 
     async def preposition(self, satellite: Satellite, p: Pass) -> AzEl:
