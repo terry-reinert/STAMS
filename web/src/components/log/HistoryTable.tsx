@@ -86,7 +86,7 @@ function PassRow({ pass }: { pass: PassRecord }) {
       {expanded && (
         <TableRow>
           <TableCell colSpan={COLUMNS}>
-            <FrameList passId={pass.id} />
+            <FrameList passId={pass.id} total={pass.frames} />
           </TableCell>
         </TableRow>
       )}

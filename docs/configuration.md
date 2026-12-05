@@ -474,9 +474,14 @@ recorded `aborted` with the stop's reason.
 The scheduler keeps a table of the passes of every enabled satellite over
 `horizon_hours`, with a status for each. It predicts them again every 30 minutes, and
 at once when the catalog, the location, the satellite list, or the `[scheduler]` settings
-change. `stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside
-each pass that is a candidate or skipped. Every change is published as a
-`schedule.updated` event.
+change. Each satellite is predicted on its own. A satellite whose prediction fails keeps
+its previous passes, and its prediction is tried again after 60 seconds; the first
+failure is logged as an error, repeats at debug level, and the recovery at info level.
+`stams schedule` and `GET /api/v1/schedule` show the table, with a reason beside each
+pass that is a candidate or skipped. Every change is published as a `schedule.updated`
+event. After a catalog or settings change, the first prediction that succeeds is published
+too, even when the table came out the same; when the whole prediction fails, that is the
+retry 60 seconds later.
 
 | Status | Meaning |
 | --- | --- |
@@ -494,7 +499,10 @@ Two passes overlap when their spans, each starting `lead_seconds` before AOS, in
 Only one runs. The stronger pass is chosen by, in order: forced before queued, higher
 `priority`, higher peak elevation, earlier AOS, then lower catalog number. The other is
 `skipped` with a reason naming the winner, and is never partly run. Its history row is
-written when its AOS arrives.
+written when its AOS arrives. A skipped pass whose history row cannot be written is logged
+once, tried again every 60 seconds, and never delays the start of another pass. A row
+still unwritten when a new prediction drops its pass, after its LOS, is given up and
+logged.
 
 The scheduler starts a pass `lead_seconds` before its AOS. A queued pass waits for a
 running manual track and for a rotator that is still parking. A forced pass stops an
@@ -509,11 +517,14 @@ with reason `preempted by operator`, or `completed` with reason `park cut short:
 by operator` when it is already parking. The web dashboard asks before doing this.
 
 `stams schedule force NORAD` forces a satellite's first open pass, and `--aos` picks a
-pass by its AOS. `stams schedule unforce NORAD` withdraws a force; without `--aos` it
-targets the forced pass. The same is `POST /api/v1/schedule/force` with `norad_id`,
-`aos`, and `forced`, which answers 404 for a pass not in the table and 409 for a pass
-that is not trackable, already started, over, or already skipped for good. Forced marks
-are kept in memory only, so a restart clears them.
+pass by its AOS; the `AOS (UTC)` column of `stams schedule`, for example
+`2026-12-03T18:00:37Z`, can be pasted there as printed. `stams schedule unforce
+NORAD` withdraws a force; without `--aos` it targets the forced pass. The same is
+`POST /api/v1/schedule/force` with `norad_id`, `aos`, and `forced`, which answers 404
+for a pass not in the table and 409 for a pass that is not trackable, already started,
+over, or already skipped for good. Like `GET /api/v1/schedule`, it answers 409 naming
+`location` while the location is unset. Forced marks are kept in memory only, so a
+restart clears them.
 
 ## Telemetry
 

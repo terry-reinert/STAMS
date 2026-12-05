@@ -1624,6 +1624,11 @@ async def test_restart_queues_only_future_passes(
         await service.force_pass(kept.norad_id, kept.aos, forced=True)
     finally:
         await service.stop()
+    db = await open_db(tmp_path / "stams.db")
+    try:
+        left_open = await PassHistory(db).start(first, {"rotator": "r"}, transponder_uuid=None)
+    finally:
+        await db.close()
 
     clock.set(first.los + timedelta(seconds=1))
     service = scheduled_service(tmp_path, client, clock, (tmp_path / "stams.toml").read_text())
@@ -1633,8 +1638,14 @@ async def test_restart_queues_only_future_passes(
         rows = service.schedule()
         assert rows
         assert all(r.los > clock.now() for r in rows)
-        assert not near(service.track_status().aos, first.aos)
-        assert not any(near(r.aos, first.aos) for r in await service.history.recent())
+        assert not any(r.norad_id == first.norad_id and near(r.aos, first.aos) for r in rows)
+        assert service.track_status().state is TrackState.IDLE
+        [record] = [r for r in await service.history.recent() if near(r.aos, first.aos)]
+        assert (record.id, record.outcome, record.outcome_reason) == (
+            left_open,
+            "aborted",
+            "service restarted",
+        )
         [row] = [r for r in rows if r.norad_id == kept.norad_id and near(r.aos, kept.aos)]
         assert row.status is not ScheduleStatus.FORCED
     finally:

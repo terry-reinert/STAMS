@@ -14,8 +14,8 @@ import { formatHexPreview, formatUtcTime } from "@/lib/format";
 
 const FRAME_LIMIT = 500;
 
-/** The stored frames of one pass, newest first, fetched once when shown. */
-export function FrameList({ passId }: { passId: number }) {
+/** The stored frames of one pass, newest first, fetched once when shown; `total` is the pass's frame count. */
+export function FrameList({ passId, total }: { passId: number; total: number }) {
   const [frames, setFrames] = useState<TelemetryRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,10 +52,10 @@ export function FrameList({ passId }: { passId: number }) {
             </TableCell>
           </TableRow>
         )}
-        {frames?.length === FRAME_LIMIT && (
+        {total > FRAME_LIMIT && (
           <TableRow>
             <TableCell colSpan={4} className="text-muted">
-              Showing the newest {FRAME_LIMIT} frames
+              newest {FRAME_LIMIT} of {total}
             </TableCell>
           </TableRow>
         )}

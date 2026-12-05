@@ -7,7 +7,7 @@ from typing import Any, NamedTuple
 from stams.catalog.models import Transponder
 from stams.doppler.engine import TuneDecision
 from stams.doppler.frames import Side, mode_for
-from stams.drivers.errors import CommandRejected
+from stams.drivers.errors import CommandUnsupported
 from stams.drivers.radio import Mode, Radio, RadioCapabilities, Role, Vfo
 from stams.station.roles import Selection
 from stams.station.station import Station
@@ -65,13 +65,6 @@ class RadioError(RuntimeError):
         self.cause = cause
         self.failed_sides = failed_sides
         self.errors: dict[str, BaseException] = dict(errors or {device: cause})
-
-
-def _is_unsupported(err: Exception) -> bool:
-    """Whether a command failed only because the radio lacks it."""
-    if isinstance(err, NotImplementedError):
-        return True
-    return isinstance(err, CommandRejected) and "not supported" in str(err)
 
 
 class _Target(NamedTuple):
@@ -304,10 +297,9 @@ class RadioControl:
                 continue
             try:
                 await self._station.supervisor(device).call(lambda d: d.set_recording(on))
+            except CommandUnsupported as err:
+                _log.debug("%s: recording %s not applied: %s", device, on, err)
             except Exception as err:
-                if _is_unsupported(err):
-                    _log.debug("%s: recording %s not applied: %s", device, on, err)
-                    continue
                 _log.debug("%s: recording %s failed: %s", device, on, err)
                 errors[device] = err
         if errors:

@@ -1052,12 +1052,15 @@ class Service:
             The pass's row after resolving the table again.
 
         Raises:
+            LocationUnset: The station location is not set.
             PassNotInTable: No row of the table matches the satellite and AOS.
             ScheduleRejected: The pass is not trackable, already started, over, or
                 skipped for good.
             RuntimeError: The service is not started.
         """
         self._require_started()
+        if self.observer is None:
+            raise LocationUnset
         return await self.scheduler.force(norad_id, aos, forced)
 
     def track_status(self) -> TrackStatus:

@@ -14,6 +14,7 @@ import { get } from "@/api/client";
 import type {
   DecoderOut,
   DeviceOut,
+  ScheduledPass,
   Settings,
   SourceStatus,
   StationEvent,
@@ -22,6 +23,8 @@ import type {
 } from "@/api/types";
 import { EMPTY_STATE, applyEvent } from "@/lib/events";
 import type { StationState } from "@/lib/events";
+import { samePass, type PassLike } from "@/lib/passes";
+import { nextPass } from "@/lib/schedule";
 import { reportError } from "@/lib/toast";
 import { connectEvents, eventsUrl } from "@/lib/ws";
 
@@ -87,7 +90,7 @@ function reduce(state: StationState, action: Action): StationState {
 
 /**
  * The station state without the track and the frames, which change often and have `useTrack`
- * and `useFrames`.
+ * and `useFrames`. The scheduler's table has `useSchedule`.
  */
 export type StationView = Omit<StationState, "track" | "frames">;
 
@@ -105,6 +108,17 @@ interface StationContext {
 const Context = createContext<StationContext | null>(null);
 const TrackContext = createContext<TrackStatus | null | undefined>(undefined);
 const FramesContext = createContext<TelemetryRecord[] | undefined>(undefined);
+const ScheduleContext = createContext<Schedule | undefined>(undefined);
+
+export interface Schedule {
+  rows: ScheduledPass[];
+  /** The row for a pass, matched by satellite and an AOS within the server's tolerance. */
+  rowFor: (pass: PassLike) => ScheduledPass | undefined;
+  /** The pass the scheduler will track next: the first queued or forced row still ahead. */
+  next: ScheduledPass | null;
+  loading: boolean;
+  error: string | null;
+}
 
 export function useStation(): StationContext {
   const value = use(Context);
@@ -130,6 +144,85 @@ export function useFrames(): TelemetryRecord[] {
     throw new Error("useFrames must be used inside a StationProvider");
   }
   return value;
+}
+
+/** The scheduler's table, fetched once per `schedule.updated` event for every consumer. */
+export function useSchedule(): Schedule {
+  const value = use(ScheduleContext);
+  if (value === undefined) {
+    throw new Error("useSchedule must be used inside a StationProvider");
+  }
+  return value;
+}
+
+/**
+ * Fetch the scheduler's table on mount, on each `schedule.updated` event, and after the event
+ * socket reconnects.
+ *
+ * A catalog or settings change is not a trigger: the scheduler predicts again and publishes
+ * `schedule.updated` once it has, so fetching on the change itself would get the old table.
+ * `next` moves on when its AOS goes by, without waiting for another event.
+ */
+function useScheduleTable(scheduleVersion: number, reconnects: number): Schedule {
+  const [rows, setRows] = useState<ScheduledPass[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now);
+
+  // The version and reconnect counters are triggers, not inputs.
+  useEffect(() => {
+    let current = true;
+    get<ScheduledPass[]>("/schedule")
+      .then((fetched) => {
+        if (current) {
+          setRows(fetched);
+          setNow(Date.now());
+          setError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (current) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        if (current) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [scheduleVersion, reconnects]);
+
+  const next = useMemo(() => nextPass(rows, now), [rows, now]);
+  useEffect(() => {
+    if (next === null) {
+      return;
+    }
+    const aos = Date.parse(next.aos);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A timer can fire before the AOS, early or after the clock steps back; it arms again then.
+    const arm = () => {
+      timer = setTimeout(
+        () => (Date.now() > aos ? setNow(Date.now()) : arm()),
+        Math.max(aos - Date.now(), 0) + 1,
+      );
+    };
+    arm();
+    return () => clearTimeout(timer);
+  }, [next]);
+
+  return useMemo(
+    () => ({
+      rows,
+      rowFor: (pass: PassLike) => rows.find((row) => samePass(row, pass)),
+      next,
+      loading,
+      error,
+    }),
+    [rows, next, loading, error],
+  );
 }
 
 /** The state without the track and frames, memoized so a track tick leaves it as it was. */
@@ -168,6 +261,18 @@ function useStationView(state: StationState): StationView {
       connected,
       reconnects,
     ],
+  );
+}
+
+/** The contexts whose values change without the station view changing. */
+function LiveContexts({ state, children }: { state: StationState; children: ReactNode }) {
+  const schedule = useScheduleTable(state.scheduleVersion, state.reconnects);
+  return (
+    <TrackContext value={state.track}>
+      <FramesContext value={state.frames}>
+        <ScheduleContext value={schedule}>{children}</ScheduleContext>
+      </FramesContext>
+    </TrackContext>
   );
 }
 
@@ -289,9 +394,7 @@ export function StationProvider({ children, connect = connectEvents }: ProviderP
 
   return (
     <Context value={value}>
-      <TrackContext value={state.track}>
-        <FramesContext value={state.frames}>{children}</FramesContext>
-      </TrackContext>
+      <LiveContexts state={state}>{children}</LiveContexts>
     </Context>
   );
 }
